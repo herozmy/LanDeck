@@ -1,0 +1,685 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func mockHTTP(handler http.HandlerFunc) *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			handler(w, req)
+			res := w.Result()
+			res.Request = req
+			return res, nil
+		}),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func testApp(t *testing.T) (*app, string) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	return newApp(store), dir
+}
+
+func request(t *testing.T, h http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Code != want {
+		t.Fatalf("%s %s: got %d want %d: %s", method, path, res.Code, want, res.Body.String())
+	}
+	return res
+}
+
+func readJSON[T any](t *testing.T, res *httptest.ResponseRecorder) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(res.Body.Bytes(), &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func sample(name, address string) serviceInput {
+	return serviceInput{Service: Service{Name: name, URL: address, ProbeType: "http", Adapter: "none"}}
+}
+
+func pveSample(mode string) serviceInput {
+	in := sample("PVE", "https://pve.invalid:8006")
+	in.Adapter, in.AuthMode = "pve", mode
+	if mode == "token" {
+		in.TokenID, in.TokenSecret = "root@pam!landeck", "test-token-secret"
+	}
+	if mode == "ticket" {
+		in.Username, in.Password = "user@pam", "test-password +&="
+	}
+	return in
+}
+
+func TestServiceCRUD(t *testing.T) {
+	a, _ := testApp(t)
+	h := a.routes(nil)
+	if got := request(t, h, "GET", "/api/services", nil, 200).Body.String(); got != "[]\n" {
+		t.Fatal(got)
+	}
+	in := sample(" NAS ", "http://nas.invalid:8080")
+	in.ExternalURL, in.Description, in.SortOrder = "https://nas.invalid", "存储", 10
+	created := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	if created.ID == "" || created.Name != "NAS" || created.Group != "" || created.ExternalURL != in.ExternalURL || created.Description != in.Description {
+		t.Fatalf("bad service: %+v", created)
+	}
+	const pins = "/api/overview/pins"
+	if got := readJSON[overviewPins](t, request(t, h, "GET", pins, nil, 200)); len(got.PinnedIDs) != 0 {
+		t.Fatalf("new service was pinned: %v", got.PinnedIDs)
+	}
+	request(t, h, "PUT", pins, overviewPins{PinnedIDs: []string{created.ID}}, 200)
+	path := "/api/services/" + created.ID
+	request(t, h, "GET", path, nil, 200)
+	edited := sample("Media", "http://media.invalid")
+	edited.Group, edited.SortOrder, edited.ProbeType = "家庭媒体", 8, "none"
+	updated := readJSON[Service](t, request(t, h, "PUT", path, edited, 200))
+	if updated.ID != created.ID || updated.Name != "Media" || updated.Group != "家庭媒体" || updated.ProbeType != "none" {
+		t.Fatalf("%+v", updated)
+	}
+	last := sample("Router", "http://router.invalid")
+	last.SortOrder = 15
+	request(t, h, "POST", "/api/services", last, 201)
+	list := readJSON[[]Service](t, request(t, h, "GET", "/api/services", nil, 200))
+	if len(list) != 2 || list[0].ID != created.ID {
+		t.Fatalf("%+v", list)
+	}
+	for _, address := range []string{"javascript:alert(1)", "http://user:password@host", "https://host:65536", "tcp://host:10"} {
+		in.URL = address
+		request(t, h, "POST", "/api/services", in, 400)
+	}
+	request(t, h, "DELETE", path, nil, 204)
+	if got := readJSON[overviewPins](t, request(t, h, "GET", pins, nil, 200)); len(got.PinnedIDs) != 0 {
+		t.Fatalf("deleted service stayed pinned: %v", got.PinnedIDs)
+	}
+	request(t, h, "GET", path, nil, 404)
+	request(t, h, "PUT", path, edited, 404)
+	request(t, h, "DELETE", path, nil, 404)
+}
+
+func TestCredentialEncryptionAndRedaction(t *testing.T) {
+	for _, mode := range []string{"token", "ticket"} {
+		t.Run(mode, func(t *testing.T) {
+			a, dir := testApp(t)
+			h := a.routes(nil)
+			in := pveSample(mode)
+			res := request(t, h, "POST", "/api/services", in, 201)
+			s := readJSON[Service](t, res)
+			if !s.HasCredential || s.AuthMode != mode {
+				t.Fatalf("%+v", s)
+			}
+			path := "/api/services/" + s.ID
+			for _, endpoint := range []string{path, "/api/services"} {
+				res.Body.Write(request(t, h, "GET", endpoint, nil, 200).Body.Bytes())
+			}
+			for _, forbidden := range []string{"credential\"", "token_id", "token_secret", "username", "password", "master.key"} {
+				if forbidden == "credential\"" {
+					if strings.Contains(res.Body.String(), `"credential"`) {
+						t.Fatal("ciphertext exposed")
+					}
+				} else if strings.Contains(res.Body.String(), forbidden) {
+					t.Fatalf("field leaked: %s", forbidden)
+				}
+			}
+			in.ID = s.ID
+			in.TokenID, in.TokenSecret, in.Username, in.Password = "", "", "", ""
+			in.Description = "updated"
+			request(t, h, "PUT", path, in, 200)
+			in.URL = "https://different.invalid:8006"
+			request(t, h, "PUT", path, in, 400)
+
+			disk, err := os.ReadFile(filepath.Join(dir, "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(disk, []byte("test-token-secret")) || bytes.Contains(disk, []byte("test-password")) ||
+				bytes.Contains(disk, []byte("root@pam")) || bytes.Contains(disk, []byte("user@pam")) {
+				t.Fatal("plaintext credential on disk")
+			}
+			for _, file := range []string{"master.key", "state.json"} {
+				info, err := os.Stat(filepath.Join(dir, file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0600 {
+					t.Fatalf("%s mode: %v", file, info.Mode())
+				}
+				if file == "master.key" && info.Size() != 32 {
+					t.Fatal("invalid AES key size")
+				}
+			}
+			if other, err := openStore(dir); err == nil {
+				other.close()
+				t.Fatal("opened same data directory twice")
+			}
+			a.store.close()
+			reopened, err := openStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.close()
+			r, ok := reopened.get(s.ID)
+			if !ok {
+				t.Fatal("record lost")
+			}
+			c, err := reopened.decrypt(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := credential{"root@pam!landeck", "test-token-secret"}
+			if mode == "ticket" {
+				want = credential{"user@pam", "test-password +&="}
+			}
+			if c != want {
+				t.Fatal("decrypted credential differs")
+			}
+			fresh, err := reopened.encrypt(r, c)
+			if err != nil || bytes.Equal(fresh, r.Credential) {
+				t.Fatal("expected a new nonce")
+			}
+			r.Credential[0] ^= 1
+			if _, err := reopened.decrypt(r); err == nil {
+				t.Fatal("accepted mutated ciphertext")
+			}
+		})
+	}
+}
+
+func TestPVETokenDashboardPowerAndAudit(t *testing.T) {
+	a, dir := testApp(t)
+	posts := []string{}
+	a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "PVEAPIToken=root@pam!landeck=test-token-secret" {
+			t.Errorf("wrong token header: %q", got)
+			w.WriteHeader(401)
+			return
+		}
+		var data string
+		switch r.URL.Path {
+		case "/api2/json/nodes":
+			data = `[{"node":"pve","status":"online"},{"node":"other","status":"offline"}]`
+		case "/api2/json/nodes/pve/status":
+			data = `{"cpu":0.246,"uptime":1576800,"loadavg":["0.92","0.61","0.55"],"memory":{"used":10,"total":16},"rootfs":{"used":112,"total":256}}`
+		case "/api2/json/nodes/pve/qemu":
+			data = `[{"vmid":100,"name":"router","status":"running","cpu":0.05,"cpus":2,"mem":256,"maxmem":512,"uptime":1234}]`
+		case "/api2/json/nodes/pve/lxc":
+			data = `[{"vmid":101,"name":"media","status":"stopped"}]`
+		case "/api2/json/nodes/pve/qemu/100/status/shutdown",
+			"/api2/json/nodes/pve/qemu/100/status/reboot",
+			"/api2/json/nodes/pve/qemu/100/status/stop",
+			"/api2/json/nodes/pve/lxc/101/status/start":
+			if r.Method != http.MethodPost {
+				t.Errorf("power used %s", r.Method)
+			}
+			posts = append(posts, r.URL.Path)
+			data = `"UPID:pve:mock"`
+		default:
+			t.Errorf("unexpected PVE call: %s", r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		fmt.Fprint(w, `{"data":`+data+`}`)
+	})
+	h := a.routes(nil)
+	in := pveSample("token")
+	test := readJSON[struct {
+		Nodes   []pveNode `json:"nodes"`
+		Count   int       `json:"instance_count"`
+		Offline int       `json:"offline_nodes"`
+	}](t, request(t, h, "POST", "/api/pve/test", in, 200))
+	if test.Count != 2 || test.Offline != 1 || len(test.Nodes) != 2 || test.Nodes[0].Name != "pve" {
+		t.Fatalf("%+v", test)
+	}
+	s := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	base := "/api/services/" + s.ID + "/pve/nodes"
+	request(t, h, "GET", base, nil, 200)
+	vm, ct := base+"/pve/qemu/100", base+"/pve/lxc/101"
+	locked := struct {
+		Locked bool `json:"locked"`
+	}{true}
+	request(t, h, "PUT", vm+"/lock", locked, 200)
+	request(t, h, "POST", vm+"/power", map[string]any{"action": "shutdown", "confirmed": true}, 409)
+	request(t, h, "POST", base+"/another/qemu/0100/power", map[string]any{"action": "stop", "confirmed": true}, 409)
+	request(t, h, "POST", vm+"/power", map[string]string{"action": "reboot"}, 400)
+	if len(posts) != 0 {
+		t.Fatalf("blocked requests reached PVE: %v", posts)
+	}
+	a.store.close()
+	savedStore, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer savedStore.close()
+	newApp := newApp(savedStore)
+	newApp.secure = a.secure
+	h = newApp.routes(nil)
+	d := readJSON[struct {
+		Host   hostStatus
+		Guests []guest
+	}](t, request(t, h, "GET", base+"/pve", nil, 200))
+	if len(d.Guests) != 2 || d.Guests[0].Kind != "qemu" || !d.Guests[0].Locked ||
+		d.Guests[1].Kind != "lxc" || d.Host.CPU != 0.246 || d.Host.Storage.Total != 256 {
+		t.Fatalf("%+v", d)
+	}
+	if d.Guests[0].Uptime == nil || *d.Guests[0].Uptime != 1234 || d.Guests[1].Uptime != nil {
+		t.Fatalf("unexpected guest uptime: %+v", d.Guests)
+	}
+	request(t, h, "POST", vm+"/power", map[string]any{"action": "shutdown", "confirmed": true}, 409)
+	request(t, h, "POST", vm+"/power", map[string]any{"action": "reboot", "confirmed": true}, 202)
+	request(t, h, "POST", ct+"/power", map[string]string{"action": "start"}, 202)
+	locked.Locked = false
+	request(t, h, "PUT", vm+"/lock", locked, 200)
+	for _, action := range []string{"shutdown", "stop"} {
+		request(t, h, "POST", vm+"/power", map[string]any{"action": action, "confirmed": true}, 202)
+	}
+	audit := readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))
+	if len(posts) != 4 || len(audit) != 11 || audit[0].Result != "PVE 已受理" || audit[5].Result != "核心锁定已拦截" ||
+		audit[10].Action != "test" || audit[10].Result != "连接成功" {
+		t.Fatalf("posts=%v audit=%+v", posts, audit)
+	}
+	for _, want := range []struct {
+		index          int
+		action, result string
+	}{
+		{9, "lock", "已开启核心锁定"},
+		{2, "unlock", "已解除核心锁定"},
+	} {
+		entry := audit[want.index]
+		if entry.Action != want.action || entry.Result != want.result || entry.Target != "qemu/100" ||
+			entry.ServiceID != s.ID || entry.ServiceName != s.Name || entry.ID == "" || entry.Time.IsZero() {
+			t.Errorf("unexpected %s audit entry: %+v", want.action, entry)
+		}
+	}
+}
+
+func TestPVETicketRefreshAndCSRF(t *testing.T) {
+	a, _ := testApp(t)
+	in := pveSample("ticket")
+	in.Username = "root"
+	in.URL = "http://pve.invalid:8006"
+	h := a.routes(nil)
+	s := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	if s.URL != "https://pve.invalid:8006" || s.ProbeType != "http" {
+		t.Fatalf("unexpected service address or probe type: %s, %s", s.URL, s.ProbeType)
+	}
+	var mu sync.Mutex
+	logins, reject, writes := 0, false, 0
+	a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") != "" {
+			t.Error("unexpected token header")
+		}
+		if r.URL.Scheme != "https" || r.URL.Port() != "8006" {
+			t.Errorf("unexpected PVE URL: %s", r.URL)
+		}
+		if r.URL.Path == "/api2/json/access/ticket" {
+			if r.Method != "POST" || r.ParseForm() != nil || r.Form.Get("username") != "root@pam" || r.Form.Get("password") != in.Password {
+				t.Error("invalid login request")
+			}
+			logins++
+			fmt.Fprintf(w, `{"data":{"ticket":"PVE:ticket-%d","CSRFPreventionToken":"csrf-%d"}}`, logins, logins)
+			return
+		}
+		cookie, err := r.Cookie("PVEAuthCookie")
+		if err != nil || cookie.Value != fmt.Sprintf("PVE:ticket-%d", logins) {
+			t.Error("incorrect ticket cookie")
+			w.WriteHeader(401)
+			return
+		}
+		if r.Method == "POST" {
+			writes++
+			if r.Header.Get("CSRFPreventionToken") != fmt.Sprintf("csrf-%d", logins) {
+				t.Error("invalid or stale CSRF token")
+				w.WriteHeader(403)
+				return
+			}
+		} else if r.Header.Get("CSRFPreventionToken") != "" {
+			t.Error("CSRF token sent with read request")
+		}
+		if reject {
+			reject = false
+			w.WriteHeader(401)
+			return
+		}
+		if r.Method == "POST" {
+			fmt.Fprint(w, `{"data":"UPID:pve:mock"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"node":"pve","status":"online"}]}`)
+	})
+	base := "/api/services/" + s.ID + "/pve/nodes"
+	request(t, h, "GET", base, nil, 200)
+	request(t, h, "GET", base, nil, 200)
+	if logins != 1 {
+		t.Fatalf("session was not cached: %d", logins)
+	}
+	client := a.pve[s.ID].client
+	clock := client.now()
+	client.now = func() time.Time { return clock.Add(111 * time.Minute) }
+	request(t, h, "GET", base, nil, 200)
+	if logins != 2 {
+		t.Fatal("did not renew before expiration")
+	}
+	reject = true
+	request(t, h, "POST", base+"/pve/qemu/100/power", map[string]any{"action": "reboot", "confirmed": true}, 202)
+	if logins != 3 || writes != 2 {
+		t.Fatalf("logins=%d writes=%d", logins, writes)
+	}
+}
+
+func TestPVECredentialValidation(t *testing.T) {
+	a, _ := testApp(t)
+	h := a.routes(nil)
+	for _, tc := range []struct {
+		name, mode, identity, secret, want string
+	}{
+		{"token without separator", "token", "root@pam", "secret", "Token ID 需为 user@realm!tokenname 格式"},
+		{"missing token secret", "token", "root@pam!landeck", "", "请填写 Token Secret"},
+		{"missing password", "ticket", "root", "", "请填写 PVE 登录密码"},
+		{"bang in username", "ticket", "root!admin", "password", "用户名不能包含 ! 或空白字符"},
+		{"space in username", "ticket", "root\u3000admin", "password", "用户名不能包含 ! 或空白字符"},
+		{"empty realm", "ticket", "root@", "password", "请填写有效的 PVE 用户名"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := pveSample(tc.mode)
+			if tc.mode == "token" {
+				in.TokenID, in.TokenSecret = tc.identity, tc.secret
+			} else {
+				in.Username, in.Password = tc.identity, tc.secret
+			}
+			res := readJSON[map[string]string](t, request(t, h, "POST", "/api/services", in, 400))
+			if !strings.Contains(res["error"], tc.want) {
+				t.Fatalf("got %q, want %q", res["error"], tc.want)
+			}
+		})
+	}
+	in := pveSample("ticket")
+	in.Username = "user@pve"
+	in.URL = "http://proxy.invalid:8080"
+	rec, err := a.prepare(in, randomID(), record{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := a.store.decrypt(rec)
+	if err != nil || c.Identity != "user@pve" || rec.URL != in.URL {
+		t.Fatal("explicit realm or non-default port was changed")
+	}
+}
+
+func TestPVEHTTPSUpgradeRetainsStoredCredential(t *testing.T) {
+	a, _ := testApp(t)
+	in := pveSample("token")
+	in.ID, in.URL = randomID(), "http://pve.invalid:8006"
+	in.ProbeType = "none"
+	in.HasCredential = true
+	old := record{Service: in.Service}
+	c := credential{in.TokenID, in.TokenSecret}
+	var err error
+	old.Credential, err = a.store.encrypt(old, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.TokenID, in.TokenSecret = "", ""
+	rec, err := a.prepare(in, old.ID, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.URL != "https://pve.invalid:8006" || rec.ProbeType != "none" || !rec.HasCredential {
+		t.Fatal("unexpected URL, probe settings, or credential status after upgrade")
+	}
+	if got, err := a.store.decrypt(rec); err != nil || got != c {
+		t.Fatal("credential did not survive the upgrade")
+	}
+}
+
+func TestPVEConnectionDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, "PVE TLS 证书校验失败"},
+		{http.ErrSchemeMismatch, "协议与目标端口不匹配"},
+		{tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}, "协议与目标端口不匹配"},
+		{errors.New("remote error: tls: handshake failure"), "PVE TLS 握手失败"},
+		{errors.New("private upstream failure"), "请检查主机地址、端口和网络连通性"},
+	} {
+		p := pveClient{base: "https://pve.invalid:8006", mode: "token", http: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, tc.err }),
+		}}
+		err := p.call(context.Background(), http.MethodGet, "/nodes", nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.err.Error()) {
+			t.Fatalf("got %v, want diagnostic %q without raw upstream details", err, tc.want)
+		}
+	}
+}
+
+func TestPVEUpstreamErrorRedaction(t *testing.T) {
+	a, _ := testApp(t)
+	a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, "private upstream details and test-token-secret")
+	})
+	h := a.routes(nil)
+	in := pveSample("token")
+	res := request(t, h, "POST", "/api/pve/test", in, 502)
+	if strings.Contains(res.Body.String(), "test-token-secret") {
+		t.Fatal("upstream body leaked")
+	}
+	audits := readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))
+	if len(audits) != 1 || audits[0].Result != "PVE 返回 HTTP 403" {
+		t.Fatalf("%+v", audits)
+	}
+}
+
+func TestProbeHTTP(t *testing.T) {
+	a, _ := testApp(t)
+	a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Errorf("HTTP probe method = %s", r.Method)
+		}
+		switch r.URL.Path {
+		case "/login":
+			w.WriteHeader(401)
+		case "/redirect":
+			http.Redirect(w, r, "http://never.invalid/wrong", 302)
+		case "/failure":
+			w.WriteHeader(503)
+		default:
+			t.Errorf("unexpected probe request %s", r.URL)
+			w.WriteHeader(500)
+		}
+	})
+	for _, tc := range []struct {
+		path   string
+		status int
+		state  string
+	}{
+		{"/login", 401, "online"}, {"/redirect", 302, "online"}, {"/failure", 503, "offline"},
+	} {
+		r := a.probe(context.Background(), sample("http", "https://probe.invalid"+tc.path).Service)
+		if r.HTTPStatus != tc.status || r.Status != tc.state || r.CheckedAt.IsZero() || r.LatencyMS < 0 {
+			t.Fatalf("%+v", r)
+		}
+	}
+	a.insecure = mockHTTP(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	m := sample("TLS", "https://probe.invalid")
+	m.Insecure = true
+	if r := a.probe(context.Background(), m.Service); r.Status != "online" || r.HTTPStatus != 204 {
+		t.Fatalf("%+v", r)
+	}
+	if !upstreamClient(true).Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify ||
+		upstreamClient(false).Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("incorrect TLS verification policy")
+	}
+}
+
+func TestProbeTCPAndAll(t *testing.T) {
+	a, _ := testApp(t)
+	a.dialTCP = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network = %s", network)
+		}
+		switch address {
+		case "[::1]:8080", "host.invalid:443":
+			conn, peer := net.Pipe()
+			peer.Close()
+			return conn, nil
+		case "host.invalid:80":
+			return nil, errors.New("connection refused")
+		default:
+			t.Errorf("unexpected address %s", address)
+			return nil, errors.New("unexpected address")
+		}
+	}
+	h := a.routes(nil)
+	for _, in := range []serviceInput{
+		{Service: Service{Name: "tcp", URL: "tcp://[::1]:8080", Group: "其他", ProbeType: "tcp", Adapter: "none"}},
+		{Service: Service{Name: "implicit", URL: "https://host.invalid", Group: "其他", ProbeType: "tcp", Adapter: "none"}},
+		{Service: Service{Name: "offline", URL: "http://host.invalid", Group: "其他", ProbeType: "tcp", Adapter: "none"}},
+		{Service: Service{Name: "none", URL: "http://never.invalid", Group: "其他", ProbeType: "none", Adapter: "none"}},
+	} {
+		request(t, h, "POST", "/api/services", in, 201)
+	}
+	out := readJSON[[]Service](t, request(t, h, "POST", "/api/probes", nil, 200))
+	if len(out) != 4 {
+		t.Fatalf("%+v", out)
+	}
+	for _, s := range out {
+		if s.Name == "none" {
+			if s.Probe != nil {
+				t.Fatal("disabled probe got a result")
+			}
+			continue
+		}
+		want := "online"
+		if s.Name == "offline" {
+			want = "offline"
+		}
+		if s.Probe == nil || s.Probe.Status != want || s.Probe.HTTPStatus != 0 || s.Probe.CheckedAt.IsZero() {
+			t.Fatalf("%+v probe: %+v", s, s.Probe)
+		}
+		if rec, _ := a.store.get(s.ID); rec.Probe == nil || rec.Probe.CheckedAt != s.Probe.CheckedAt {
+			t.Fatal("probe result not saved")
+		}
+	}
+}
+
+func TestHealthAndEmbeddedFrontend(t *testing.T) {
+	a, _ := testApp(t)
+	assets, err := fs.Sub(frontend, "web/dist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.routes(http.FileServerFS(assets))
+	if got := request(t, h, "GET", "/api/health", nil, 200).Body.String(); got != "{\"status\":\"ok\"}\n" {
+		t.Fatal(got)
+	}
+	if _, err := fs.Stat(assets, "index.html"); errors.Is(err, fs.ErrNotExist) {
+		t.Skip("先构建前端以验证嵌入的静态资源")
+	}
+	html := request(t, h, "GET", "/", nil, 200)
+	if !strings.Contains(html.Header().Get("Content-Type"), "text/html") || !strings.Contains(html.Body.String(), "<title>LanDeck · 家庭网络枢纽</title>") {
+		t.Fatal("homepage is missing")
+	}
+	for _, suffix := range []string{".css", ".js"} {
+		start := strings.Index(html.Body.String(), "/assets/")
+		found := false
+		for _, value := range strings.Split(html.Body.String()[start:], "\"") {
+			if strings.HasPrefix(value, "/assets/") && strings.HasSuffix(value, suffix) {
+				request(t, h, "GET", value, nil, 200)
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s asset", suffix)
+		}
+	}
+}
+
+func TestDefaultListenAddress(t *testing.T) {
+	t.Setenv("LANDECK_ADDR", "")
+	t.Setenv("HOMELABLE_ADDR", "")
+	if got := listenAddress(); got != "0.0.0.0:8080" {
+		t.Fatalf("default listen address = %q", got)
+	}
+	a, _ := testApp(t)
+	handler := protectLocalAddress(listenAddress(), a.routes(nil))
+	request(t, handler, http.MethodGet, "http://192.168.1.20:8080/api/health", nil, http.StatusOK)
+
+	t.Setenv("HOMELABLE_ADDR", "127.0.0.1:9090")
+	if got := listenAddress(); got != "127.0.0.1:9090" {
+		t.Fatalf("legacy listen address = %q", got)
+	}
+
+	t.Setenv("LANDECK_ADDR", "127.0.0.1:9191")
+	if got := listenAddress(); got != "127.0.0.1:9191" {
+		t.Fatalf("explicit listen address = %q", got)
+	}
+}
+
+func TestLocalOriginProtection(t *testing.T) {
+	a, _ := testApp(t)
+	h := protectLocalAddress("127.0.0.1:8080", a.routes(nil))
+	for _, tc := range []struct {
+		url, method, origin string
+		status              int
+	}{
+		{"http://127.0.0.1:8080/api/health", "GET", "", 200},
+		{"http://localhost:8080/api/probes", "POST", "http://localhost:8080", 200},
+		{"http://localhost:8080/api/probes", "POST", "http://another.invalid", 403},
+		{"http://another.invalid/api/health", "GET", "", 403},
+	} {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != tc.status {
+			t.Fatalf("%s %s: got %d want %d", tc.method, tc.url, res.Code, tc.status)
+		}
+	}
+}
