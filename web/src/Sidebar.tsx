@@ -5,7 +5,7 @@ import { useReorder } from './useReorder';
 interface Props {
   services: Service[];
   overview: boolean;
-  pveID?: string;
+  activeServiceID?: string;
   saving: boolean;
   error: string;
   browse: () => void;
@@ -15,7 +15,7 @@ interface Props {
   close?: () => void;
 }
 
-export function Sidebar({ services, overview, pveID, saving, error, browse, open, add, reorder, close }: Props) {
+export function Sidebar({ services, overview, activeServiceID, saving, error, browse, open, add, reorder, close }: Props) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const sorting = editing && services.length > 0;
@@ -53,7 +53,7 @@ export function Sidebar({ services, overview, pveID, saving, error, browse, open
     </div>
     <div className="sidebar-scroll">
       <nav className="nav-group" aria-label="服务导航">
-        <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined} onClick={browse}>总览</button>
+        <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined} onClick={() => { setMenuOpen(false); browse(); }}>总览</button>
       </nav>
       {services.length > 0 && <section aria-label="服务列表" className="nav-group sidebar-services">
         {sorting && <p id={hint} className="sidebar-sort-hint" aria-live="polite">
@@ -63,7 +63,7 @@ export function Sidebar({ services, overview, pveID, saving, error, browse, open
         <ul ref={sort.container} className="nav-group sidebar-list">
           {services.map(service => {
             const status = serviceStatus(service);
-            const active = service.id === pveID;
+            const active = service.id === activeServiceID;
             const label = <>
               <span className={'sidebar-status ' + status.className} role="img" aria-label={status.label}><span className="dot" /></span>
               <span className="sidebar-service-name" title={service.name}>{service.name}</span>
@@ -75,7 +75,7 @@ export function Sidebar({ services, overview, pveID, saving, error, browse, open
                 <button className="drag-handle" aria-describedby={hint} aria-label={'移动 ' + service.name}
                   {...sort.handle(service.id)}>⋮⋮</button>
               </> : <button className="sidebar-service" aria-current={active ? 'page' : undefined}
-                onClick={() => open(service)}>{label}</button>}
+                onClick={() => { setMenuOpen(false); open(service); }}>{label}</button>}
             </li>;
           })}
         </ul>

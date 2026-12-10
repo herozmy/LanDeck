@@ -1,0 +1,259 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { api, fnosPath, formatLoadavg, formatTime, message, type Audit, type FNOSContainer, type FNOSDashboard,
+  type FNOSDisk, type FNOSPower, type Service, type Usage } from './api';
+import { AuditLog, Meter, percent, Spinner, uptime } from './PVE';
+import { Modal } from './ServiceForm';
+
+const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
+  start: '启动', restart: '重启', stop: '停止', lock: '锁定', unlock: '解锁',
+};
+const filters = [['all', '全部'], ['running', '运行中'], ['stopped', '已停止']] as const;
+const smartLabels = { passed: '通过', failed: '异常', unknown: '未知', standby: '待机' };
+const poolStatuses: Record<string, string> = {
+  clean: '正常', active: '正常', online: '正常', degraded: '降级', inactive: '未运行',
+  broken: '损毁', rebuilding: '重建中', resync: '同步中', reshape: '调整中',
+};
+
+export function nasBytes(bytes: number) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  const power = bytes > 0 ? Math.min(units.length - 1, Math.max(0, Math.floor(Math.log2(bytes) / 10))) : 0;
+  return (bytes / 1024 ** power).toFixed(power === 0 ? 0 : 1).replace(/\.0$/, '') + ' ' + units[power];
+}
+
+export const runningContainers = (data: FNOSDashboard) => data.containers.filter(c => c.state === 'running').length;
+export const poolUsage = (data: FNOSDashboard): Usage => data.pools.reduce(
+  (sum, p) => ({ used: sum.used + p.used, total: sum.total + p.total }), { used: 0, total: 0 });
+const temperature = (value: number | null | undefined) => value == null ? '—' : value + ' °C';
+
+function NASStat({ label, value, children }: { label: string; value: ReactNode; children?: ReactNode }) {
+  return <div className="stat"><p className="stat-k">{label}</p><p className="stat-v">{value ?? '—'}</p>{children}</div>;
+}
+
+function UsageDetails({ label, usage, color }: { label: string; usage?: Usage; color?: string }) {
+  return usage?.total ? <>
+    <p className="stat-sub">已用 {nasBytes(usage.used)} / {nasBytes(usage.total)}</p>
+    <Meter value={usage.used / usage.total} label={label} color={color} />
+  </> : null;
+}
+
+function DiskSMART({ disk }: { disk: FNOSDisk }) {
+  return <span className={'badge ' + (disk.smart === 'failed' ? 'offline' : disk.smart === 'passed' ? '' : 'stopped')}>
+    {smartLabels[disk.smart] || '未知'}
+  </span>;
+}
+
+function ContainerStatus({ container }: { container: FNOSContainer }) {
+  const running = container.state === 'running';
+  return <div><span className={'badge ' + (running ? '' : 'stopped')}><span className="dot" />
+    {running ? '运行中' : ['exited', 'dead', 'created', 'stopped'].includes(container.state) ? '已停止' : container.state || '未知'}
+  </span>{container.status && <p className="vm-sub">{container.status}</p>}</div>;
+}
+
+function ContainerName({ container }: { container: FNOSContainer }) {
+  return <><p className="vm-name">{container.name} {container.locked && <span className="lock-tag">核心锁定</span>}</p>
+    <p className="vm-sub mono" title={container.id}>{container.id.slice(0, 12)}{container.project && ' · ' + container.project}</p></>;
+}
+
+export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
+  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+}) {
+  const [data, setData] = useState<FNOSDashboard>();
+  const [entries, setEntries] = useState<Audit[]>([]);
+  const [error, setError] = useState('');
+  const [auditError, setAuditError] = useState('');
+  const [operationError, setOperationError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'storage' | 'docker'>('storage');
+  const [filter, setFilter] = useState<(typeof filters)[number][0]>('all');
+  const [search, setSearch] = useState('');
+  const [pending, setPending] = useState(false);
+  const [confirm, setConfirm] = useState<{ container: FNOSContainer; action: keyof typeof actions }>();
+  const request = useRef<AbortController>(null);
+  const auditRequest = useRef<AbortController>(null);
+  const path = fnosPath(service.id);
+  const refresh = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setLoading(true);
+    try {
+      const dashboard = await api<FNOSDashboard>(path + '/dashboard', 'GET', undefined, signal);
+      if (!signal.aborted) { setData(dashboard); setError(''); }
+    } catch (e) {
+      if (!signal.aborted) setError(message(e));
+    } finally {
+      if (!signal.aborted) { request.current = null; setLoading(false); }
+    }
+  }, [path]);
+  const refreshAudit = useCallback(async () => {
+    auditRequest.current?.abort();
+    const controller = new AbortController();
+    auditRequest.current = controller;
+    const { signal } = controller;
+    try {
+      const list = await api<Audit[]>('/api/audit?service_id=' + encodeURIComponent(service.id), 'GET', undefined, signal);
+      if (!signal.aborted) { setEntries(list); setAuditError(''); }
+    } catch (e) {
+      if (!signal.aborted) setAuditError(message(e));
+    }
+  }, [service.id]);
+  useEffect(() => {
+    void refresh();
+    void refreshAudit();
+    const timer = window.setInterval(() => {
+      if (!request.current && !document.hidden) void refresh();
+    }, 15_000);
+    return () => { window.clearInterval(timer); request.current?.abort(); auditRequest.current?.abort(); };
+  }, [refresh, refreshAudit]);
+
+  async function change() {
+    if (!confirm || pending) return;
+    const { container, action } = confirm;
+    const base = path + '/containers/' + encodeURIComponent(container.id);
+    const locking = action === 'lock' || action === 'unlock';
+    setPending(true); setOperationError(''); setNotice('');
+    try {
+      if (locking) await api(base + '/lock', 'PUT', { locked: action === 'lock' });
+      else await api(base + '/power', 'POST', { action, confirmed: true });
+      setNotice(locking ? container.name + ' · 已' + actions[action] : '飞牛已受理' + actions[action] + ' · ' + container.name);
+    } catch (e) {
+      setOperationError(message(e));
+    } finally {
+      setConfirm(undefined);
+      await Promise.all([refresh(), refreshAudit()]);
+      setPending(false);
+    }
+  }
+
+  const host = data?.host;
+  const warnings = data?.warnings ?? {};
+  const storage = data && !warnings.storage ? poolUsage(data) : undefined;
+  const containers = data?.containers ?? [];
+  const running = data ? runningContainers(data) : 0;
+  const query = search.trim().toLowerCase();
+  const shown = containers.filter(c => (filter === 'all' || (c.state === 'running') === (filter === 'running')) &&
+    [c.id, c.name, c.image, c.project].some(value => value?.toLowerCase().includes(query)));
+  const warn = (value?: string) => value && <p className="status-note warning mb-3" role="status">{value}</p>;
+  const operations = (container: FNOSContainer) => {
+    const running = container.state === 'running';
+    return <div className="op-group" role="group" aria-label={container.name + ' 容器操作'}>
+      {!running && <button className="op-btn start" disabled={pending || !!error}
+        onClick={() => setConfirm({ container, action: 'start' })}>启动</button>}
+      {running && <>
+        <button className="op-btn warn" disabled={pending || !!error || container.locked}
+          onClick={() => setConfirm({ container, action: 'restart' })}>重启</button>
+        <button className="op-btn danger" disabled={pending || !!error || container.locked}
+          onClick={() => setConfirm({ container, action: 'stop' })}>停止</button>
+      </>}
+      <button className="op-btn" disabled={pending || !!error} aria-pressed={container.locked}
+        onClick={() => setConfirm({ container, action: container.locked ? 'unlock' : 'lock' })}>{container.locked ? '解锁' : '锁定'}</button>
+    </div>;
+  };
+
+  return <div className="fnos-panel">
+    <header className="topbar">
+      <div className="page-heading">{sidebarButton}<div>
+        <h1 className="page-h">{service.name} <span className="auth-chip">fnOS</span>
+          <span className={'badge ' + (error ? 'offline' : !data ? 'stopped' : '')} role="status">
+            {loading ? <Spinner /> : <span className="dot" />}
+            {error ? 'WebSocket 连接失败' : data ? 'WebSocket 已连接' : '正在连接 WebSocket…'}
+          </span>
+        </h1>
+        <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
+        {data && <p className="page-sub">更新于 {formatTime(data.collected_at)}</p>}
+      </div></div>
+      <div className="actions">
+        {themeButton}
+        <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
+        <button className="btn" onClick={edit}>配置</button>
+        <button className="btn" onClick={remove}>删除</button>
+        <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+      </div>
+    </header>
+    {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
+    {operationError && <p className="status-note error mb-3" role="alert">{operationError}</p>}
+    {notice && <p className="status-note success mb-3" role="status">{notice}</p>}
+    <section className="stats" aria-label="NAS 概况">
+      <NASStat label="CPU" value={host?.cpu_usage == null ? '—' : percent(host.cpu_usage)}>
+        {host?.cpu_usage != null && <Meter value={host.cpu_usage} label="CPU 使用率" color="green" />}
+        <p className="stat-sub">{host?.cpu_cores ? host.cpu_cores + ' 核' : '—'} · {temperature(host?.cpu_temp)}</p>
+        <p className="stat-sub">负载 {formatLoadavg(host?.loadavg)}</p>
+        {host?.uptime_seconds != null && <p className="stat-sub">运行 {uptime(host.uptime_seconds)}</p>}
+        {warnings.cpu && <p className="stat-sub">{warnings.cpu}</p>}
+      </NASStat>
+      <NASStat label="内存" value={host?.memory.total ? percent(host.memory.used / host.memory.total) : '—'}>
+        <UsageDetails label="内存" usage={host?.memory} color="amber" />
+        {warnings.memory && <p className="stat-sub">{warnings.memory}</p>}
+      </NASStat>
+      <NASStat label="存储池" value={storage ? data!.pools.length + ' 个' : '—'}>
+        <UsageDetails label="存储池总容量" usage={storage} />
+      </NASStat>
+      <NASStat label="Docker 容器" value={data && !warnings.docker ? running + ' / ' + containers.length : '—'}>
+        <p className="stat-sub">运行中 / 总数</p>
+      </NASStat>
+    </section>
+    <div className="tabs pve-view-tabs" role="group" aria-label="NAS 视图">
+      <button className={'tab ' + (tab === 'storage' ? 'active' : '')} aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>存储池与磁盘</button>
+      <button className={'tab ' + (tab === 'docker' ? 'active' : '')} aria-pressed={tab === 'docker'} onClick={() => setTab('docker')}>Docker 容器</button>
+    </div>
+    {!data ? <p className="empty compact" role="status">{error ? '暂时无法读取 NAS 状态' : '正在读取 NAS 状态…'}</p> :
+      tab === 'storage' ? <>
+        <h2 className="fnos-section-title">存储池</h2>
+        {warn(warnings.storage)}{warn(warnings.pool_state)}
+        {data.pools.length ? <div className="fnos-pools">{data.pools.map(p => <article className="stat" key={p.id}>
+          <p className="stat-k">{p.name}</p><p className="stat-v">{p.total ? nasBytes(p.total) : '—'}</p>
+          <p className="stat-sub">{[p.raid, p.filesystem, p.status && (poolStatuses[p.status] ?? p.status)].filter(Boolean).join(' · ') || '状态未知'}</p>
+          <UsageDetails label={p.name + ' 使用量'} usage={p} />
+        </article>)}</div> : !warnings.storage && <p className="empty compact">暂无存储池</p>}
+        <h2 className="fnos-section-title">物理磁盘</h2>
+        {warn(warnings.disks)}{warn(warnings.smart)}
+        {data.disks.length ? <>
+          <div className="table-wrap fnos-table"><table aria-label="物理磁盘 SMART">
+            <thead><tr><th>磁盘 / 型号</th><th>存储池</th><th>容量</th><th>温度</th><th>SMART</th><th>通电时长</th></tr></thead>
+            <tbody>{data.disks.map(d => <tr key={d.name}><td><strong>{d.name}</strong><p className="vm-sub">{[d.model, d.type].filter(Boolean).join(' · ')}</p></td>
+              <td>{d.pool || '—'}</td><td>{d.size ? nasBytes(d.size) : '—'}</td><td>{temperature(d.temp)}</td>
+              <td><DiskSMART disk={d} /></td><td>{d.power_hours == null ? '—' : d.power_hours + ' 小时'}</td></tr>)}</tbody>
+          </table></div>
+          <div className="vm-cards">{data.disks.map(d => <article key={d.name} className="vm-card">
+            <div className="vm-card-top"><div><p className="vm-name">{d.name}</p><p className="vm-sub">{d.model} {d.type}</p></div><DiskSMART disk={d} /></div>
+            <p className="vm-card-meta">{[d.pool, d.size ? nasBytes(d.size) : undefined, temperature(d.temp),
+              d.power_hours == null ? undefined : d.power_hours + ' 小时'].filter(Boolean).join(' · ')}</p>
+          </article>)}</div>
+        </> : !warnings.disks && <p className="empty compact">暂无物理磁盘</p>}
+      </> : <>
+        <div className="toolbar">
+          <div className="tabs" role="group" aria-label="容器状态">{filters.map(([key, label]) =>
+            <button className={'tab ' + (filter === key ? 'active' : '')} key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
+              {label} ({key === 'all' ? containers.length : key === 'running' ? running : containers.length - running})
+            </button>)}</div>
+          <input className="search" type="search" aria-label="搜索容器" placeholder="搜索名称、ID 或镜像" value={search} onChange={e => setSearch(e.target.value)} />
+        </div>
+        {warn(warnings.docker)}
+        {shown.length ? <>
+          <div className="table-wrap fnos-table fnos-docker"><table aria-label="Docker 容器">
+            <thead><tr><th>容器 / ID</th><th>镜像</th><th>状态</th><th>安全控制操作</th></tr></thead>
+            <tbody>{shown.map(c => <tr key={c.id}><td><ContainerName container={c} /></td><td className="fnos-image">{c.image || '—'}</td>
+              <td><ContainerStatus container={c} /></td><td>{operations(c)}</td></tr>)}</tbody>
+          </table></div>
+          <div className="vm-cards">{shown.map(c => <article className="vm-card" key={c.id}>
+            <div className="vm-card-top"><div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
+            <p className="vm-sub mono fnos-image">{c.image}</p>{operations(c)}
+          </article>)}</div>
+        </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
+      </>}
+    {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
+    <AuditLog entries={entries} />
+    {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => { if (!pending) setConfirm(undefined); }}>
+      <div className="modal-body"><p>{confirm.container.name}</p>
+        {confirm.action === 'unlock' && <p className="note-right">解锁后可停止或重启该容器。</p>}
+      </div>
+      <div className="modal-foot justify-end">
+        <button className="btn" disabled={pending} onClick={() => setConfirm(undefined)}>取消</button>
+        <button className={'btn ' + (confirm.action === 'stop' ? 'danger' : 'primary')} disabled={pending}
+          onClick={() => void change()}>{pending ? '提交中…' : '确认操作'}</button>
+      </div>
+    </Modal>}
+  </div>;
+}

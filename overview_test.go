@@ -47,7 +47,7 @@ func TestSystemAPI(t *testing.T) {
 func TestStateWithLegacyPins(t *testing.T) {
 	a, dir := testApp(t)
 	a.store.close()
-	legacy := []byte(`{"services":{"old":{"id":"old","name":"旧服务","group":"旧分组"},"other":{"id":"other","name":"另一项服务"}},"locks":{},"audit":[],"pinned_ids":["other","old"]}`)
+	legacy := []byte(`{"services":{"old":{"id":"old","name":"旧服务","group":"旧分组"},"other":{"id":"other","name":"另一项服务"}},"locks":{},"audit":[],"pinned_ids":["other","old","missing","old"],"overview_widgets":{"trigger":"sparse","customized":true,"widgets":[{"id":"note","kind":"custom_notes","title":"备忘","span":"full"}]}}`)
 	path := filepath.Join(dir, "state.json")
 	if err := os.WriteFile(path, legacy, 0600); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,11 @@ func TestStateWithLegacyPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.close()
+	defer func() {
+		if s != nil {
+			s.close()
+		}
+	}()
 	h := newApp(s).routes(nil)
 
 	old := readJSON[Service](t, request(t, h, "GET", "/api/services/old", nil, 200))
@@ -82,8 +86,25 @@ func TestStateWithLegacyPins(t *testing.T) {
 	if got := readJSON[overviewPins](t, request(t, h, "GET", "/api/overview/pins", nil, 200)); !slices.Equal(got.PinnedIDs, []string{"other", "old"}) {
 		t.Fatalf("legacy pins = %v", got.PinnedIDs)
 	}
+	before := readJSON[overviewWidgets](t, request(t, h, "GET", widgetsAPI, nil, 200))
+	if len(before.Widgets) != 3 || before.Widgets[0].ServiceID != "other" || before.Widgets[1].ServiceID != "old" ||
+		before.Widgets[1].Title != "旧服务" || before.Widgets[1].Kind != "service_card" || before.Widgets[2].ID != "note" {
+		t.Fatalf("legacy migration: %+v", before.Widgets)
+	}
+
 	request(t, h, http.MethodDelete, "/api/services/old", nil, http.StatusNoContent)
 	checkPins("other")
+	request(t, h, "PUT", widgetsAPI, overviewWidgets{Trigger: "sparse", Widgets: []OverviewWidget{before.Widgets[2]}}, 200)
+	s.close()
+	s, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h = newApp(s).routes(nil)
+	after := readJSON[overviewWidgets](t, request(t, h, "GET", widgetsAPI, nil, 200))
+	if len(after.Widgets) != 1 || after.Widgets[0].ID != "note" {
+		t.Fatalf("removed cards returned after restart: %+v", after.Widgets)
+	}
 }
 
 func TestOverviewPins(t *testing.T) {

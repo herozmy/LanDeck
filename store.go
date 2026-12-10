@@ -41,6 +41,7 @@ type serviceInput struct {
 	TokenSecret string `json:"token_secret"`
 	Username    string `json:"username"`
 	Password    string `json:"password"`
+	OTP         string `json:"otp"`
 }
 
 type record struct {
@@ -52,6 +53,7 @@ type record struct {
 type credential struct {
 	Identity string `json:"identity"`
 	Secret   string `json:"secret"`
+	OTP      string `json:"otp,omitempty"`
 }
 
 type Audit struct {
@@ -141,7 +143,15 @@ func (s *store) load(dir string) error {
 		return err
 	}
 	s.aead, err = cipher.NewGCMWithRandomNonce(block)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(s.state.PinnedIDs) > 0 && !slices.ContainsFunc(s.state.OverviewWidgets.Widgets, func(widget OverviewWidget) bool {
+		return widget.Kind == "service_card"
+	}) {
+		return s.update((*state).migrateOverviewPins)
+	}
+	return nil
 }
 
 func writeAtomic(path string, data []byte) error {
@@ -187,6 +197,12 @@ func (s *store) update(change func(*state) error) error {
 	}
 	s.state = next
 	return nil
+}
+
+func removeServiceCards(widgets []OverviewWidget, remove func(string) bool) []OverviewWidget {
+	return slices.DeleteFunc(slices.Clone(widgets), func(widget OverviewWidget) bool {
+		return widget.Kind == "service_card" && remove(widget.ServiceID)
+	})
 }
 
 func (s *store) pins() []string {
@@ -292,4 +308,12 @@ func (s *store) completeAudit(id, result string) error {
 func sameCredential(a, b record) bool {
 	return a.URL == b.URL && a.Insecure == b.Insecure &&
 		a.AuthMode == b.AuthMode && bytes.Equal(a.Credential, b.Credential)
+}
+
+func (st *state) clearROSLocks(id string) {
+	for key := range st.Locks {
+		if strings.HasPrefix(key, id+"/ros/") {
+			delete(st.Locks, key)
+		}
+	}
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { api, formatTime, message, powerNames, servicePath, type Audit, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from './api';
+import { api, formatLoadavg, formatTime, message, powerNames, servicePath, type Audit, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from './api';
 import { Modal } from './ServiceForm';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
 
@@ -9,11 +9,19 @@ type Transitions = Record<string, Transition>;
 const transitionLimit = 30_000;
 const guestKey = (guest: Guest) => guest.kind + '/' + guest.vmid;
 const filters: [Filter, string][] = [['all', '全部实例'], ['running', '运行中'], ['stopped', '已停止']];
-export const auditActionNames: Record<string, string> = {
+const auditActionNames: Record<string, string> = {
   ...powerNames, test: '测试连接', lock: '核心锁定', unlock: '解除锁定',
   snapshot_create: '创建快照', snapshot_rollback: '回滚快照', snapshot_delete: '删除快照',
+  restart: '重启', toggle: '切换启停', static: '转为静态租约', comment: '编辑租约备注', ping: 'Ping 诊断',
   backup_create: '创建备份', backup_protect: '更改备份保护', backup_delete: '删除备份',
 };
+export function auditActionLabel(entry: Audit) {
+  if (entry.target?.startsWith('docker/')) {
+    if (entry.action === 'start') return '启动';
+    if (entry.action === 'stop') return '停止';
+  }
+  return auditActionNames[entry.action] ?? entry.action;
+}
 export const percent = (n: number) => (n * 100).toFixed(1) + '%';
 const gib = (n: number) => (n / 2 ** 30).toFixed(1).replace(/\.0$/, '');
 const mib = (n: number) => Math.round(n / 2 ** 20);
@@ -118,7 +126,7 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
     <div className="audit-head">{!embedded && <h2 id="audit-title">日志</h2>}<span className="note-right">最近 {entries.length} 条</span></div>
     {!entries.length && <p className="note-right">暂无操作记录</p>}
     {entries.map(entry => <div className="audit-row" key={entry.id}>
-      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionNames[entry.action] ?? entry.action}{entry.target && ' · ' + entry.target}</span>
+      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.target && ' · ' + entry.target}</span>
       <span>{entry.result}</span>
     </div>)}
   </section>;
@@ -339,7 +347,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
         </div>
         <div className="stat"><p className="stat-k">CPU 负载</p><p className="stat-v">{host ? percent(host.cpu) : '—'}</p>
           {host && <Meter value={host.cpu} color="green" />}
-          {!!host?.loadavg?.length && <p className="stat-sub">系统负载 {host.loadavg.join(' / ')}</p>}
+          {host && <p className="stat-sub">系统负载 {formatLoadavg(host.loadavg)}</p>}
         </div>
         <UsageCard title="内存使用" usage={host?.memory} color="amber" />
         <UsageCard title="本地存储" usage={host?.rootfs} />

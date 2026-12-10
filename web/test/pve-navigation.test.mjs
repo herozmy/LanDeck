@@ -15,7 +15,7 @@ const testServices = [
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
 function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth = 1024, initialStorage = {},
-  extraPVE, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
+  extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
   t.after(() => window.close());
@@ -44,8 +44,22 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
 
   let services = structuredClone(initialServices);
   const groups = [...initialGroups];
-  let pinnedIDs = [...initialPins];
   let widgetLayout = structuredClone(initialWidgets);
+  // Mock the widgets API after server-side migration of the supplied legacy pins.
+  if (!widgetLayout.widgets.some(widget => widget.kind === 'service_card')) {
+    const cards = initialPins.map(id => ({
+      id: 'home-' + id, kind: 'service_card', title: services.find(service => service.id === id).name, span: '1', service_id: id,
+    }));
+    const pve = cards.find(card => services.find(service => service.id === card.service_id).adapter_type === 'pve');
+    if (!widgetLayout.customized && widgetLayout.trigger === 'sparse' && pve && !widgetLayout.widgets.length) {
+      widgetLayout.widgets = [
+        ['pve_node', 'PVE 节点资源'], ['pve_guests', 'PVE 实例速览'], ['pve_audit', 'PVE 操作动态'],
+      ].map(([kind, title]) => ({ id: 'auto-' + kind, kind, title, span: '1', service_id: pve.service_id }));
+    }
+    widgetLayout.widgets.unshift(...cards);
+  }
+  widgetLayout.mobile_widgets ??= mirrorDesktopToMobile ? structuredClone(widgetLayout.widgets) : [];
+  widgetLayout.mobile_columns ??= '1';
   const guests = [
     { vmid: 100, name: 'Router', kind: 'qemu', status: 'running', uptime: 500, locked: false },
     { vmid: 101, name: 'Media', kind: 'lxc', status: 'stopped', uptime: 0, locked: false },
@@ -71,14 +85,22 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
         if (holdCatalog) await holdCatalog;
         data = services;
       }
+    } else if (method === 'DELETE' && /^\/api\/services\/[^/]+$/.test(url)) {
+      const id = decodeURIComponent(url.split('/').at(-1));
+      services = services.filter(service => service.id !== id);
+      const keep = widget => widget.kind !== 'service_card' || widget.service_id !== id;
+      widgetLayout.widgets = widgetLayout.widgets.filter(keep);
+      widgetLayout.mobile_widgets = widgetLayout.mobile_widgets.filter(keep);
+      status = 204;
     } else if (url === '/api/services/order') {
       services = payload.ids.map((id, sort_order) => ({ ...services.find(s => s.id === id), sort_order }));
       data = services;
-    } else if (url === '/api/overview/pins') {
-      if (method === 'PUT') pinnedIDs = payload.pinned_ids;
-      data = { pinned_ids: pinnedIDs };
     } else if (url === '/api/overview/widgets') {
-      if (method === 'PUT') widgetLayout = { ...payload, customized: true };
+      if (method === 'PUT') {
+        widgetLayout = { ...widgetLayout, ...payload };
+        if (payload.widgets) widgetLayout.customized = true;
+        if (payload.mobile_widgets) widgetLayout.mobile_customized = true;
+      }
       data = widgetLayout;
     } else if (url === '/api/probes') {
       data = services;
@@ -103,6 +125,10 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
         throw new window.Error('临时连接失败');
       }
       data = { host, guests };
+    } else if (extraFNOS && (url.includes('/fnos/') || url === '/api/fnos/test')) {
+      ({ data, status = 200 } = extraFNOS({ url, method, payload }));
+    } else if (extraROS && url.includes('/ros/')) {
+      ({ data, status = 200 } = await extraROS({ url, method, payload }));
     } else if (url.endsWith('/power')) {
       status = 202;
       data = { status: 'accepted' };
@@ -150,7 +176,7 @@ async function fastTick(app) {
 
 test('overview lists services in order, keeps system polling and opens audit from the toolbar', async t => {
   const app = fixture(t, '#/', {
-    viewportWidth: 390,
+    viewportWidth: 390, mirrorDesktopToMobile: true,
     auditEntries: [{ id: 'audit-1', time: '2026-12-09T10:00:00Z', service_name: '第一台', action: 'lock', result: '已开启核心锁定' }],
   });
   const { window, document, intervals, calls } = app;
@@ -170,13 +196,13 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.doesNotMatch(document.body.textContent, /已接入服务显示|固定到首页|已固定/);
   assert.ok(!document.querySelector('.audit-card'));
   assert.ok(!calls.some(call => call.url === '/api/audit'));
-  assert.ok(calls.some(call => call.method === 'GET' && call.url === '/api/overview/pins'));
+  assert.ok(calls.some(call => call.method === 'GET' && call.url === '/api/overview/widgets'));
   assert.ok(!calls.some(call => call.url === '/api/groups'));
   assert.doesNotMatch(document.querySelector('main').textContent, /已保存分组|服务分组|管理分组|机柜|实验室/);
   assert.ok(!document.querySelector('.sidebar, .mobile-nav'));
 
   const toolbar = document.querySelector('.topbar .service-actions');
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '＋ 显示服务', '调控布局']);
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '调整布局']);
   assert.doesNotMatch(document.body.textContent, /首页展示区|已选 \d+ 项/);
   const theme = button(toolbar, '切换为深色主题');
   assert.equal(theme.title, theme.getAttribute('aria-label'));
@@ -289,7 +315,7 @@ test('legacy group hashes return to the full overview and unknown PVE IDs fall b
 
 test('empty sidebar and drawer show only overview and add-service navigation', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [], viewportWidth: 768 });
-  await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未选择显示服务', 'empty catalog loaded');
+  await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未添加模块', 'empty catalog loaded');
   const sidebar = document.querySelector('.sidebar');
   assert.equal(sidebar.querySelector('.brand-icon').textContent, 'LD');
   assert.equal(sidebar.querySelector('.brand-title').textContent, 'LanDeck');
@@ -371,7 +397,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   button(document.querySelector('.service-modal'), '保存服务').click();
   await until(() => sidebar.querySelector('.sidebar-service-name')?.textContent === '家庭 Wiki', 'new service is available in the sidebar');
   assert.ok(!document.querySelector('.service-card'));
-  assert.match(document.querySelector('.home-empty').textContent, /首页暂未选择显示服务/);
+  assert.match(document.querySelector('.home-empty').textContent, /首页暂未添加模块/);
   assert.ok(!calls.some(call => call.method === 'PUT' && call.url === '/api/overview/pins'));
   assert.doesNotMatch(document.body.textContent, /已保存分组|服务分组|管理分组|机房 \/ 光纤|既有分组/);
   assert.ok(!document.querySelector('.group-filter, .sidebar-tag'));
@@ -383,21 +409,35 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   assert.doesNotMatch(document.querySelector('.service-modal').textContent, /首页|固定/);
   button(document.querySelector('.service-modal'), '关闭').click();
   await until(() => !document.querySelector('.service-modal'), 'configuration closed');
-  button(document.querySelector('.topbar'), '＋ 显示服务').click();
-  await until(() => document.querySelector('dialog[open] .pin-option'), 'picker lists new service');
+  button(document.querySelector('.topbar'), '调整布局').click();
+  await until(() => document.querySelector('.layout-bar'), 'layout controls shown');
+  button(document.querySelector('.layout-bar'), '＋ 添加模块').click();
+  await until(() => document.querySelector('dialog[open] .service-options'), 'picker lists new service');
   const picker = document.querySelector('dialog[open]');
-  assert.equal(picker.querySelector('h2').textContent, '选择首页显示服务');
-  const option = picker.querySelector('input[type=checkbox]');
-  assert.equal(option.checked, false);
-  option.click();
-  button(picker, '保存').click();
-  await until(() => document.querySelector('.service-card h3')?.textContent === '家庭 Wiki', 'explicit selection pins the service');
-  assert.deepEqual(JSON.parse(calls.find(call => call.method === 'PUT' && call.url === '/api/overview/pins').body), { pinned_ids: ['new-0'] });
+  assert.equal(picker.querySelector('h2').textContent, '添加首页模块');
+  button(picker, '添加 家庭 Wiki').click();
+  await until(() => picker.textContent.includes('✓ 已在首页') && document.querySelector('.service-card h3')?.textContent === '家庭 Wiki',
+    'service added and marked in picker');
+  assert.ok(!picker.querySelector('button[aria-label="添加 家庭 Wiki"]'));
+  const [card] = JSON.parse(calls.find(call => call.method === 'PUT' && call.url === '/api/overview/widgets').body).widgets;
+  assert.deepEqual({ ...card, id: undefined }, { id: undefined, kind: 'service_card', service_id: 'new-0', title: '家庭 Wiki', span: '1' });
+  button(picker, '编辑：家庭 Wiki').click();
+  await until(() => document.querySelector('dialog[open] .widget-editor'), 'picker opens module editor');
+  button(document.querySelector('dialog[open]'), '编辑服务配置').click();
+  await until(() => document.querySelector('.service-modal input[required]')?.value === '家庭 Wiki', 'module editor opens ServiceForm');
+  button(document.querySelector('.service-modal'), '关闭').click();
+  await until(() => !document.querySelector('.service-modal'), 'returned to layout');
+  button(document.querySelector('.layout-bar'), '＋ 添加模块').click();
+  await until(() => document.querySelector('dialog[open] .service-option-added'), 'picker reopened');
+  button(document.querySelector('dialog[open]'), '移出首页：家庭 Wiki').click();
+  await until(() => !document.querySelector('.service-card') && button(document.querySelector('dialog[open]'), '添加 家庭 Wiki'),
+    'picker removes module while keeping service');
+  assert.ok(!calls.some(call => call.method === 'DELETE'));
 });
 
 test('sidebar and drawer mini cards reorder independently from the homepage', async t => {
   const wiki = { ...testServices[0], id: 'wiki', name: '家庭 Wiki', group: '', adapter_type: 'none' };
-  const { document, window, calls } = fixture(t, '#/', { initialServices: [...testServices, wiki] });
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [...testServices, wiki], mirrorDesktopToMobile: true });
   await until(() => document.querySelectorAll('.sidebar .sidebar-row').length === 3, 'sidebar services loaded');
   const sidebar = document.querySelector('.sidebar');
   const ids = scope => [...scope.querySelectorAll('[data-service-id]')].map(row => row.dataset.serviceId);
@@ -484,7 +524,8 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   button(drawer, '✓ 完成排序').click();
   await until(() => !drawer.querySelector('.drag-handle'), 'drawer done hides handles');
   drawer.querySelector('[data-service-id="pve-2"] button').click();
-  await until(() => window.location.hash === '#/pve/pve-2' && !document.querySelector('.sidebar-drawer'), 'PVE sidebar row opens PVE route and closes drawer');
+  await until(() => window.location.hash === '#/pve/pve-2' && document.querySelector('tbody tr') &&
+    !document.querySelector('.sidebar-drawer'), 'PVE sidebar row opens the console and closes the drawer');
   button(document.querySelector('.topbar'), '切换侧边栏').click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'drawer opens on PVE route');
   document.querySelector('.sidebar-drawer [data-service-id="wiki"] button').click();
@@ -514,7 +555,7 @@ test('homepage layout saves columns, native and touch drag order, and unpins wit
   const toolbar = () => document.querySelector('.topbar');
   await until(() => grid()?.children.length === 2, 'saved pins loaded');
   assert.deepEqual(cards(), ['service-card-pve-2', 'service-card-pve-1']);
-  button(toolbar(), '调控布局').click();
+  button(toolbar(), '调整布局').click();
   await until(() => document.querySelector('.home-shell .layout-columns'), 'layout controls revealed');
   const columns = document.querySelector('.layout-columns');
   assert.deepEqual([...columns.querySelectorAll('button')].map(item => item.textContent), ['2 列', '3 列', '自动']);
@@ -568,9 +609,10 @@ test('homepage layout saves columns, native and touch drag order, and unpins wit
   button(toolbar(), '完成布局').click();
   await until(() => !document.querySelector('.layout-bar'), 'layout controls hidden');
   document.querySelector('.home-empty').click();
-  await until(() => document.querySelectorAll('dialog[open] .pin-option').length === 2, 'empty slot opens picker with both services');
-  assert.equal(document.querySelectorAll('dialog input:checked').length, 0);
-  assert.deepEqual(calls.filter(call => call.method === 'PUT' && call.url === '/api/overview/pins').map(call => JSON.parse(call.body).pinned_ids),
+  await until(() => document.querySelectorAll('dialog[open] .service-options > button').length === 2, 'empty slot opens picker with both services');
+  assert.equal(document.querySelectorAll('dialog .service-option-added').length, 0);
+  assert.deepEqual(calls.filter(call => call.method === 'PUT' && call.url === '/api/overview/widgets')
+    .map(call => JSON.parse(call.body).widgets).filter(Boolean).map(widgets => widgets.map(widget => widget.service_id)),
     [['pve-1', 'pve-2'], ['pve-2', 'pve-1'], ['pve-2'], []]);
 });
 
@@ -769,18 +811,21 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   assert.ok(!dialog().querySelector('input[name=vmstate]'));
 });
 
-test('sparse defaults fill with PVE-only data and bind to the pinned service', async t => {
+test('migrated PVE defaults render and bind to the legacy pinned service', async t => {
   const audit = { id: 'widget-audit', service_id: 'pve-2', service_name: '第二台', time: '2026-12-10T01:00:00Z',
     target: 'pve/qemu/100', action: 'snapshot_create', result: 'PVE 已受理' };
-  const app = fixture(t, '#/', { viewportWidth: 390, initialPins: ['pve-2'],
+  const app = fixture(t, '#/', { viewportWidth: 1024, initialPins: ['pve-2'],
     initialWidgets: { trigger: 'sparse', customized: false, widgets: [] }, auditEntries: [audit] });
   const { document, calls, window } = app;
   const kinds = () => [...document.querySelectorAll('.overview-widget')].map(card => card.dataset.kind);
   await until(() => document.querySelector('[data-kind=pve_node] [role=meter]') &&
     document.querySelector('[data-kind=pve_audit]')?.textContent.includes('创建快照'), 'first node data and filtered PVE audit loaded');
   assert.deepEqual(kinds(), ['pve_node', 'pve_guests', 'pve_audit']);
-  assert.match(document.querySelector('[data-kind=pve_node]').textContent, /PVE 节点资源（pve）/);
-  assert.match(document.querySelector('[data-kind=pve_guests]').textContent, /1 \/ 2 实例运行/);
+  const nodeCard = document.querySelector('[data-kind=pve_node]');
+  assert.match(nodeCard.textContent, /PVE 节点资源（pve）/);
+  assert.match(nodeCard.querySelector('.widget-subline').textContent, /^运行 /);
+  const guestCard = document.querySelector('[data-kind=pve_guests]');
+  assert.deepEqual([...guestCard.querySelectorAll('.widget-subline span')].map(n => n.textContent), ['VM 1 · LXC 1', '运行中']);
   assert.ok(calls.some(call => call.url === '/api/audit?service_id=pve-2'));
   assert.ok(calls.some(call => call.url === '/api/services/pve-2/pve/nodes/pve'));
   assert.ok(!calls.some(call => call.url === '/api/services/pve-1/pve/nodes'));
@@ -788,11 +833,11 @@ test('sparse defaults fill with PVE-only data and bind to the pinned service', a
   await until(() => document.querySelector('dialog[open] .audit-row')?.textContent.includes('创建快照'), 'audit drawer opened');
   button(document.querySelector('dialog[open]'), '关闭').click();
   await until(() => !document.querySelector('dialog[open]'), 'audit drawer closed');
-  button(document.querySelector('[data-kind=pve_guests]'), '进入控制台 →').click();
-  await until(() => window.location.hash === '#/pve/pve-2', 'widget opens the correct console');
+  button(nodeCard, '进入控制台 →').click();
+  await until(() => window.location.hash === '#/pve/pve-2', 'node widget opens the bound console');
 });
 
-test('layout editor saves custom links and notes, span, order and trigger across clients', async t => {
+test('layout editor saves custom links and notes, span and mixed order across clients', async t => {
   const services = [
     { ...testServices[0], id: 'wiki', name: 'Wiki', adapter_type: 'none' },
     { ...testServices[1], id: 'nas', name: 'NAS', adapter_type: 'none' },
@@ -813,12 +858,12 @@ test('layout editor saves custom links and notes, span, order and trigger across
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
   }
   function addPicker() {
-    button(document.querySelector('.layout-bar'), '＋ 添加补位模块').click();
+    button(document.querySelector('.layout-bar'), '＋ 添加模块').click();
     return until(() => dialog()?.querySelector('.widget-options'), 'widget picker opened');
   }
   await until(() => document.querySelectorAll('.service-card').length === 2 && app.calls.some(call => call.url === '/api/overview/widgets'), 'homepage loaded');
   assert.equal(cards().length, 0, 'a default non-PVE homepage has no automatic modules');
-  button(document, '调控布局').click();
+  button(document, '调整布局').click();
   await until(() => document.querySelector('.layout-bar'), 'layout enabled');
   button(document, '2 列').click();
   await until(() => document.querySelector('.service-grid').dataset.columns === '2', 'two column setting active');
@@ -863,8 +908,7 @@ test('layout editor saves custom links and notes, span, order and trigger across
   const [linkCard, noteCard] = cards();
   const handle = noteCard.querySelector('.drag-handle');
   const serviceCard = document.querySelector('.service-card');
-  let pointerTarget = serviceCard;
-  document.elementFromPoint = () => pointerTarget;
+  document.elementFromPoint = () => serviceCard;
   for (const card of [serviceCard, linkCard]) {
     card.getBoundingClientRect = () => ({ left: 10, width: 250, top: 100, height: 90 });
   }
@@ -877,34 +921,24 @@ test('layout editor saves custom links and notes, span, order and trigger across
   }
   pointer('pointerdown', 15, 320);
   pointer('pointermove', 15, 110);
-  assert.equal(serviceCard.dataset.drop, undefined, 'widget cannot be dropped on a service card');
-  pointerTarget = linkCard;
-  pointer('pointermove', 15, 100);
-  await until(() => linkCard.dataset.drop === 'before', 'touch widget drag shows the drop target');
-  pointer('pointerup', 15, 100);
+  await until(() => serviceCard.dataset.drop === 'before', 'touch widget drag targets a service card');
+  pointer('pointerup', 15, 110);
   await until(() => app.widgetLayout().widgets[0]?.kind === 'custom_notes' &&
-    cards()[0]?.dataset.kind === 'custom_notes' && !button(document, '完成布局').disabled, 'widget touch drag saves order');
+    document.querySelector('.service-grid').firstElementChild === noteCard && !button(document, '完成布局').disabled, 'mixed touch drag saves order');
   assert.deepEqual([...document.querySelectorAll('.service-card')].map(card => card.id), ['service-card-wiki', 'service-card-nas']);
   button(document, '完成布局').click();
-  await until(() => cards().length === 0, 'sparse hides widgets when two columns are filled');
-  button(document, '调控布局').click();
-  await until(() => cards().length === 2, 'hidden widgets remain configurable');
-  button(document, '始终显示').click();
-  await until(() => button(document, '始终显示').getAttribute('aria-pressed') === 'true', 'always saved');
-  button(document, '完成布局').click();
-  await until(() => cards().length === 2 && !document.querySelector('.layout-bar'), 'always shows widgets even in a full grid');
+  await until(() => cards().length === 2 && !document.querySelector('.layout-bar'), 'saved sparse widgets remain visible in a full grid');
+  assert.equal(app.widgetLayout().trigger, 'sparse');
 
-  const mobile = fixture(t, '#/', { viewportWidth: 390, initialServices: services, initialWidgets: app.widgetLayout() });
+  const mobile = fixture(t, '#/', { viewportWidth: 390, initialServices: services, initialWidgets: { ...app.widgetLayout(), mobile_widgets: app.widgetLayout().widgets } });
   await until(() => mobile.document.querySelectorAll('.overview-widget').length === 2, 'second client loads persisted widgets');
   assert.deepEqual([...mobile.document.querySelectorAll('.overview-widget')].map(card => card.dataset.span), ['full', '1']);
   assert.equal(mobile.document.querySelector('.widget-rows a').textContent.includes('Wiki 内网'), true);
-  button(document, '调控布局').click();
+  button(document, '调整布局').click();
   await until(() => document.querySelector('.layout-bar'), 'layout resumed');
-  button(cards()[0], '移除模块：家庭网络备忘').click();
+  button(cards()[0], '移出首页：家庭网络备忘').click();
   await until(() => cards().length === 1, 'custom note removed');
-  button(document, '有空位时自动补').click();
-  await until(() => app.widgetLayout().trigger === 'sparse', 'sparse persisted again');
-  assert.deepEqual(app.widgetLayout().widgets.map(widget => widget.title), ['新版入口']);
+  assert.deepEqual(app.widgetLayout().widgets.map(widget => widget.title), ['Wiki', 'NAS', '新版入口']);
 });
 
 test('saved widgets render real host, audit, and missing or offline service states', async t => {
@@ -936,7 +970,7 @@ test('PVE widget editor can bind another service and node', async t => {
   const card = () => document.querySelector('[data-widget-id=resource]');
   const dialog = () => document.querySelector('dialog[open]');
   await until(() => card()?.querySelector('[role=meter]'), 'first node resolved');
-  button(document, '调控布局').click();
+  button(document, '调整布局').click();
   await until(() => card().querySelector('.widget-tools'), 'widget tools available');
   button(card(), '编辑：PVE 节点资源').click();
   await until(() => dialog()?.querySelector('option[value=second-node]'), 'nodes loaded for editor');
@@ -950,13 +984,13 @@ test('PVE widget editor can bind another service and node', async t => {
   node.dispatchEvent(new window.Event('change', { bubbles: true }));
   button(dialog(), '保存模块').click();
   await until(() => card().textContent.includes('second-node 节点离线'), 'saved node reports offline');
-  assert.deepEqual(app.widgetLayout().widgets[0],
+  assert.deepEqual(app.widgetLayout().widgets.find(widget => widget.kind === 'pve_node'),
     { id: 'resource', kind: 'pve_node', title: 'PVE 节点资源', span: '1', service_id: 'pve-2', node: 'second-node' });
 });
 
 test('widget picker isolates adapter groups and saves the selected PVE binding', async t => {
   const wiki = { ...testServices[0], id: 'wiki', name: 'Wiki', adapter_type: 'none' };
-  const app = fixture(t, '#/', { viewportWidth: 390, initialServices: [...testServices, wiki], initialPins: ['pve-2'] });
+  const app = fixture(t, '#/', { viewportWidth: 390, mirrorDesktopToMobile: true, initialServices: [...testServices, wiki], initialPins: ['pve-2'] });
   const { document, window } = app;
   const dialog = () => document.querySelector('dialog[open]');
   const sections = () => [...dialog().querySelectorAll('.widget-picker section')];
@@ -965,23 +999,24 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   const nav = () => dialog().querySelector('.widget-category-filters');
   const binding = () => dialog().querySelector('.widget-binding select');
   await until(() => document.querySelector('.service-card'), 'homepage loaded');
-  button(document, '调控布局').click();
+  button(document, '调整布局').click();
   await until(() => document.querySelector('.widget-add:not(:disabled)'), 'picker enabled');
-  button(document, '＋ 添加补位模块').click();
+  button(document, '＋ 添加模块').click();
   await until(() => dialog()?.querySelector('.widget-group-card'), 'picker opened with adapter group');
 
   const pveOptions = ['PVE 节点资源', 'PVE 实例速览', 'PVE 操作动态'];
   const generalOptions = ['主机网络概况', '最近日志动态'];
   const customOptions = ['＋ 自定义快捷入口', '＋ 自定义备忘 / 拓扑'];
-  const allHeadings = ['PVE 模块（独立服务分组）', '通用与主机模块', '自由定制卡片'];
+  const nasOptions = ['飞牛主机资源', '飞牛存储概况', '飞牛 Docker 速览', '飞牛操作动态'];
+  const rosOptions = ['RouterOS 主机资源', 'RouterOS 接口流量', 'RouterOS DHCP 租约', 'RouterOS 操作动态'];
+  const serviceOptions = ['添加 第一台', '编辑：第二台', '移出首页：第二台', '添加 Wiki'];
+  const allHeadings = ['服务卡片', 'PVE 模块（独立服务分组）', '飞牛 NAS 模块', 'ROS 路由模块', '通用与主机模块', '自由定制卡片'];
   assert.deepEqual(headings(), allHeadings);
-  assert.deepEqual(sections().map(options), [pveOptions, generalOptions, customOptions]);
-  assert.equal(sections()[0], dialog().querySelector('.widget-group-card'));
+  assert.deepEqual(sections().map(options), [serviceOptions, pveOptions, nasOptions, rosOptions, generalOptions, customOptions]);
+  assert.equal(sections()[1], dialog().querySelector('.widget-group-card'));
   assert.equal(button(nav(), '全部').getAttribute('aria-pressed'), 'true');
   assert.deepEqual([...nav().querySelectorAll('button')].slice(1).map(item => item.textContent.trim()),
-    ['PVE 模块 · 3', '通用与主机 · 2', '自由定制 · 2']);
-  assert.equal(nav().querySelector('.widget-extension-note').textContent, '其他服务 · 后续扩展');
-  assert.ok(!nav().querySelector('button .widget-extension-note'));
+    ['服务卡片 · 3', 'PVE 模块 · 3', '飞牛 NAS 模块 · 4', 'ROS 路由模块 · 4', '通用与主机 · 2', '自由定制 · 2']);
   assert.equal(binding().value, 'pve-2', 'defaults to the pinned PVE');
   assert.deepEqual([...binding().options].map(option => option.value), ['pve-1', 'pve-2']);
   binding().value = 'pve-1';
@@ -993,12 +1028,15 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
     await until(() => button(nav(), label).getAttribute('aria-pressed') === 'true', label + ' filter selected');
     assert.deepEqual(sections().map(options), expected);
   }
+  await filter('服务卡片', [serviceOptions]);
   await filter('PVE 模块', [pveOptions]);
   assert.equal(binding().value, 'pve-1');
+  await filter('飞牛 NAS 模块', [nasOptions]);
+  assert.ok([...sections()[0].querySelectorAll('.widget-options button')].every(item => item.disabled));
   await filter('通用与主机', [generalOptions]);
   assert.equal(binding(), null);
   await filter('自由定制', [customOptions]);
-  await filter('全部', [pveOptions, generalOptions, customOptions]);
+  await filter('全部', [serviceOptions, pveOptions, nasOptions, rosOptions, generalOptions, customOptions]);
   assert.deepEqual(headings(), allHeadings);
   await filter('PVE 模块', [pveOptions]);
   button(sections()[0], 'PVE 实例速览').click();
@@ -1006,6 +1044,740 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   assert.equal(dialog().querySelector('select option[value=pve-1]').parentElement.value, 'pve-1');
   button(dialog(), '保存模块').click();
   await until(() => !dialog() && document.querySelector('[data-kind=pve_guests]'), 'PVE widget saved');
-  assert.equal(app.widgetLayout().widgets[0].service_id, 'pve-1');
-  assert.equal(app.widgetLayout().widgets[0].kind, 'pve_guests');
+  assert.equal(app.widgetLayout().mobile_widgets.at(-1).service_id, 'pve-1');
+  assert.equal(app.widgetLayout().mobile_widgets.at(-1).kind, 'pve_guests');
+});
+
+const nasService = { ...testServices[0], id: 'nas-1', name: '机柜飞牛', adapter_type: 'fnos', auth_mode: 'password',
+  url: 'http://nas.invalid:5666', description: '飞牛私有云 NAS' };
+const nasHost = { hostname: 'nas.local', version: '1.2.1000', cpu_usage: .125, cpu_cores: 4, cpu_temp: 55,
+  loadavg: [1.166015625, 0.5751953125, 0.5107421875], memory: { used: 2 ** 30, total: 4 * 2 ** 30 }, uptime_seconds: 4200 };
+const nasDockerID = 'a'.repeat(64);
+const nasDashboard = { host: nasHost, collected_at: '2026-12-09T10:00:00Z',
+  pools: [{ id: 'vol1', name: '/vol1', used: 2 ** 30, total: 4 * 2 ** 30, status: 'active', raid: 'raid1' }],
+  disks: [{ name: 'sda', model: 'Example HDD', temp: 37, smart: 'passed', size: 4 * 2 ** 30, power_hours: 168 }],
+  containers: [{ id: nasDockerID, name: 'WebNAS', image: 'nginx:stable', state: 'running', status: 'Up 2 hours', locked: true },
+    { id: 'b'.repeat(64), name: 'BackupNAS', image: 'backup:1', state: 'exited', status: 'Exited', locked: false }] };
+const nasAudit = { id: 'nas-audit', time: '2026-12-09T10:00:00Z', service_id: nasService.id, service_name: nasService.name,
+  action: 'lock', target: 'docker/' + nasDockerID, result: '已开启核心锁定' };
+const setField = (window, input, value) => {
+  const prototype = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, value);
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+};
+
+test('fnOS template preserves custom URL and sends credentials only to the connection test', async t => {
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraFNOS: ({ url }) => {
+    assert.equal(url, '/api/fnos/test');
+    return { data: nasHost };
+  } });
+  await until(() => document.querySelector('.sidebar-footer button')?.textContent.includes('增加服务'), 'add service available');
+  button(document, '＋ 增加服务').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => dialog()?.querySelector('select'), 'service form open');
+  const template = dialog().querySelector('select');
+  const adapter = dialog().querySelector('select[aria-label="适配器类型"]');
+  assert.equal(adapter.querySelector('[value=fnos]').textContent, '类型：飞牛 NAS (fnOS)');
+  template.value = '飞牛 NAS';
+  template.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => adapter.value === 'fnos', 'template selects fnOS');
+  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.trim() === name).querySelector('input');
+  assert.equal(input('服务名称').value, '飞牛 NAS');
+  assert.equal(input('服务描述').value, '飞牛私有云 NAS');
+  assert.match(dialog().textContent, /http:\/\/IP:5666 或 https:\/\/IP:5667/);
+  input('跳过自签 TLS 证书校验').click();
+  setField(window, input('内网访问地址'), 'http://10.0.0.22:7777');
+  setField(window, input('管理员账号'), 'admin');
+  setField(window, input('登录密码'), 'test-pass');
+  setField(window, input('二次验证码（可选）'), '012345');
+  button(dialog(), '测试连接').click();
+  await until(() => dialog().textContent.includes('测试连接成功 · nas.local · 1.2.1000'), 'connection test rendered');
+  const payload = JSON.parse(calls.find(call => call.url === '/api/fnos/test').body);
+  assert.deepEqual([payload.url, payload.username, payload.password, payload.otp, payload.insecure_skip_verify, payload.adapter_type],
+    ['http://10.0.0.22:7777', 'admin', 'test-pass', '012345', true, 'fnos']);
+  assert.ok(!calls.some(call => call.url === '/api/pve/test'));
+});
+
+test('fnOS deep link renders NAS details and guards Docker actions in the mobile panel', async t => {
+  const data = structuredClone(nasDashboard);
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
+    auditEntries: [nasAudit], extraFNOS: ({ url, payload }) => {
+      if (url.endsWith('/dashboard')) return { data };
+      if (url.endsWith('/lock')) { data.containers[0].locked = payload.locked; return { data: payload }; }
+      if (url.endsWith('/power')) return { data: { status: 'accepted' }, status: 202 };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'dashboard connected');
+  const panel = document.querySelector('.fnos-panel');
+  assert.match(panel.querySelector('.page-sub').textContent, /nas.invalid:5666 · 1.2.1000 · nas.local/);
+  assert.deepEqual([...panel.querySelectorAll('.stats .stat-v')].map(n => n.textContent), ['12.5%', '25.0%', '1 个', '1 / 2']);
+  assert.match(panel.querySelector('.stats').textContent, /4 核 · 55 °C/);
+  assert.ok([...panel.querySelectorAll('.stats .stat-sub')].some(n => n.textContent === '负载 1.17 / 0.58 / 0.51'));
+  assert.doesNotMatch(panel.textContent, /1\.166015625|0\.5751953125|0\.5107421875/);
+  assert.match(panel.querySelector('table[aria-label="物理磁盘 SMART"]').textContent, /sda.*37 °C.*通过.*168 小时/);
+  assert.match(panel.querySelector('.vm-cards').textContent, /Example HDD/);
+  assert.match(panel.querySelector('.audit-card').textContent, /已开启核心锁定/);
+  button(panel, '配置').click();
+  await until(() => document.querySelector('dialog input[type=password]'), 'configuration open');
+  assert.equal(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
+  button(document.querySelector('dialog'), '关闭').click();
+  button(panel, 'Docker 容器').click();
+  await until(() => panel.querySelector('table[aria-label="Docker 容器"]'), 'Docker table renders');
+  const row = () => panel.querySelector('.fnos-docker tbody tr');
+  assert.ok(button(row(), '重启').disabled);
+  assert.ok(button(row(), '停止').disabled);
+  await until(() => panel.querySelector('.vm-card')?.textContent.includes('WebNAS'), 'container cards rendered');
+  button(row(), '解锁').click();
+  await until(() => document.querySelector('dialog h2')?.textContent === '确认解锁', 'unlock confirmation');
+  button(document.querySelector('dialog'), '确认操作').click();
+  await until(() => !button(row(), '重启').disabled, 'restart enabled after unlock');
+  button(row(), '重启').click();
+  await until(() => document.querySelector('dialog h2')?.textContent === '确认重启', 'restart confirmation');
+  button(document.querySelector('dialog'), '确认操作').click();
+  await until(() => panel.textContent.includes('飞牛已受理重启'), 'restart acknowledged');
+  assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/power')).body), { action: 'restart', confirmed: true });
+  button(panel, '已停止 (1)').click();
+  await until(() => row().textContent.includes('BackupNAS'), 'filter shows stopped container');
+  setField(window, panel.querySelector('input[type=search]'), 'missing');
+  await until(() => panel.textContent.includes('没有匹配的容器'), 'search filters Docker');
+  button(panel, '切换侧边栏').click();
+  await until(() => document.querySelector('dialog .sidebar-service[aria-current=page]'), 'fnOS is active in mobile sidebar');
+});
+
+test('homepage runtime widgets list running items and refresh to empty states', async t => {
+  const containers = [
+    { id: 'z', name: 'Zulu', state: 'running', locked: false },
+    { id: 'a', name: 'Alpha', state: 'running', locked: false },
+    { ...nasDashboard.containers[0], project: 'homelab' },
+    { ...nasDashboard.containers[1] },
+  ];
+  const app = fixture(t, '#/', {
+    viewportWidth: 390, mirrorDesktopToMobile: true, initialServices: [testServices[0], nasService], initialPins: [],
+    initialWidgets: { trigger: 'always', customized: true, widgets: [
+      { id: 'guests', kind: 'pve_guests', title: 'PVE 实例速览', span: '1', service_id: testServices[0].id },
+      { id: 'docker', kind: 'fnos_docker', title: '飞牛 Docker 速览', span: '1', service_id: nasService.id },
+    ] },
+    extraFNOS: () => ({ data: { ...nasDashboard, containers } }),
+  });
+  app.guests.unshift({ ...app.guests[1], vmid: 103, name: 'Running LXC', status: 'running', locked: true,
+    cpu: .125, mem: 256 * 2 ** 20, maxmem: 0 });
+  const card = kind => app.document.querySelector('[data-kind=' + kind + ']');
+  const rows = kind => [...(card(kind)?.querySelectorAll('li') ?? [])];
+  await until(() => rows('pve_guests').length === 2 && rows('fnos_docker').length === 3, 'running lists loaded');
+
+  const [vm, lxc] = rows('pve_guests');
+  assert.deepEqual([...vm.querySelector('.widget-running-detail').children].map(n => n.textContent), ['VM 100', 'Router']);
+  assert.deepEqual([...lxc.querySelector('.widget-running-detail').children].map(n => n.textContent), ['LXC 103', 'Running LXC', '锁定']);
+  assert.equal(vm.querySelector('.widget-running-metric').textContent, '0% · 0 B');
+  assert.equal(lxc.querySelector('.widget-running-metric').textContent, '13% · 256 MiB');
+  assert.doesNotMatch(card('pve_guests').textContent, /Media/);
+  const dockerRows = rows('fnos_docker');
+  assert.deepEqual(dockerRows.map(row => row.querySelector('strong').textContent), ['WebNAS', 'Alpha', 'Zulu']);
+  assert.match(dockerRows[0].textContent, /核心锁定.*homelab.*Up 2 hours/);
+  assert.match(dockerRows[1].textContent, /运行中/);
+  assert.doesNotMatch(card('fnos_docker').textContent, /BackupNAS/);
+  assert.ok([vm, lxc, ...dockerRows].every(row => row.querySelector('.dot')));
+  for (const [kind, count, action] of [
+    ['pve_guests', 2, '进入控制台 →'],
+    ['fnos_docker', 3, 'NAS 控制 →'],
+  ]) {
+    const widget = card(kind);
+    assert.equal(widget.querySelector('.service-kpi'), null);
+    assert.doesNotMatch(widget.textContent, /\d+\s*\/\s*\d+\s*(实例|容器)运行/);
+    assert.equal(widget.querySelector('.widget-footer .widget-status').textContent, '当前运行 ' + count + ' 项');
+    assert.ok(button(widget.querySelector('.widget-footer'), action));
+  }
+
+  for (const guest of app.guests) guest.status = 'stopped';
+  for (const container of containers) container.state = 'exited';
+  for (const timer of app.intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => card('pve_guests').textContent.includes('当前暂无运行中实例') &&
+    card('fnos_docker').textContent.includes('当前暂无运行中容器'), 'both lists refresh to empty states');
+  assert.equal(rows('pve_guests').length + rows('fnos_docker').length, 0);
+  assert.equal(app.document.querySelectorAll('.widget-footer .widget-status').length, 0);
+});
+
+test('Bento picker binds only fnOS services and renders all four NAS cards', async t => {
+  const second = { ...nasService, id: 'nas-2', name: '备份飞牛' };
+  const kinds = ['fnos_host', 'fnos_storage', 'fnos_docker', 'fnos_audit'];
+  const names = ['飞牛主机资源', '飞牛存储概况', '飞牛 Docker 速览', '飞牛操作动态'];
+  const { document, window, calls, widgetLayout } = fixture(t, '#/', { viewportWidth: 390, mirrorDesktopToMobile: true,
+    initialStorage: { 'landeck-theme': 'dark' }, initialServices: [...testServices, nasService, second],
+    initialPins: [nasService.id], auditEntries: [nasAudit],
+    initialWidgets: { trigger: 'always', widgets: [], customized: true }, extraFNOS: () => ({ data: nasDashboard }) });
+  await until(() => document.querySelector('.service-kpi')?.textContent === '1 存储池 · 1 / 2 容器', 'NAS KPI renders');
+  button(document, '调整布局').click();
+  await until(() => document.querySelector('.widget-add:not(:disabled)'), 'widgets can be edited');
+  const dialog = () => document.querySelector('dialog[open]');
+  for (const [i, name] of names.entries()) {
+    button(document, '＋ 添加模块').click();
+    await until(() => dialog()?.querySelector('.widget-category-filters'), 'module picker');
+    button(dialog(), '飞牛 NAS 模块').click();
+    await until(() => dialog().querySelectorAll('.widget-group-card').length === 1 &&
+      dialog().querySelector('.widget-group-card h3').textContent === '飞牛 NAS 模块', 'fnOS category only');
+    const selector = dialog().querySelector('.widget-binding select');
+    assert.deepEqual([...selector.options].map(o => o.value), [nasService.id, second.id]);
+    if (i === 1) {
+      selector.value = second.id;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
+    button(dialog(), name).click();
+    await until(() => dialog()?.querySelector('.widget-editor'), 'fnOS widget editor');
+    assert.deepEqual([...dialog().querySelectorAll('select')].map(s => s.value), [i === 1 ? second.id : nasService.id]);
+    button(dialog(), '保存模块').click();
+    await until(() => !dialog() && document.querySelector('[data-kind=' + kinds[i] + ']'), 'widget saved');
+  }
+  const card = kind => document.querySelector('[data-kind=' + kind + ']');
+  await until(() => card('fnos_host').textContent.includes('55 °C') && card('fnos_audit').textContent.includes('已开启核心锁定'),
+    'host and scoped audit populated');
+  assert.ok([...card('fnos_host').querySelectorAll('.widget-metric strong')].some(n => n.textContent === '1.17 / 0.58 / 0.51'));
+  assert.doesNotMatch(card('fnos_host').textContent, /1\.166015625|0\.5751953125|0\.5107421875/);
+  assert.match(card('fnos_storage').textContent, /备份飞牛.*1 个存储池.*4 GiB/);
+  assert.deepEqual([...card('fnos_docker').querySelectorAll('.widget-subline span')].map(n => n.textContent),
+    [nasService.name, '1 个核心锁定']);
+  assert.ok(calls.some(call => call.url === '/api/audit?service_id=nas-1'));
+  assert.equal(widgetLayout().mobile_widgets.find(widget => widget.kind === 'fnos_storage').service_id, second.id);
+  button(document.querySelector('.service-card'), 'NAS 控制').click();
+  await until(() => window.location.hash === '#/fnos/nas-1' && document.querySelector('.fnos-panel'), 'overview opens NAS control');
+});
+
+
+test('service modules save title, span and rebinding and keep the service delete entry', async t => {
+  const wiki = { ...testServices[0], id: 'wiki', name: 'Wiki', adapter_type: 'none', url: 'http://wiki.invalid',
+    external_url: 'https://wiki.example', probe_type: 'http', has_credential: false };
+  const { document, window, calls, widgetLayout } = fixture(t, '#/', {
+    initialServices: [...testServices, wiki], initialPins: ['pve-2', 'pve-1'],
+  });
+  const dialog = () => document.querySelector('dialog[open]');
+  const card = () => document.getElementById('service-card-wiki');
+  await until(() => document.querySelectorAll('.service-card').length === 2, 'initial homepage cards loaded');
+  button(document, '调整布局').click();
+  await until(() => document.querySelector('.widget-tools'), 'module controls available');
+  button(document, '切换宽度：第一台，当前1列').click();
+  await until(() => document.getElementById('service-card-pve-1').dataset.span === 'full', 'service width toggle saved');
+  button(document, '编辑：第一台').click();
+  await until(() => dialog()?.querySelector('.widget-editor'), 'service module editor opened');
+  const binding = dialog().querySelector('select:has(option[value=wiki])');
+  assert.equal(binding.value, 'pve-1');
+  assert.ok(binding.querySelector('option[value=pve-2]').disabled);
+  setField(window, dialog().querySelector('input[required]'), '文档入口');
+  binding.value = 'wiki';
+  binding.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => binding.value === 'wiki', 'binding changed');
+  button(dialog(), '保存模块').click();
+  await until(() => card()?.querySelector('h3').textContent === '文档入口' && !dialog(), 'new binding and title saved');
+  assert.deepEqual(widgetLayout().widgets.at(-1), {
+    id: 'home-pve-1', kind: 'service_card', title: '文档入口', span: 'full', service_id: 'wiki',
+  });
+  button(document, '完成布局').click();
+  await until(() => card().querySelector('.service-card-edits'), 'service config actions are visible');
+  assert.equal(card().dataset.span, 'full');
+  assert.deepEqual([...card().querySelectorAll('a')].map(anchor => anchor.textContent), ['打开内网', '打开外网']);
+  button(card(), '删除').click();
+  await until(() => dialog()?.querySelector('h2')?.textContent === '删除服务', 'delete confirmation shown');
+  button(dialog(), '确认删除').click();
+  await until(() => !card() && !document.querySelector('[data-service-id="wiki"]'), 'service and its module removed together');
+  assert.ok(calls.some(call => call.url === '/api/services/wiki' && call.method === 'DELETE'));
+  assert.deepEqual(widgetLayout().widgets.map(widget => widget.service_id), ['pve-2']);
+});
+
+test('sidebar opens full adapter pages even when their cards are on the overview', async t => {
+  const initialServices = [testServices[0], nasService];
+  for (const viewportWidth of [1024, 390]) {
+    const { document, window } = fixture(t, '#/', {
+      viewportWidth, initialServices, mirrorDesktopToMobile: true, extraFNOS: () => ({ data: nasDashboard }),
+    });
+    const mobile = viewportWidth < 768;
+    const sidebar = () => document.querySelector(mobile ? '.sidebar-drawer[open]' : '.sidebar');
+    async function showSidebar() {
+      if (mobile) button(document.querySelector('.topbar'), '切换侧边栏').click();
+      await until(sidebar, 'sidebar available');
+    }
+    for (const service of initialServices) {
+      await until(() => document.getElementById('service-card-' + service.id), 'adapter card on overview');
+      await showSidebar();
+      button(sidebar(), service.name).click();
+      const page = service.adapter_type === 'pve' ? 'tbody tr' : '.fnos-panel';
+      await until(() => window.location.hash === '#/' + service.adapter_type + '/' + service.id &&
+        document.querySelector(page) && (!mobile || !sidebar()), 'full adapter page opens');
+      await showSidebar();
+      assert.equal(button(sidebar(), service.name).getAttribute('aria-current'), 'page');
+      button(sidebar(), '总览').click();
+      await until(() => window.location.hash === '#/' && (!mobile || !sidebar()), 'overview opens and drawer closes');
+    }
+    await showSidebar();
+    button(sidebar(), '服务操作 ▴').click();
+    await until(() => sidebar().querySelector('.sidebar-menu'), 'service actions open');
+    button(sidebar(), '＋ 增加服务').click();
+    await until(() => document.querySelector('.service-modal[open] .service-fields') &&
+      (!mobile || !sidebar()), 'add form opens and drawer closes');
+    assert.ok(!document.querySelector('.sidebar-menu'));
+  }
+});
+
+test('viewport changes switch independent layouts, editors, ordering and sidebar targets', async t => {
+  const initialServices = testServices.map((service, index) => ({
+    ...service, id: 'generic-' + (index + 1), adapter_type: 'none', has_credential: false,
+  }));
+  const { document, window, calls, widgetLayout } = fixture(t, '#/', { viewportWidth: 1024, initialPins: [], initialServices });
+  const grid = () => document.querySelector('.service-grid');
+  const bar = () => document.querySelector('.layout-bar');
+  const dialog = () => document.querySelector('dialog[open]');
+  const columns = () => [...bar().querySelectorAll('.layout-columns button')].map(item => item.textContent.trim());
+  const resize = width => {
+    window.innerWidth = width;
+    window.dispatchEvent(new window.Event('resize'));
+  };
+  const addServices = async () => {
+    await until(() => dialog()?.querySelector('.service-options'), 'module picker opens');
+    for (const name of ['第一台', '第二台']) {
+      button(dialog(), '添加 ' + name).click();
+      await until(() => dialog().querySelector('button[aria-label="编辑：' + name + '"]')?.disabled === false, 'service added');
+    }
+    button(dialog(), '关闭').click();
+    await until(() => !dialog(), 'picker closed');
+  };
+  const editTitle = async title => {
+    button(grid(), '编辑：第一台').click();
+    await until(() => dialog()?.querySelector('.widget-editor'), 'module editor opens');
+    const width = [...dialog().querySelectorAll('label')].find(label => label.textContent.startsWith('桌面宽度'));
+    if (window.innerWidth < 768) assert.doesNotMatch(dialog().textContent, /宽度|半宽|通栏/);
+    else assert.deepEqual([...width.querySelector('select').options].map(option => option.textContent), ['1列', '通栏']);
+    setField(window, dialog().querySelector('input[required]'), title);
+    button(dialog(), '保存模块').click();
+    await until(() => !dialog() && grid().querySelector('h3')?.textContent === title, 'title saved');
+  };
+
+  await until(() => document.querySelector('.home-empty'), 'desktop empty state');
+  document.querySelector('.home-empty').click();
+  await addServices();
+  assert.equal(grid().dataset.device, 'desktop');
+  assert.deepEqual(columns(), ['2 列', '3 列', '自动']);
+  button(bar(), '3 列').click();
+  await until(() => grid().dataset.columns === '3' && widgetLayout().desktop_columns === '3', 'desktop columns saved');
+  const spanToggle = grid().firstElementChild.querySelector('.widget-span');
+  assert.equal(spanToggle.textContent.trim(), '1列');
+  spanToggle.click();
+  await until(() => grid().firstElementChild.dataset.span === 'full', 'desktop full width saved');
+  assert.equal(grid().firstElementChild.querySelector('.widget-span').textContent.trim(), '通栏');
+  await editTitle('PC 第一台');
+  button(grid(), '移动 PC 第一台').click();
+  await until(() => button(grid(), '移动 PC 第一台').getAttribute('aria-pressed') === 'true', 'desktop card selected');
+  button(grid(), '移动 第二台').click();
+  await until(() => grid().firstElementChild.id === 'service-card-generic-2', 'desktop card moved');
+  const pc = widgetLayout().widgets;
+
+  button(grid(), '编辑：PC 第一台').click();
+  await until(() => dialog()?.querySelector('.widget-editor'), 'desktop editor is open before resize');
+  resize(390);
+  await until(() => !dialog() && document.querySelector('.mobile-home-empty'), 'resize closes the desktop editor and opens the mobile layout');
+  assert.deepEqual(columns(), []);
+  assert.match(document.querySelector('.mobile-home-empty').textContent, /当前为手机端独立布局，与 PC 端互不影响/);
+
+  button(document.querySelector('.topbar'), '切换侧边栏').click();
+  await until(() => document.querySelector('.sidebar-drawer[open]'), 'mobile drawer opens');
+  button(document.querySelector('.sidebar-drawer'), '第一台').click();
+  await until(() => document.querySelector('.service-modal input[required]')?.value === '第一台',
+    'service present on desktop only opens its form on mobile');
+  button(document.querySelector('.service-modal'), '关闭').click();
+  await until(() => !dialog(), 'service form closes');
+
+  button(bar(), '＋ 添加模块').click();
+  await addServices();
+  assert.equal(grid().dataset.device, 'mobile');
+  assert.equal(grid().dataset.columns, '1');
+  await editTitle('手机第一台');
+  assert.equal(grid().firstElementChild.firstElementChild.className, 'widget-tools');
+  button(grid(), '移动 手机第一台').click();
+  await until(() => button(grid(), '移动 手机第一台').getAttribute('aria-pressed') === 'true', 'mobile card selected');
+  button(grid(), '移动 第二台').click();
+  await until(() => grid().lastElementChild.querySelector('h3').textContent === '手机第一台', 'mobile card moved');
+  assert.deepEqual(widgetLayout().widgets, pc);
+  button(document.querySelector('.topbar'), '切换侧边栏').click();
+  await until(() => document.querySelector('.sidebar-drawer[open]'), 'mobile drawer reopens');
+  button(document.querySelector('.sidebar-drawer'), '第一台').click();
+  await until(() => document.activeElement.id === 'service-card-generic-1', 'mobile sidebar focuses the mobile card');
+
+  resize(1024);
+  await until(() => grid()?.dataset.device === 'desktop', 'desktop layout restored');
+  assert.deepEqual([...grid().querySelectorAll('h3')].map(item => item.textContent), ['第二台', 'PC 第一台']);
+  const updates = calls.filter(call => call.method === 'PUT' && call.url === '/api/overview/widgets')
+    .map(call => JSON.parse(call.body));
+  assert.ok(updates.some(payload => payload.widgets));
+  assert.ok(updates.some(payload => payload.mobile_widgets));
+  for (const payload of updates) {
+    if (payload.desktop_columns) assert.deepEqual(payload, { desktop_columns: '3' });
+    else assert.ok(Boolean(payload.widgets) !== Boolean(payload.mobile_widgets));
+    assert.ok(!('mobile_columns' in payload));
+  }
+});
+
+test('mobile copies PC modules and ignores legacy two-column settings', async t => {
+  const pc = [
+    { id: 'note', kind: 'custom_notes', title: '网络笔记', span: 'full', notes: [{ label: '地址', text: '原始笔记' }] },
+    { id: 'card', kind: 'service_card', service_id: 'pve-1', title: '管理入口', span: '1' },
+  ];
+  const app = fixture(t, '#/', { viewportWidth: 390,
+    initialWidgets: { trigger: 'sparse', customized: true, widgets: pc, desktop_columns: '3', mobile_columns: '2' } });
+  const { document, window, widgetLayout } = app;
+  const grid = () => document.querySelector('.service-grid');
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => document.querySelector('.mobile-home-empty'), 'uncustomized mobile layout is empty');
+  assert.ok(button(document.querySelector('.mobile-home-empty'), '＋ 添加模块'));
+  button(document, '从 PC 端复制一份').click();
+  await until(() => grid()?.children.length === 2, 'PC modules copied');
+  assert.equal(grid().dataset.columns, '1');
+  assert.deepEqual(widgetLayout().mobile_widgets, pc);
+  assert.equal(widgetLayout().mobile_customized, true);
+
+  button(document, '调整布局').click();
+  await until(() => document.querySelector('.layout-bar'), 'mobile editor opens');
+  assert.deepEqual([...document.querySelectorAll('.layout-bar button')].map(item => item.textContent.trim()),
+    ['＋ 添加模块', '从 PC 复制']);
+  assert.equal(grid().dataset.columns, '1');
+  for (const tools of grid().querySelectorAll('.widget-tools')) {
+    assert.deepEqual([...tools.querySelectorAll('button')].map(item => item.textContent.trim()), ['⋮⋮', '编辑', '×']);
+  }
+  button(grid(), '编辑：网络笔记').click();
+  await until(() => dialog()?.querySelector('textarea'), 'copied note is editable');
+  setField(window, dialog().querySelector('textarea'), '手机端笔记');
+  button(dialog(), '保存模块').click();
+  await until(() => !dialog() && grid().textContent.includes('手机端笔记'), 'mobile nested note saved');
+  assert.deepEqual(widgetLayout().widgets, pc);
+  assert.equal(widgetLayout().desktop_columns, '3');
+  const reopened = fixture(t, '#/', { viewportWidth: 390, initialWidgets: widgetLayout() });
+  await until(() => reopened.document.querySelector('.service-grid')?.dataset.columns === '1', 'legacy column count is ignored in another client');
+  assert.match(reopened.document.querySelector('.service-grid').textContent, /手机端笔记/);
+
+  button(document.querySelector('.layout-bar'), '从 PC 复制').click();
+  await until(() => dialog()?.querySelector('h2').textContent === '从 PC 端复制布局', 'reset prompts before replacing mobile modules');
+  button(dialog(), '取消').click();
+  await until(() => !dialog(), 'copy canceled');
+  assert.match(grid().textContent, /手机端笔记/);
+  assert.equal(widgetLayout().mobile_columns, '2');
+});
+
+const routerService = { ...testServices[0], id: 'edge', name: '主路由', adapter_type: 'ros', url: 'https://router.invalid', auth_mode: 'password' };
+const rosSystem = {
+  identity: 'Edge', model: 'RB5009', health: [{ name: 'cpu-temperature', value: '49', type: 'C' }],
+  resource: { version: '7.15.3', 'cpu-load': '14', 'architecture-name': 'arm64', uptime: '5d',
+    'total-memory': '1073741824', 'free-memory': '536870912' },
+};
+const rosDashboard = {
+  system: rosSystem, warnings: [], peers: [],
+  interfaces: [{ '.id': '*A', name: 'ether1', running: 'true', disabled: 'false', locked: 'true', 'rx-bits-per-second': '3000000', 'tx-bits-per-second': '4000000' }],
+  addresses: [{ address: '192.0.2.2/24', interface: 'ether1' }],
+  dhcp_clients: [{ interface: 'ether1', gateway: '192.0.2.1', status: 'bound' }],
+  routes: [{ 'dst-address': '0.0.0.0/0', gateway: '192.0.2.1', active: 'true', 'routing-table': 'main' }],
+  leases: [
+    { '.id': '*B', address: '192.0.2.10', 'host-name': 'workstation', dynamic: 'true', status: 'bound' },
+    { '.id': '*C', address: '192.0.2.11', 'host-name': 'printer', dynamic: 'false', status: 'waiting' },
+  ],
+  firewall: { filter: [{ '.id': '*F', chain: 'forward', action: 'accept', disabled: 'false', locked: 'true' }], nat: [], mangle: [] },
+  logs: [{ time: '10:20:00', topics: 'system,info', message: 'router started' }],
+};
+const rosAudit = { id: 'ros-audit-1', time: '2026-12-09T10:00:00Z', service_id: 'edge', service_name: '主路由', action: 'lock', result: '已开启核心锁定' };
+
+test('RouterOS template shows TLS warning, security guide, generated credentials and test access', async t => {
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraROS: ({ url }) => {
+    assert.equal(url, '/api/ros/test');
+    return { data: { ...rosSystem, transport: 'http', access: { known: true, writable: true }, warnings: ['硬件传感器不可用'] } };
+  } });
+  const dialog = () => document.querySelector('dialog[open]');
+  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.trim() === name)?.querySelector('input');
+  let clipboard = '';
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
+  await until(() => document.querySelector('.sidebar-footer'), 'sidebar ready');
+  button(document, '＋ 增加服务').click();
+  await until(() => dialog()?.querySelector('select'), 'add service form');
+  const template = dialog().querySelector('select');
+  template.value = 'RouterOS 路由';
+  template.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => dialog().querySelector('.ros-guide[open]'), 'ROS security guide expanded');
+  assert.equal(dialog().querySelector('option[value="ros"]').textContent, '类型：RouterOS (REST API)');
+  assert.equal(input('跳过自签 TLS 证书校验').checked, true);
+  assert.match(dialog().querySelector('.ros-guide > label textarea').value, /landeck-ro policy=read,api,rest-api,test/);
+  button(dialog(), '可控运维 (含写权限)').click();
+  await until(() => dialog().querySelector('.ros-guide > label textarea').value.includes('landeck-rw policy=read,write,api,rest-api,test'), 'write policy selected');
+  button(dialog(), '生成随机强密码').click();
+  await until(() => input('登录密码')?.value.length === 24, 'strong password filled');
+  assert.equal(input('RouterOS 用户名').value, 'landeck-rw');
+  const password = input('登录密码').value;
+  button(dialog(), '复制 .rsc 脚本').click();
+  await until(() => clipboard.includes('/ip service disable www'), 'script copied');
+  assert.match(clipboard, /www-ssl.*address=REPLACE_WITH_LANDECK_IP/);
+  assert.match(password, /^[A-Za-z0-9]{24}$/);
+  const [serviceLine, groupLine, userLine] = clipboard.split('\n');
+  assert.match(serviceLine, /www-ssl/);
+  assert.match(groupLine, /:if \(\[:len \[\/user group find name=landeck-rw\]\] = 0\) do=\{ \/user group add/);
+  assert.match(groupLine, /else=\{ \/user group set \[\/user group find name=landeck-rw\] policy=read,write,api,rest-api,test,!policy,!sensitive/);
+  assert.match(userLine, /:if \(\[:len \[\/user find name=landeck-rw\]\] = 0\) do=\{ \/user add/);
+  assert.match(userLine, /else=\{ \/user set \[\/user find name=landeck-rw\] group=landeck-rw/);
+  assert.equal(userLine.split('password="' + password + '"').length, 3);
+  setField(window, input('内网访问地址'), 'https://router.invalid');
+  await until(() => input('内网访问地址').value.startsWith('https:'), 'HTTPS entered');
+  assert.equal(dialog().querySelector('#ros-url-warning'), null);
+  setField(window, input('内网访问地址'), 'http://router.invalid');
+  await until(() => dialog().querySelector('#ros-url-warning')?.textContent.includes('明文传输 Basic Auth'), 'plaintext warning');
+  button(dialog(), '测试连接').click();
+  await until(() => dialog().textContent.includes('RB5009 · 7.15.3 · HTTP · 读写可控'), 'connection output');
+  assert.match(dialog().textContent, /硬件传感器不可用/);
+  const payload = JSON.parse(calls.find(call => call.url === '/api/ros/test').body);
+  assert.deepEqual([payload.adapter_type, payload.auth_mode, payload.username, payload.password, payload.insecure_skip_verify],
+    ['ros', 'password', 'landeck-rw', password, true]);
+  assert.ok(!('otp' in payload));
+});
+
+test('RouterOS script preview and clipboard use the validated source and optional certificate', async t => {
+  const { document, window } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService],
+    initialStorage: { 'landeck-theme': 'dark' }, extraROS: () => ({ data: rosDashboard }) });
+  let clipboard = '';
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
+  await until(() => document.querySelector('.ros-panel'), 'RouterOS panel loaded');
+  button(document.querySelector('.ros-panel'), '配置').click();
+  await until(() => document.querySelector('.ros-guide'), 'editable security guide loaded');
+  const guide = document.querySelector('.ros-guide');
+  guide.open = true;
+  const [source, certificate] = guide.querySelectorAll('.ros-guide-fields input');
+  const preview = () => guide.querySelector(':scope > label textarea').value;
+  const copy = button(guide, '复制 .rsc 脚本');
+  const addresses = text => [...text.matchAll(/ address=([^ ]+)/g)].map(match => match[1]);
+
+  copy.click();
+  await until(() => guide.textContent.includes('请先将占位地址替换'), 'missing source reminder');
+  assert.deepEqual(addresses(clipboard), Array(3).fill('REPLACE_WITH_LANDECK_IP/32'));
+  assert.doesNotMatch(clipboard, /certificate=/);
+
+  for (const [value, expected] of [
+    ['  10.10.10.23  ', '10.10.10.23/32'],
+    ['10.10.10.0/24', '10.10.10.0/24'],
+    ['2001:db8::23', '2001:db8::23/128'],
+    ['2001:db8::/64', '2001:db8::/64'],
+  ]) {
+    setField(window, source, value);
+    await until(() => addresses(preview())[0] === expected, 'preview updates for ' + value);
+    assert.deepEqual(addresses(preview()), [expected, expected, expected]);
+  }
+  setField(window, certificate, '  LanDeck CA  ');
+  await until(() => preview().includes('www-ssl certificate="LanDeck CA" address=2001:db8::/64'), 'certificate preview updates');
+  copy.click();
+  await until(() => clipboard === preview() && guide.querySelector(':scope > [role=status]').textContent === '已复制 .rsc 脚本',
+    'clipboard matches the preview and copy is confirmed');
+
+  setField(window, certificate, 'quoted" $name\\cert\n');
+  await until(() => preview().includes(String.raw`certificate="quoted\22 \24name\5Ccert"`), 'certificate metacharacters escaped');
+  assert.equal(preview().split('\n').length, 4);
+  setField(window, certificate, '');
+  await until(() => !preview().includes('certificate='), 'clearing certificate omits it');
+
+  for (const value of ['10.10.10.23/33', '2001:db8::/129', '10.10.10.23"; /ip service enable www']) {
+    setField(window, source, value);
+    await until(() => copy.disabled && source.getAttribute('aria-invalid') === 'true', 'invalid source cannot be copied');
+    assert.equal(preview(), '');
+  }
+});
+
+test('RouterOS certificate helper prefills the IP and copies each signing step separately', async t => {
+  const ipRouter = { ...routerService, url: 'https://10.10.10.10:8443/rest' };
+  const { document, window } = fixture(t, '#/ros/edge', { initialServices: [ipRouter],
+    extraROS: () => ({ data: rosDashboard }) });
+  const copied = [];
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { copied.push(text); } } });
+  await until(() => document.querySelector('.ros-panel'), 'RouterOS panel loaded');
+  button(document.querySelector('.ros-panel'), '配置').click();
+  await until(() => document.querySelector('.ros-cert-guide'), 'certificate helper available');
+  const guide = document.querySelector('.ros-guide');
+  const helper = guide.querySelector('.ros-cert-guide');
+  assert.equal(helper.open, false);
+  guide.open = true;
+  helper.open = true;
+  assert.match(helper.textContent, /progress: done/);
+  const ip = helper.querySelector('input');
+  assert.equal(ip.value, '10.10.10.10');
+
+  button(helper, '复制步骤 1 · CA 命令').click();
+  await until(() => copied.length === 1, 'CA snippet copied');
+  assert.equal(copied[0], '/certificate add name=landeck-ca common-name=10.10.10.10 key-usage=key-cert-sign,crl-sign days-valid=3650\n/certificate sign landeck-ca');
+  button(helper, '复制步骤 2 · 服务端证书命令').click();
+  await until(() => copied.length === 2, 'server certificate snippet copied');
+  assert.equal(copied[1], '/certificate add name=landeck-https common-name=10.10.10.10 subject-alt-name=IP:10.10.10.10 days-valid=3650 key-usage=digital-signature,key-encipherment,tls-server\n/certificate sign landeck-https ca=landeck-ca');
+
+  button(helper, '证书名填入 landeck-https').click();
+  await until(() => guide.querySelector(':scope > label textarea').value.includes('certificate="landeck-https"'), 'certificate binding added to main script');
+  setField(window, ip, '2001:db8::5');
+  await until(() => helper.querySelectorAll('textarea')[1].value.includes('subject-alt-name=IP:2001:db8::5'), 'editable IPv6');
+  setField(window, ip, '10.10.10.10"; /ip service enable www');
+  await until(() => [...helper.querySelectorAll('.ros-cert-step button')].every(item => item.disabled), 'invalid certificate source cannot be copied');
+});
+
+test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping and audit', async t => {
+  const data = structuredClone(rosDashboard);
+  const { document, window, calls } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService],
+    initialStorage: { 'landeck-theme': 'dark' }, auditEntries: [rosAudit], extraROS: ({ url, payload, method }) => {
+      if (url.endsWith('/dashboard')) return { data };
+      if (url.endsWith('/interfaces/ether1/lock') && method === 'PUT') {
+        data.interfaces[0].locked = String(payload.locked);
+        return { data: payload };
+      }
+      if (url.endsWith('/ping')) {
+        assert.deepEqual(payload, { target: 'router.invalid', count: 3 });
+        return { data: [{ seq: '0', host: '192.0.2.1', time: '1ms', received: '1', sent: '1' }] };
+      }
+      assert.fail('unexpected ROS request ' + url);
+    },
+  });
+  const panel = () => document.querySelector('.ros-panel');
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => panel()?.textContent.includes('ether1'), 'RouterOS panel loaded');
+  assert.equal(panel().querySelectorAll('.stat').length, 4);
+  assert.match(panel().textContent, /3\.0 Mbps.*4\.0 Mbps.*49 °C/);
+  assert.equal(button(panel(), '禁用').disabled, true);
+  button(panel(), '解锁').click();
+  await until(() => dialog()?.textContent.includes('确认解锁'), 'interface unlock confirmation');
+  button(dialog(), '确认操作').click();
+  await until(() => !dialog() && !button(panel(), '禁用').disabled, 'interface unlocked');
+  button(panel(), 'DHCP 终端').click();
+  await until(() => panel().textContent.includes('workstation'), 'DHCP leases shown');
+  setField(window, panel().querySelector('input[type=search]'), 'printer');
+  await until(() => !panel().textContent.includes('workstation'), 'lease search');
+  assert.match(panel().textContent, /printer/);
+  button(panel(), '路由与策略').click();
+  await until(() => panel().textContent.includes('0.0.0.0/0'), 'routes shown');
+  assert.match(panel().textContent, /192\.0\.2\.2\/24/);
+  assert.equal(button(panel(), '禁用').disabled, true);
+  button(panel(), '诊断与日志').click();
+  await until(() => panel().textContent.includes('router started'), 'RouterOS logs shown');
+  assert.match(panel().textContent, /LanDeck 操作审计.*已开启核心锁定/);
+  setField(window, panel().querySelector('input[maxlength="253"]'), 'router.invalid');
+  button(panel(), '开始 Ping').click();
+  await until(() => panel().textContent.includes('1ms'), 'ping reply shown');
+  assert.ok(calls.some(call => call.url === '/api/audit?service_id=edge'));
+  button(panel(), '配置').click();
+  await until(() => dialog()?.querySelector('.ros-guide'), 'edit form opens');
+  assert.equal(dialog().querySelector('.ros-guide').open, false);
+});
+
+test('RouterOS console polls traffic without overlap or remounting interface and lease tables', async t => {
+  let release;
+  let hold = new Promise(resolve => { release = resolve; });
+  let hidden = false;
+  const data = structuredClone(rosDashboard);
+  const { document, window, calls, intervals } = fixture(t, '#/ros/edge', { viewportWidth: 390,
+    initialServices: [routerService], extraROS: async ({ url }) => {
+      if (url.endsWith('/dashboard')) return { data };
+      assert.ok(url.endsWith('/traffic'));
+      await hold;
+      return { data: { interfaces: data.interfaces.map(row => ({ ...row, 'rx-bits-per-second': '7000000' })), warnings: [] } };
+    },
+  });
+  Object.defineProperty(document, 'hidden', { get: () => hidden });
+  const panel = () => document.querySelector('.ros-panel');
+  const table = () => panel().querySelector('.ros-table');
+  const initialReads = () => calls.filter(call => call.url.endsWith('/ros/dashboard')).length;
+  const trafficReads = () => calls.filter(call => call.url.endsWith('/ros/traffic')).length;
+  const tick = () => [...intervals.values()].find(timer => timer.ms === 2_000).callback();
+  await until(() => panel()?.textContent.includes('3.0 Mbps'), 'dashboard initial rate');
+  const interfaces = table();
+  assert.equal(interfaces.tabIndex, 0);
+  assert.equal(interfaces.getAttribute('aria-label'), '网络接口');
+  assert.ok(interfaces.querySelector('thead th'));
+  interfaces.scrollTop = 60;
+  interfaces.scrollLeft = 25;
+
+  button(panel(), '解锁').click();
+  await until(() => document.querySelector('dialog[open]')?.textContent.includes('确认解锁'), 'active modal');
+  const dialog = document.querySelector('dialog[open]');
+  hidden = true;
+  tick();
+  assert.equal(trafficReads(), 0);
+  hidden = false;
+  tick();
+  tick();
+  assert.equal(trafficReads(), 1);
+  release();
+  await until(() => interfaces.textContent.includes('7.0 Mbps'), 'live table rates');
+  assert.match(panel().querySelector('.stats').textContent, /7\.0 Mbps/);
+  assert.equal(document.querySelector('dialog[open]'), dialog);
+  assert.equal(table(), interfaces);
+  assert.deepEqual([interfaces.scrollTop, interfaces.scrollLeft], [60, 25]);
+  button(dialog, '取消').click();
+
+  button(panel(), 'DHCP 终端').click();
+  await until(() => table().getAttribute('aria-label') === 'DHCP 租约', 'lease scroll region');
+  const leases = table();
+  const search = panel().querySelector('input[type=search]');
+  setField(window, search, 'printer');
+  search.focus();
+  hold = undefined;
+  await tick();
+  await until(() => trafficReads() === 2 && !table().textContent.includes('workstation'), 'filtered leases after traffic update');
+  assert.equal(table(), leases);
+  assert.equal(panel().querySelector('input[type=search]'), search);
+  assert.equal(document.activeElement, search);
+  assert.equal(search.value, 'printer');
+  assert.equal(initialReads(), 1);
+});
+
+test('ROS overview widgets bind RouterOS only, poll once per router and link to its dashboard', async t => {
+  const kinds = ['ros_host', 'ros_ifaces', 'ros_leases', 'ros_audit'];
+  const labels = ['RouterOS 主机资源', 'RouterOS 接口流量', 'RouterOS DHCP 租约', 'RouterOS 操作动态'];
+  const data = structuredClone(rosDashboard);
+  for (let i = 2; i <= 6; i++) {
+    data.interfaces.push({ '.id': '*edge' + i, name: 'ether' + i, type: 'ether', running: 'true' });
+    data.leases.push({ '.id': '*lease' + i, address: '192.0.2.' + (20 + i), comment: '设备 ' + i,
+      'mac-address': '00:11:22:33:44:0' + i, 'expires-after': '1h', status: 'bound', dynamic: 'true' });
+  }
+  const layout = { trigger: 'always', customized: true, widgets: kinds.map((kind, i) =>
+    ({ id: kind, kind, title: labels[i], span: '1', service_id: 'edge' })) };
+  const { document, window, calls, intervals } = fixture(t, '#/', {
+    initialServices: [routerService, ...testServices], initialPins: ['edge'], initialWidgets: layout,
+    auditEntries: [rosAudit], extraROS: ({ url }) => url.endsWith('/traffic')
+      ? { data: { interfaces: data.interfaces.map(row => ({ ...row, 'rx-bits-per-second': '5000000' })), warnings: [] } }
+      : { data },
+  });
+  let hidden = true;
+  Object.defineProperty(document, 'hidden', { get: () => hidden });
+  const widget = kind => document.querySelector('[data-kind=' + kind + ']');
+  const reads = () => calls.filter(call => call.url === '/api/services/edge/ros/dashboard').length;
+  await until(() => widget('ros_host')?.textContent.includes('49 °C') && widget('ros_audit')?.textContent.includes('已开启核心锁定'), 'widgets render');
+  assert.match(widget('ros_ifaces').textContent, /ether1.*3\.0 Mbps/);
+  assert.match(widget('ros_leases').textContent, /workstation.*在线 6 \/ 共 7 台/);
+  assert.match(widget('ros_leases').textContent, /静态 1 · 动态 6/);
+  const interfaces = widget('ros_ifaces').querySelector('ul.widget-running[tabindex="0"]');
+  const leases = widget('ros_leases').querySelector('ul.widget-running[tabindex="0"]');
+  assert.equal(interfaces.children.length, 6);
+  assert.equal(leases.children.length, 7);
+  assert.match(leases.lastElementChild.textContent, /printer/);
+  assert.ok(leases.lastElementChild.querySelector('.dot.stopped'));
+  assert.match(leases.querySelector('[title*="到期 1h"]').title, /MAC 00:11:22:33:44:02/);
+  assert.match(widget('ros_ifaces').textContent, /运行中 6 个接口/);
+  interfaces.scrollTop = 40;
+  const trafficReads = () => calls.filter(call => call.url.endsWith('/ros/traffic')).length;
+  const fast = [...intervals.values()].find(item => item.ms === 2_000);
+  fast.callback();
+  assert.equal(trafficReads(), 0);
+  hidden = false;
+  fast.callback();
+  await until(() => interfaces.textContent.includes('5.0 Mbps'), 'widget rates updated via lightweight polling');
+  assert.equal(trafficReads(), 1);
+  assert.equal(interfaces.scrollTop, 40);
+  assert.equal(widget('ros_ifaces').querySelector('ul'), interfaces);
+  assert.equal(reads(), 1);
+  data.system.health[0].value = '50';
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => widget('ros_host').textContent.includes('50 °C'), 'ROS widget updates after polling');
+  assert.equal(reads(), 2);
+  button(document, '调整布局').click();
+  await until(() => document.querySelector('.widget-add:not(:disabled)'), 'layout editing available');
+  button(document, '＋ 添加模块').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => dialog()?.querySelector('.widget-category-filters'), 'picker available');
+  button(dialog(), 'ROS 路由模块').click();
+  await until(() => dialog().querySelectorAll('.widget-group-card').length === 1, 'ROS category filtered');
+  assert.deepEqual([...dialog().querySelector('.widget-binding select').options].map(option => option.value), ['edge']);
+  assert.deepEqual([...dialog().querySelectorAll('.widget-options button')].map(item => item.getAttribute('aria-label')), labels);
+  button(dialog(), '关闭').click();
+  await until(() => !dialog(), 'picker closed');
+  button(widget('ros_host'), 'RouterOS 控制 →').click();
+  await until(() => window.location.hash === '#/ros/edge' && document.querySelector('.ros-panel'), 'RouterOS widget opens dashboard');
 });

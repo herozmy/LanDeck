@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, message, overviewPinsPath, overviewWidgetsPath, servicePath, type OverviewPins, type OverviewWidgets, type Audit, type Service, type ServiceDraft, type SystemInfo } from './api';
+import { api, message, overviewWidgetsPath, servicePath, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type Service, type ServiceDraft, type SystemInfo } from './api';
 import { blank, Modal, ServiceForm } from './ServiceForm';
 import { AuditLog, PVE, Spinner, uptime } from './PVE';
 import { usePVETasks } from './PVEProtection';
-import { HomeServices, PinPicker, SystemOverview } from './Overview';
+import { HomeServices, SystemOverview } from './Overview';
 import { Sidebar } from './Sidebar';
+import { FNOS } from './FNOS';
+import { ROS } from './ROS';
 import './styles.css';
 
 const refreshInterval = 15_000;
@@ -14,33 +16,31 @@ function pveHash(id?: string) {
   return id ? '#/pve/' + encodeURIComponent(id) : '#/pve';
 }
 
+function fnosHash(id: string) {
+  return '#/fnos/' + encodeURIComponent(id);
+}
+
 function readRoute(hash: string) {
   const [page, segment, ...rest] = hash.startsWith('#/') ? hash.slice(2).split('/') : [];
-  if (page !== 'pve') return { view: 'services' as const, selectedID: '', canonical: '#/' };
+  if (page !== 'pve' && page !== 'fnos' && page !== 'ros') return { view: 'services' as const, selectedID: '', canonical: '#/' };
   let value = '';
   if (segment && !rest.length) {
     try { value = decodeURIComponent(segment); } catch { /* malformed fragment */ }
   }
-  return { view: 'pve' as const, selectedID: value, canonical: pveHash(value) };
+  if (page !== 'pve' && !value) return { view: 'services' as const, selectedID: '', canonical: '#/' };
+  return { view: page, selectedID: value, canonical: page === 'pve' ? pveHash(value) : '#/' + page + '/' + encodeURIComponent(value) };
 }
 
 function App() {
   const enhanced = usePVETasks();
   const [services, setServices] = useState<Service[]>([]);
-  const [pins, setPins] = useState<string[]>();
   const [widgets, setWidgets] = useState<OverviewWidgets>();
   const [widgetError, setWidgetError] = useState('');
   const [widgetLoadError, setWidgetLoadError] = useState('');
   const [savingWidgets, setSavingWidgets] = useState(false);
   const widgetsRequest = useRef(0);
   const widgetsPending = useRef(false);
-  const [pinError, setPinError] = useState('');
-  const [pinLoadError, setPinLoadError] = useState('');
-  const [savingPins, setSavingPins] = useState(false);
-  const [picker, setPicker] = useState(false);
   const [layout, setLayout] = useState(false);
-  const pinsRequest = useRef(0);
-  const pinsPending = useRef(false);
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [drawer, setDrawer] = useState(false);
@@ -54,7 +54,7 @@ function App() {
   const [hash, setHash] = useState(() => window.location.hash);
   const { view, selectedID, canonical } = readRoute(hash);
   const overview = view === 'services';
-  const [pveVersion, setPVEVersion] = useState(0);
+  const [panelVersion, setPanelVersion] = useState(0);
   const [form, setForm] = useState<ServiceDraft | Service>();
   const [system, setSystem] = useState<SystemInfo>();
   const [systemError, setSystemError] = useState('');
@@ -75,6 +75,8 @@ function App() {
   });
   const pve = services.filter(s => s.adapter_type === 'pve');
   const current = pve.find(s => s.id === selectedID) ?? pve[0];
+  const router = services.find(s => s.adapter_type === 'ros' && s.id === selectedID);
+  const nas = services.find(s => s.adapter_type === 'fnos' && s.id === selectedID);
   const resolvedHash = view === 'pve' && loaded && selectedID && current?.id !== selectedID ? pveHash() : canonical;
 
   const load = useCallback(async () => {
@@ -85,33 +87,6 @@ function App() {
       if (request === servicesRequest.current) { setServices(items); setError(''); setLoaded(true); }
     } catch (e) { if (request === servicesRequest.current) setError(message(e)); }
   }, []);
-  const loadPins = useCallback(async () => {
-    if (pinsPending.current) return;
-    const request = ++pinsRequest.current;
-    try {
-      const data = await api<OverviewPins>(overviewPinsPath);
-      if (request === pinsRequest.current) { setPins(data.pinned_ids); setPinLoadError(''); }
-    } catch (e) {
-      if (request === pinsRequest.current) setPinLoadError(message(e));
-    }
-  }, []);
-  async function savePins(ids: string[]) {
-    if (pinsPending.current) return false;
-    pinsPending.current = true;
-    ++pinsRequest.current;
-    setSavingPins(true); setPinError('');
-    try {
-      const data = await api<OverviewPins>(overviewPinsPath, 'PUT', { pinned_ids: ids });
-      setPins(data.pinned_ids); setPinLoadError('');
-      return true;
-    } catch (e) {
-      setPinError(message(e));
-      return false;
-    } finally {
-      pinsPending.current = false;
-      setSavingPins(false);
-    }
-  }
   const loadWidgets = useCallback(async () => {
     if (widgetsPending.current) return;
     const request = ++widgetsRequest.current;
@@ -122,7 +97,7 @@ function App() {
       if (request === widgetsRequest.current) setWidgetLoadError(message(e));
     }
   }, []);
-  async function saveWidgets(value: OverviewWidgets) {
+  async function saveWidgets(value: OverviewWidgetUpdate) {
     if (widgetsPending.current) return false;
     widgetsPending.current = true;
     ++widgetsRequest.current;
@@ -142,10 +117,6 @@ function App() {
   function openAudit() {
     setAuditOpen(true);
     void loadAudit();
-  }
-  function openPicker() {
-    setPinError('');
-    setPicker(true);
   }
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -191,9 +162,8 @@ function App() {
     let pending: AbortController | undefined;
     function refresh() {
       void load();
-      if (!overview || pending) return;
-      void loadPins();
       void loadWidgets();
+      if (!overview || pending) return;
       const controller = new AbortController();
       pending = controller;
       api<SystemInfo>('/api/system', 'GET', undefined, controller.signal)
@@ -206,7 +176,7 @@ function App() {
     refresh();
     const id = window.setInterval(refresh, refreshInterval);
     return () => { pending?.abort(); window.clearInterval(id); };
-  }, [load, loadPins, loadWidgets, overview]);
+  }, [load, loadWidgets, overview]);
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('landeck-theme', dark ? 'dark' : 'light');
@@ -224,9 +194,20 @@ function App() {
     setDrawer(false);
     navigate(pveHash(id));
   }
+  function openFNOS(id: string) {
+    setDrawer(false);
+    navigate(fnosHash(id));
+  }
+  function openROS(id: string) {
+    setDrawer(false);
+    navigate('#/ros/' + encodeURIComponent(id));
+  }
   function openService(service: Service) {
-    if (service.adapter_type === 'pve') openPVE(service.id);
-    else if (pins?.includes(service.id)) {
+    if (service.adapter_type === 'pve') return openPVE(service.id);
+    if (service.adapter_type === 'fnos') return openFNOS(service.id);
+    if (service.adapter_type === 'ros') return openROS(service.id);
+    const current = mobile ? widgets?.mobile_widgets : widgets?.widgets;
+    if (current?.some(widget => widget.kind === 'service_card' && widget.service_id === service.id)) {
       browse();
       setFocusService({ id: service.id });
     } else {
@@ -262,14 +243,19 @@ function App() {
     finally { setProbing(false); }
   }
   async function remove() {
-    if (!deleting || removing) return;
+    if (!deleting || removing || widgetsPending.current) return;
     setRemoving(true); setError('');
     try {
       await api(servicePath(deleting.id), 'DELETE');
       ++servicesRequest.current;
       setServices(items => items.filter(s => s.id !== deleting.id));
-      setPins(ids => ids?.filter(id => id !== deleting.id));
-      void loadPins();
+      setWidgets(current => {
+        if (!current) return current;
+        const keep = (widget: OverviewWidgets['widgets'][number]) => widget.kind !== 'service_card' || widget.service_id !== deleting.id;
+        return { ...current, widgets: current.widgets.filter(keep), mobile_widgets: current.mobile_widgets.filter(keep) };
+      });
+      void loadWidgets();
+      if ((view === 'fnos' || view === 'ros') && deleting.id === selectedID) browse();
       setDeleting(undefined); setNotice('服务已删除');
     } catch (e) { setError(message(e)); }
     finally { setRemoving(false); }
@@ -288,7 +274,7 @@ function App() {
     aria-haspopup={mobile ? 'dialog' : undefined}
     onClick={() => mobile ? setDrawer(open => !open) : setDesktopSidebarOpen(open => !open)}>◧</button>;
   const sidebarProps = {
-    services, overview, pveID: view === 'pve' ? current?.id : undefined,
+    services, overview, activeServiceID: view === 'pve' ? current?.id : router?.id ?? nas?.id,
     saving: ordering, error: orderError, browse, open: openService, add: () => add(), reorder,
   };
   return <div className="app">
@@ -309,25 +295,36 @@ function App() {
             {themeButton}
             <button className="btn" aria-haspopup="dialog" onClick={openAudit}>日志</button>
             <button className="btn" aria-label="刷新服务" disabled={probing || !services.some(s => s.probe_type !== 'none')} onClick={() => void runProbes()}>{probing ? <><Spinner />正在探活…</> : '刷新服务'}</button>
-            <button className="btn primary" aria-haspopup="dialog" disabled={!loaded || !pins || savingPins} onClick={openPicker}>＋ 显示服务</button>
             <button className={'btn' + (layout ? ' layout-active' : '')} aria-pressed={layout}
-              disabled={!pins || savingPins || savingWidgets} onClick={() => setLayout(active => !active)}>{layout ? '完成布局' : '调控布局'}</button>
+              disabled={!loaded || !widgets || savingWidgets} onClick={() => setLayout(active => !active)}>{layout ? '完成布局' : '调整布局'}</button>
           </div>
         </header>
         {error && <p role="alert" className="status-note error mb-3">{error}</p>}
         {notice && <p className="status-note success mb-3" role="status">{notice}</p>}
         <SystemOverview services={services} loaded={loaded} system={system} error={systemError} />
-        {(pinLoadError || (pinError && !picker)) && <p role="alert" className="status-note error mb-3">{pinError && !picker ? pinError : pinLoadError}</p>}
-        {loaded && pins && <HomeServices services={services} ids={pins} layout={layout} saving={savingPins}
-          widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError || widgetLoadError}
+        {widgetLoadError && <p role="alert" className="status-note error mb-3">{widgetLoadError}</p>}
+        {loaded && widgets && <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services} layout={layout} beginLayout={() => setLayout(true)}
+          widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
-          showPicker={openPicker} save={savePins} edit={setForm} openPVE={openPVE}
+          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS}
           remove={service => { setError(''); setDeleting(service); }} />}
-      </> : !loaded ? <>
+      </> : view === 'ros' ? router ?
+        <ROS key={router.id + '/' + panelVersion} service={router} edit={() => setForm(router)}
+          remove={() => { setError(''); setDeleting(router); }} themeButton={themeButton} sidebarButton={sidebarButton} />
+        : <>
+          <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">RouterOS 控制</h1></div>{themeButton}</header>
+          <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? 'RouterOS 服务不存在' : '正在读取 RouterOS 服务…')}</p>
+        </> : view === 'fnos' ? nas ?
+        <FNOS key={nas.id + '/' + panelVersion} service={nas} edit={() => setForm(nas)}
+          remove={() => { setError(''); setDeleting(nas); }} themeButton={themeButton} sidebarButton={sidebarButton} />
+        : <>
+          <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">飞牛 NAS 控制</h1></div>{themeButton}</header>
+          <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? '飞牛 NAS 服务不存在' : '正在读取飞牛 NAS 服务…')}</p>
+        </> : !loaded ? <>
         <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">PVE 虚拟化控制</h1></div></header>
         <p className="empty compact" role={error ? 'alert' : 'status'}>{error || '正在读取 PVE 服务…'}</p>
       </> :
-      <PVE enhanced={enhanced} key={current?.id + '/' + pveVersion} service={current} services={pve} choose={openPVE} edit={setForm}
+      <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} services={pve} choose={openPVE} edit={setForm}
         add={() => add(true)} entries={entries} auditChanged={() => void loadAudit()} themeButton={themeButton} sidebarButton={sidebarButton} />}
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
@@ -339,19 +336,22 @@ function App() {
         {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} embedded />}
       </div>
     </Modal>}
-    {picker && pins && <PinPicker services={services} ids={pins} saving={savingPins} error={pinError}
-      close={() => { if (!pinsPending.current) { setPicker(false); setPinError(''); } }}
-      save={async ids => { if (await savePins(ids)) setPicker(false); }} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();
       if (view === 'pve' && service.adapter_type === 'pve') {
-        openPVE(service.id); setPVEVersion(version => version + 1);
+        openPVE(service.id); setPanelVersion(version => version + 1);
+      }
+      if (view === 'fnos' || view === 'ros') {
+        if (service.adapter_type === view) {
+          setServices(items => items.map(item => item.id === service.id ? service : item));
+          setPanelVersion(version => version + 1);
+        } else browse();
       }
     }} />}
     {deleting && <Modal small title="删除服务" close={() => { if (!removing) setDeleting(undefined); }}>
       <div className="modal-body"><p>删除「{deleting.name}」的服务配置？</p>{error && <p className="status-note error" role="alert">{error}</p>}</div>
       <div className="modal-foot justify-end"><button className="btn" disabled={removing} onClick={() => setDeleting(undefined)}>取消</button>
-        <button className="btn danger" disabled={removing} onClick={() => void remove()}>{removing ? '正在删除…' : '确认删除'}</button></div>
+        <button className="btn danger" disabled={removing || savingWidgets} onClick={() => void remove()}>{removing ? '正在删除…' : '确认删除'}</button></div>
     </Modal>}
   </div>;
 }

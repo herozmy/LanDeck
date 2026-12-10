@@ -1,8 +1,8 @@
 # LanDeck
 
-**版本 `v0.0.1`**
+**版本 v0.0.2**
 
-轻量级家庭网络枢纽——单 Go 二进制内嵌 React 前端，提供内网服务导航、HTTP/TCP 精准探活、可自定义 Bento 首页补位模块与 Proxmox VE 轻控面板。
+轻量级家庭网络枢纽。单 Go 二进制内嵌 React 前端，提供内网服务导航、HTTP/TCP 精准探活、可自定义的 Bento 首页，以及 Proxmox VE、飞牛 NAS 和 RouterOS 控制面板。
 
 ## 核心特性
 
@@ -10,15 +10,19 @@
 | --- | --- |
 | 单二进制全栈架构 | Go 通过 `embed.FS` 内嵌 React 前端，由一个进程提供 Web 界面和 API。手工接入服务，按配置对单个端点探活，无需特权或全网段扫描。 |
 | Bento 首页工作台 | 支持可折叠侧边栏和移动端抽屉。可独立选择首页置顶服务，并分别拖拽调整首页与侧边栏的服务顺序。首页支持 2 列、3 列和自动列数，补位模块可设为有空位时显示或始终显示。 |
-| HTTP/HTTPS 与 TCP 探活 | 每分钟巡检已配置的服务，记录检查时间和耗时。HTTP/HTTPS 探活另记响应状态码，首个响应为 2xx–4xx 时判定可达。TCP 探活以连接是否建立为准。可按服务跳过 TLS 证书校验，该设置也适用于对应的 PVE 请求。 |
+| HTTP/HTTPS 与 TCP 探活 | 每分钟巡检已配置的服务，记录检查时间和耗时。HTTP/HTTPS 探活另记响应状态码，首个响应为 2xx–4xx 时判定可达。TCP 探活以连接是否建立为准。可按服务跳过 TLS 证书校验，该设置也适用于对应的适配器连接。 |
 | Proxmox VE 控制面板 | 支持 API Token 和账号 Ticket 两种认证方式，可查看节点 CPU、内存、根存储以及 VM/LXC 状态。支持启动、停止、重启和关机，核心锁定可防止误关机、误停止和误回滚。支持 VM/LXC 快照的创建、查看、删除和回滚，发起 `vzdump` 在线备份、轮询 UPID 任务日志，并记录操作审计。 |
-| 本地主密钥加密落盘 | 使用本地 `master.key` 和 AES-256-GCM 加密写入 `state.json` 的 PVE 凭证。 |
+| 飞牛 NAS (fnOS) 轻控面板 | 查看主机资源与温度、存储池与磁盘 SMART、Docker 容器状态，支持容器启停、重启和核心锁定。 |
+| RouterOS (v7.1+ REST API) 路由面板 | 查看系统资源、接口实时速率（页面可见时每 2 秒刷新）和累计流量，支持核心锁定防误关。可查看 DHCP 租约、转为静态租约和修改备注，查看路由、启停防火墙规则并运行 Ping 诊断。添加服务时内置 `www-ssl` 安全配置脚本和自签证书指引。 |
+| 本地凭证加密 | 使用本地 `master.key` 和 AES-256-GCM 加密 PVE、飞牛 NAS 和 RouterOS 凭证，密文保存于 `state.json`。 |
 
 ### 首页补位模块
 
 | 分类 | 可用模块 |
 | --- | --- |
 | PVE 模块 | 独立分类，可关联已接入的 PVE 服务。提供节点资源、实例速览和 PVE 操作动态。 |
+| 飞牛 NAS 模块 | 主机资源、存储概况、Docker 速览、操作动态。 |
+| ROS 路由模块 | 系统资源、接口流量、DHCP 租约、操作动态。 |
 | 通用与主机 | 主机网络概况和最近日志动态。 |
 | 自由定制 | 自定义快捷入口及用于记录网络拓扑和运维事项的备忘卡片。 |
 
@@ -68,10 +72,12 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o dist/landeck-darwin
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/landeck-linux-amd64 .
 ```
 
-`npm run build` 先执行 TypeScript 类型检查。DOM 测试使用模拟 API 数据验证导航、首页布局与 PVE 控制交互。Go 测试覆盖探活、凭证存储、PVE API 交互，以及构建后的嵌入式前端。
+`npm run build` 先执行 TypeScript 类型检查。DOM 测试使用模拟 API 验证导航、首页布局及 PVE、飞牛 NAS、RouterOS 面板交互，覆盖 RouterOS 配置脚本和实时流量轮询。Go 测试覆盖探活、加密凭证存储、三个适配器的 API 交互、锁定与审计，以及构建后的嵌入式前端。
 
 ## 安全与数据提示
 
-LanDeck 面向受信任局域网中的单用户使用场景。能访问面板的客户端可以操作已接入的 PVE 服务，请避免将面板直接暴露到未受保护的公网。接入 PVE 时，为账号或 Token 授予目标操作所需的权限，并尽量保留 TLS 证书校验。
+LanDeck 面向受信任局域网中的单用户使用场景。能访问面板的客户端可在已配置凭证的权限内操作接入服务。请将面板限制在受信任的网络，给各适配器配置专用账号或 Token，仅授予所需权限。
 
-默认数据目录为 `./data`。备份时同时保存 `state.json` 和 `master.key`，恢复 PVE 凭证需要配套的主密钥。请妥善保管备份和主密钥。
+RouterOS REST 使用 Basic Auth。请使用 HTTPS（`www-ssl`），绑定有效证书，并通过 `address=` 限制 LanDeck 来源地址。观测用途选用只读权限组，优先保留 TLS 证书校验。
+
+默认数据目录为 `./data`。备份时同时保存 `state.json` 和 `master.key`，恢复适配器凭证需要配套的主密钥。请妥善保管备份和主密钥。

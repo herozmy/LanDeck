@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
-import { formatTime, serviceStatus, type OverviewWidget, type OverviewWidgets, type Service, type SystemInfo, type Usage } from './api';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { formatLoadavg, formatTime, serviceStatus, type DesktopColumns, type FNOSDashboard, type OverviewWidget, type OverviewWidgets, type OverviewWidgetUpdate, type Service, type SystemInfo, type Usage } from './api';
 import { Meter, useInstanceSummary } from './PVE';
 import { Modal } from './ServiceForm';
 import { useReorder } from './useReorder';
-import { defaultWidgets, useWidgetFeeds, WidgetCard, WidgetEditor, WidgetPicker } from './OverviewWidgets';
+import { runningContainers } from './FNOS';
+import { useWidgetFeeds, WidgetCard, WidgetEditor, WidgetPicker } from './OverviewWidgets';
 
 const bytes = (value: number, unit: number) => (value / unit).toFixed(1).replace(/\.0$/, '');
 
@@ -38,7 +39,7 @@ export function SystemOverview({ services, loaded, system, error }: {
     {error && <p className="status-note error mb-3" role="status">本机信息刷新失败 · {error}</p>}
     <div className="stats">
       <Stat label="CPU 使用率" value={cpu === undefined ? '—' : Math.round(cpu * 100) + '%'} ratio={cpu} color="green"
-        detail={<>{system ? system.cpu_cores + ' 核 · ' : ''}负载 {system?.loadavg?.map(n => n.toFixed(2)).join(' / ') || '—'}</>} />
+        detail={<>{system ? system.cpu_cores + ' 核 · ' : ''}负载 {formatLoadavg(system?.loadavg)}</>} />
       <Stat label="内存使用" value={usageText(memory)} ratio={memory?.total ? memory.used / memory.total : undefined} color="amber"
         detail={memory?.total ? '可用 ' + bytes(memory.total - memory.used, 2 ** 30) + ' GiB' : '可用 —'} />
       <Stat label="数据存储" value={usageText(disk)} ratio={disk?.total ? disk.used / disk.total : undefined} detail={disk?.path || '—'} />
@@ -49,23 +50,29 @@ export function SystemOverview({ services, loaded, system, error }: {
   </section>;
 }
 
-function ServiceCard({ service, edit, remove, openPVE, controls, sortProps }: {
-  service: Service; edit: () => void; remove: () => void; openPVE: () => void;
+function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS, openROS, nas, nasError, controls, sortProps }: {
+  widget: OverviewWidget; service: Service; mobile: boolean; edit: () => void; remove: () => void; openPVE: () => void; openFNOS: () => void; openROS: () => void; nas?: FNOSDashboard; nasError?: string;
   controls?: ReactNode; sortProps?: React.ComponentProps<'article'>;
 }) {
   const state = serviceStatus(service);
   const pve = service.adapter_type === 'pve';
+  const fnos = service.adapter_type === 'fnos';
   const summary = useInstanceSummary(service);
   const probe = service.probe_type === 'none' ? undefined : service.probe;
-  const highlight = summary ? summary.running + ' / ' + summary.total + ' 实例运行'
+  const highlight = fnos ? nas
+    ? (nas.warnings?.storage ? '—' : nas.pools.length) + ' 存储池 · ' +
+      (nas.warnings?.docker ? '—' : runningContainers(nas) + ' / ' + nas.containers.length) + ' 容器'
+    : nasError ? 'NAS 状态不可用' : service.has_credential ? '正在读取 NAS…' : 'NAS 尚未配置凭证'
+    : summary ? summary.running + ' / ' + summary.total + ' 实例运行'
     : service.probe_type === 'none' ? '无探活' : !probe ? '待探活'
     : probe.http_status ? 'HTTP ' + probe.http_status : service.probe_type.toUpperCase();
-  return <article className="service-card" id={'service-card-' + service.id} tabIndex={-1} {...sortProps}>
+  return <article className="service-card" data-widget-id={widget.id} data-kind={widget.kind} data-span={widget.span} id={'service-card-' + service.id} tabIndex={-1} {...sortProps}>
+    {mobile && controls}
     <div className="service-card-top">
-      <h3><span className={'service-dot ' + state.className} data-adapter={service.adapter_type} aria-hidden="true"><span className="dot" /></span>{service.name}</h3>
+      <h3><span className={'service-dot ' + state.className} data-adapter={service.adapter_type} aria-hidden="true"><span className="dot" /></span>{widget.title}</h3>
       <div className="service-card-status">
         <span className={'badge ' + state.className}>{service.probe_type === 'none' ? '待探活' : state.label}</span>
-        {controls}
+        {!mobile && controls}
       </div>
     </div>
     <p className="service-kpi">{highlight}</p>
@@ -76,11 +83,11 @@ function ServiceCard({ service, edit, remove, openPVE, controls, sortProps }: {
     </p>
     {service.description && <p className="description">{service.description}</p>}
     <footer className="service-card-footer">
-      <div className="service-card-edits">
+      {!controls && <div className="service-card-edits">
         <button className="op-btn" onClick={edit}>编辑</button><button className="op-btn" onClick={remove}>删除</button>
-      </div>
+      </div>}
       <div className="service-card-links">
-        {pve ? <button className="op-btn link-tone" onClick={openPVE}>PVE 控制</button> : <>
+        {pve ? <button className="op-btn link-tone" onClick={openPVE}>PVE 控制</button> : fnos ? <button className="op-btn link-tone" onClick={openFNOS}>NAS 控制</button> : service.adapter_type === 'ros' ? <button className="op-btn link-tone" onClick={openROS}>RouterOS 控制</button> : <>
           {!service.url.startsWith('tcp:') && <a className="op-btn link-tone" href={service.url} target="_blank" rel="noreferrer">打开内网</a>}
           {service.external_url && <a className="op-btn link-tone" href={service.external_url} target="_blank" rel="noreferrer">打开外网</a>}
         </>}
@@ -91,158 +98,142 @@ function ServiceCard({ service, edit, remove, openPVE, controls, sortProps }: {
 
 const columnsKey = 'landeck-overview-columns';
 
-export function HomeServices({ services, ids, layout, saving, showPicker, save, edit, remove, openPVE,
+export function HomeServices({ mobile, services, layout, beginLayout, edit, remove, openPVE, openFNOS, openROS,
   widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: {
-  services: Service[]; ids: string[]; layout: boolean; saving: boolean;
-  showPicker: () => void; save: (ids: string[]) => Promise<boolean>;
-  edit: (service: Service) => void; remove: (service: Service) => void; openPVE: (id: string) => void;
-  widgetLayout?: OverviewWidgets; saveWidgets: (value: OverviewWidgets) => Promise<boolean>;
+  mobile: boolean; services: Service[]; layout: boolean; beginLayout: () => void;
+  edit: (service: Service) => void; remove: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
+  widgetLayout: OverviewWidgets; saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
 }) {
-  const [columns, setColumns] = useState(() => {
+  const [localDesktopColumns] = useState<DesktopColumns>(() => {
     const stored = localStorage.getItem(columnsKey) ?? localStorage.getItem('homelable-overview-columns');
     return stored === '2' || stored === '3' ? stored : 'auto';
   });
-  const [autoCapacity, setAutoCapacity] = useState(3);
-  const [dialog, setDialog] = useState<'picker' | { widget: OverviewWidget; adding: boolean }>();
+  const desktopColumns = widgetLayout.desktop_columns ?? localDesktopColumns;
+  const columns = mobile ? '1' : desktopColumns;
+  const [dialog, setDialog] = useState<'picker' | 'copy' | { widget: OverviewWidget; adding: boolean; fromPicker: boolean }>();
   const byID = new Map(services.map(service => [service.id, service]));
-  const visible = ids.filter(id => byID.has(id));
-  const pinnedPVE = visible.map(id => byID.get(id)!).find(service => service.adapter_type === 'pve');
-  const defaultPVE = pinnedPVE ?? services.find(service => service.adapter_type === 'pve');
+  const configured = mobile ? widgetLayout.mobile_widgets : widgetLayout.widgets;
+  const displayed = configured.filter(widget => widget.kind !== 'service_card' || byID.has(widget.service_id ?? ''));
+  const homeServices = displayed.flatMap(widget => widget.kind === 'service_card' ? [byID.get(widget.service_id!)!] : []);
+  const defaultPVE = homeServices.find(service => service.adapter_type === 'pve') ?? services.find(service => service.adapter_type === 'pve');
   const hint = useId();
-  const capacity = columns === 'auto' ? autoCapacity : Number(columns);
-  const configured = widgetLayout?.customized ? widgetLayout.widgets : defaultWidgets(pinnedPVE);
-  const displayed = widgetLayout && (layout || (widgetLayout.trigger === 'always' ? widgetLayout.customized : visible.length < capacity)) ? configured : [];
-  const readFeed = useWidgetFeeds(displayed, services, defaultPVE);
+  const { readWidget, readNAS } = useWidgetFeeds(displayed, services, defaultPVE);
 
-  function commit(widgets: OverviewWidget[], trigger = widgetLayout?.trigger ?? 'sparse') {
-    return saveWidgets({ trigger, customized: true, widgets });
+  function commit(widgets: OverviewWidget[]) {
+    return saveWidgets(mobile ? { mobile_widgets: widgets } : { widgets, trigger: widgetLayout.trigger });
   }
-  const sort = useReorder<HTMLElement>(visible, layout && !saving, next => void save(next), true);
-  const bySortId = new Map(configured.map(widget => ['widget:' + widget.id, widget]));
-  const widgetSort = useReorder<HTMLElement>([...bySortId.keys()], layout && !savingWidgets,
-    next => void commit(next.map(id => bySortId.get(id)!)), true);
-  const { container, reset: resetSort } = sort;
-  const { container: widgetContainer, reset: resetWidgetSort } = widgetSort;
-  const gridRef = useCallback((element: HTMLElement | null) => {
-    container.current = element;
-    widgetContainer.current = element;
-  }, [container, widgetContainer]);
+  const bySortId = new Map(displayed.map(widget => [widget.id, widget]));
+  const sort = useReorder<HTMLElement>([...bySortId.keys()], layout && !savingWidgets, ids => {
+    const ordered = ids.map(id => bySortId.get(id)!);
+    let index = 0;
+    void commit(configured.map(widget => bySortId.has(widget.id) ? ordered[index++] : widget));
+  }, true);
+  const { reset } = sort;
 
-  useEffect(() => { resetSort(); resetWidgetSort(); }, [layout, resetSort, resetWidgetSort]);
   useEffect(() => {
-    localStorage.setItem(columnsKey, columns);
-  }, [columns]);
-  const hasGrid = !!(visible.length || displayed.length);
+    reset();
+    if (!layout) setDialog(undefined);
+  }, [layout, reset]);
   useEffect(() => {
-    const grid = container.current;
-    function measure() {
-      // Mobile keeps the desktop fill threshold while displaying the cards in one column.
-      const width = grid?.clientWidth || window.innerWidth - 254;
-      setAutoCapacity(window.innerWidth < 768 ? 3 : Math.max(1, Math.floor((width + 12) / 262)));
-    }
-    measure();
-    const observer = grid && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined;
-    if (grid) observer?.observe(grid);
-    window.addEventListener('resize', measure);
-    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
-  }, [container, hasGrid]);
+    if (!mobile) localStorage.setItem(columnsKey, desktopColumns);
+  }, [desktopColumns, mobile]);
 
-  const empty = <button className="home-empty" aria-haspopup="dialog" disabled={saving} onClick={showPicker}>
-    <strong>首页暂未选择显示服务</strong>
-    <span>点击上方「显示服务」自由挑选展示到首页</span>
-  </button>;
+  function removeWidget(widget: OverviewWidget) {
+    reset();
+    void commit(configured.filter(item => item.id !== widget.id));
+  }
+
+  function showPicker() {
+    beginLayout();
+    setDialog('picker');
+  }
+
+  async function copyDesktop() {
+    reset();
+    const copy = widgetLayout.widgets.map(widget => ({
+      ...widget,
+      links: widget.links?.map(link => ({ ...link })),
+      notes: widget.notes?.map(note => ({ ...note })),
+    }));
+    if (await commit(copy)) setDialog(undefined);
+  }
+
   return <section className="home-shell" aria-label="首页展示" data-layout={layout || undefined}>
     {layout && <div className="layout-bar">
-      <p id={hint} className="sr-only">拖拽同类卡片调整顺序，或依次点击两个移动手柄调整位置</p>
-      <div className="widget-layout-controls">
-        <div className="widget-triggers" role="group" aria-label="补位触发条件">
-          {(['sparse', 'always'] as const).map((value, i) => <button key={value} type="button"
-            aria-pressed={widgetLayout?.trigger === value} disabled={!widgetLayout || savingWidgets}
-            onClick={() => { if (widgetLayout?.trigger !== value) void commit(configured, value); }}>
-            {i ? '始终显示' : '有空位时自动补'}
-          </button>)}
-        </div>
-        <button className="btn primary widget-add" aria-haspopup="dialog" disabled={!widgetLayout || savingWidgets}
-          onClick={() => setDialog('picker')}>＋ 添加补位模块</button>
-      </div>
-      <div className="layout-columns" role="group" aria-label="桌面列数">
-        {['2', '3', 'auto'].map(value => <button key={value} type="button" aria-pressed={columns === value}
-          onClick={() => { resetSort(); resetWidgetSort(); setColumns(value); }}>{value === 'auto' ? '自动' : value + ' 列'}</button>)}
-      </div>
+      <p id={hint} className="sr-only">拖拽调整模块顺序，或依次点击两个移动手柄调整位置</p>
+      <button className="btn primary widget-add" aria-haspopup="dialog" disabled={savingWidgets}
+        onClick={showPicker}>＋ 添加模块</button>
+      {mobile && widgetLayout.widgets.length > 0 &&
+        <button className="btn" aria-haspopup="dialog" disabled={savingWidgets} onClick={() => setDialog('copy')}>从 PC 复制</button>}
+      {!mobile && <div className="layout-columns" role="group" aria-label="PC 端列数">
+        {(['2', '3', 'auto'] as const).map(value => <button key={value} type="button" aria-pressed={columns === value}
+            disabled={savingWidgets} onClick={() => { if (value !== columns) { reset(); void saveWidgets({ desktop_columns: value }); } }}>
+            {value === 'auto' ? '自动' : value + ' 列'}</button>)}
+      </div>}
     </div>}
-    {widgetError && (dialog === undefined || dialog === 'picker') && <p className="status-note error mb-3" role="alert">{widgetError}</p>}
-    {hasGrid ? <section ref={gridRef} className="service-grid" data-columns={columns} aria-label="首页卡片">
-      {!visible.length && empty}
-      {visible.map(id => {
-        const service = byID.get(id)!;
-        return <ServiceCard key={id} service={service} edit={() => edit(service)} remove={() => remove(service)} openPVE={() => openPVE(id)}
-          sortProps={layout ? { ...sort.item(id), ...sort.source(id) } : undefined}
-          controls={layout && <div className="card-layout-tools">
-            <button className="drag-handle" aria-label={'移动 ' + service.name} aria-describedby={hint} {...sort.handle(id)}>⋮⋮</button>
-            <button className="close-btn" aria-label={'移出首页：' + service.name} title="移出首页" disabled={saving}
-              onClick={() => { resetSort(); void save(visible.filter(item => item !== id)); }}>×</button>
-          </div>} />;
-      })}
+    {widgetError && !dialog && <p className="status-note error mb-3" role="alert">{widgetError}</p>}
+    {displayed.length ? <section ref={sort.container} className="service-grid" data-columns={columns} data-device={mobile ? 'mobile' : 'desktop'} aria-label="首页卡片">
       {displayed.map(widget => {
-        const id = 'widget:' + widget.id;
-        return <WidgetCard key={id} widget={widget} {...readFeed(widget)} services={services} system={system} systemError={systemError}
-          openPVE={openPVE} openAudit={openAudit}
-          sortProps={layout ? { ...widgetSort.item(id), ...widgetSort.source(id) } : undefined}
-          tools={layout && <div className="widget-tools">
-            <button className="drag-handle" aria-label={'移动 ' + widget.title} aria-describedby={hint} {...widgetSort.handle(id)}>⋮⋮</button>
-            <button className="op-btn widget-span" aria-label={'切换宽度：' + widget.title + '，当前' + (widget.span === '1' ? '1列' : '通栏')}
-              disabled={savingWidgets} onClick={() => void commit(configured.map(item =>
-                item.id === widget.id ? { ...item, span: item.span === '1' ? 'full' : '1' } : item))}>
-              {widget.span === '1' ? '1列' : '通栏'}
-            </button>
-            <button className="op-btn" aria-haspopup="dialog" aria-label={'编辑：' + widget.title} disabled={savingWidgets}
-              onClick={() => setDialog({ widget, adding: false })}>编辑</button>
-            <button className="close-btn" aria-label={'移除模块：' + widget.title} disabled={savingWidgets}
-              onClick={() => { resetWidgetSort(); void commit(configured.filter(item => item.id !== widget.id)); }}>×</button>
-          </div>} />;
+        const { id, title, span } = widget;
+        const widthLabel = span === 'full' ? '通栏' : '1列';
+        const sortProps = layout ? { ...sort.item(id), ...sort.source(id) } : undefined;
+        const tools = layout && <div className="widget-tools">
+          <button className="drag-handle" aria-label={'移动 ' + title} aria-describedby={hint} {...sort.handle(id)}>⋮⋮</button>
+          {!mobile && <button className="op-btn widget-span" aria-label={'切换宽度：' + title + '，当前' + widthLabel}
+            disabled={savingWidgets} onClick={() => void commit(configured.map(item =>
+              item.id === id ? { ...item, span: span === '1' ? 'full' : '1' } : item))}>
+            {widthLabel}
+          </button>}
+          <button className="op-btn" aria-haspopup="dialog" aria-label={'编辑：' + title} disabled={savingWidgets}
+            onClick={() => setDialog({ widget, adding: false, fromPicker: false })}>编辑</button>
+          <button className="close-btn" aria-label={'移出首页：' + title} title="移出首页" disabled={savingWidgets}
+            onClick={() => removeWidget(widget)}>×</button>
+        </div>;
+        if (widget.kind === 'service_card') {
+          const service = byID.get(widget.service_id!)!;
+          const nas = service.adapter_type === 'fnos' ? readNAS(service.id) : undefined;
+          return <ServiceCard key={JSON.stringify([id, service.id, service.adapter_type])} widget={widget} service={service} mobile={mobile} edit={() => edit(service)} remove={() => remove(service)}
+            openPVE={() => openPVE(service.id)} openFNOS={() => openFNOS(service.id)} openROS={() => openROS(service.id)}
+            nas={nas?.nas} nasError={nas?.error} sortProps={sortProps} controls={tools} />;
+        }
+        return <WidgetCard key={id} widget={widget} mobile={mobile} {...readWidget(widget)} services={services} system={system} systemError={systemError}
+          openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openAudit={openAudit} sortProps={sortProps} tools={tools} />;
       })}
-    </section> : empty}
-    {layout && dialog === 'picker' && <WidgetPicker widgets={configured} services={services} defaultPVE={defaultPVE} close={() => setDialog(undefined)}
-      pick={widget => setDialog({ widget, adding: true })} />}
-    {layout && dialog && dialog !== 'picker' && <WidgetEditor key={dialog.widget.id} initial={dialog.widget} adding={dialog.adding}
-      services={services} defaultPVE={defaultPVE} saving={savingWidgets} error={widgetError}
-      close={() => { if (!savingWidgets) setDialog(dialog.adding ? 'picker' : undefined); }}
-      save={async widget => {
-        const next = dialog.adding ? [...configured, widget] : configured.map(item => item.id === widget.id ? widget : item);
-        if (await commit(next)) setDialog(undefined);
-      }} />}
-  </section>;
-}
-
-export function PinPicker({ services, ids, saving, error, close, save }: {
-  services: Service[]; ids: string[]; saving: boolean; error: string;
-  close: () => void; save: (ids: string[]) => void;
-}) {
-  const [selected, setSelected] = useState(ids);
-  return <Modal small title="选择首页显示服务" close={close}>
-    <form className="pin-form" onSubmit={e => {
-      e.preventDefault();
-      if (!saving) save(selected.filter(id => services.some(service => service.id === id)));
-    }}>
+    </section> : mobile ? <div className="home-empty mobile-home-empty">
+      <strong>手机端首页暂未添加模块</strong>
+      <span>当前为手机端独立布局，与 PC 端互不影响</span>
+      <div className="home-empty-actions">
+        {!layout && <button className="btn primary" aria-haspopup="dialog" disabled={savingWidgets} onClick={showPicker}>＋ 添加模块</button>}
+        {!layout && widgetLayout.widgets.length > 0 && <button className="btn" disabled={savingWidgets}
+          onClick={() => void copyDesktop()}>从 PC 端复制一份</button>}
+      </div>
+    </div> : <button className="home-empty" aria-haspopup="dialog" disabled={savingWidgets} onClick={showPicker}>
+      <strong>首页暂未添加模块</strong>
+      <span>{layout ? '添加首页模块' : '调整布局并添加首页模块'}</span>
+    </button>}
+    {layout && dialog === 'picker' && <WidgetPicker widgets={configured} services={services} defaultPVE={defaultPVE}
+      saving={savingWidgets} error={widgetError} close={() => setDialog(undefined)}
+      addService={widget => void commit([...configured, widget])} remove={removeWidget}
+      pick={(widget, adding) => setDialog({ widget, adding, fromPicker: true })} />}
+    {layout && dialog === 'copy' && <Modal small title="从 PC 端复制布局"
+      close={() => { if (!savingWidgets) setDialog(undefined); }}>
       <div className="modal-body">
-        {services.length ? <div className="pin-options">
-          {services.map(service => <label className="pin-option" key={service.id}>
-            <input type="checkbox" checked={selected.includes(service.id)} disabled={saving}
-              onChange={e => {
-                const checked = e.target.checked;
-                setSelected(items => checked ? [...items, service.id] : items.filter(id => id !== service.id));
-              }} />
-            <strong>{service.name}</strong>
-            <span>{service.url}</span>
-          </label>)}
-        </div> : <p className="page-sub">暂无服务，可通过「＋ 增加服务」添加。</p>}
-        {error && <p className="status-note error mt-3" role="alert">{error}</p>}
+        <p>复制会将 PC 端模块及其顺序应用到手机端。</p>
+        {widgetError && <p className="status-note error" role="alert">{widgetError}</p>}
       </div>
       <div className="modal-foot justify-end">
-        <button type="button" className="btn" disabled={saving} onClick={close}>取消</button>
-        <button className="btn primary" disabled={saving}>{saving ? '正在保存…' : '保存'}</button>
+        <button className="btn" disabled={savingWidgets} onClick={() => setDialog(undefined)}>取消</button>
+        <button className="btn primary" disabled={savingWidgets} onClick={() => void copyDesktop()}>确认复制</button>
       </div>
-    </form>
-  </Modal>;
+    </Modal>}
+    {layout && dialog && dialog !== 'picker' && dialog !== 'copy' && <WidgetEditor mobile={mobile} key={dialog.widget.id} initial={dialog.widget} adding={dialog.adding}
+      widgets={configured} services={services} defaultPVE={defaultPVE} saving={savingWidgets} error={widgetError}
+      close={() => { if (!savingWidgets) setDialog(dialog.fromPicker ? 'picker' : undefined); }}
+      editService={service => { setDialog(undefined); edit(service); }}
+      save={async widget => {
+        const next = dialog.adding ? [...configured, widget] : configured.map(item => item.id === widget.id ? widget : item);
+        if (await commit(next)) setDialog(dialog.fromPicker && !dialog.adding ? 'picker' : undefined);
+      }} />}
+  </section>;
 }

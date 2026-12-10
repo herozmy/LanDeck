@@ -207,9 +207,9 @@ func TestCredentialEncryptionAndRedaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := credential{"root@pam!landeck", "test-token-secret"}
+			want := credential{Identity: "root@pam!landeck", Secret: "test-token-secret"}
 			if mode == "ticket" {
-				want = credential{"user@pam", "test-password +&="}
+				want = credential{Identity: "user@pam", Secret: "test-password +&="}
 			}
 			if c != want {
 				t.Fatal("decrypted credential differs")
@@ -455,7 +455,7 @@ func TestPVEHTTPSUpgradeRetainsStoredCredential(t *testing.T) {
 	in.ProbeType = "none"
 	in.HasCredential = true
 	old := record{Service: in.Service}
-	c := credential{in.TokenID, in.TokenSecret}
+	c := credential{Identity: in.TokenID, Secret: in.TokenSecret}
 	var err error
 	old.Credential, err = a.store.encrypt(old, c)
 	if err != nil {

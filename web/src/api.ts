@@ -6,24 +6,23 @@ export interface ServiceDraft {
   external_url: string;
   probe_type: 'http' | 'tcp' | 'none';
   insecure_skip_verify: boolean;
-  adapter_type: 'none' | 'pve';
+  adapter_type: 'none' | 'pve' | 'fnos' | 'ros';
   description: string;
   sort_order: number;
-  auth_mode?: 'token' | 'ticket';
+  auth_mode?: 'token' | 'ticket' | 'password';
   token_id?: string;
   token_secret?: string;
   username?: string;
   password?: string;
+  otp?: string;
 }
 
-export interface Service extends ServiceDraft {
+export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp'> {
   id: string;
   has_credential: boolean;
   probe?: { status: 'online' | 'offline'; http_status?: number; latency_ms: number; checked_at: string };
 }
 
-export interface OverviewPins { pinned_ids: string[] }
-export const overviewPinsPath = '/api/overview/pins';
 
 export interface Node { node: string; status: string }
 export interface TestResult { nodes: Node[]; instance_count: number; offline_nodes: number }
@@ -42,9 +41,18 @@ export interface DashboardData {
   host: { cpu: number; uptime: number; loadavg?: (string | number)[]; memory: Usage; rootfs: Usage };
   guests: Guest[];
 }
-export interface Audit { id: string; time: string; service_name: string; action: string; target?: string; result: string }
+export interface Audit { service_id?: string; id: string; time: string; service_name: string; action: string; target?: string; result: string }
 export type Power = 'start' | 'shutdown' | 'reboot' | 'stop';
 export const powerNames: Record<Power, string> = {start: '开机', shutdown: '关机', reboot: '重启', stop: '强停'};
+export function formatLoadavg(values?: (number | string)[] | null) {
+  const formatted: string[] = [];
+  for (const value of values ?? []) {
+    const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+    if (typeof number === 'number' && Number.isFinite(number)) formatted.push(number.toFixed(2));
+  }
+  return formatted.join(' / ') || '—';
+}
+
 export const message = (e: unknown) => e instanceof Error ? e.message : '请求失败';
 export const servicePath = (id: string) => '/api/services/' + encodeURIComponent(id);
 export function serviceStatus(service: Service) {
@@ -85,7 +93,7 @@ export interface PVETask {
 export interface PVEAccepted { upid: string | null }
 
 export const overviewWidgetsPath = '/api/overview/widgets';
-export type WidgetKind = 'pve_node' | 'pve_guests' | 'pve_audit' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
+export type WidgetKind = 'service_card' | 'pve_node' | 'pve_guests' | 'pve_audit' | 'fnos_host' | 'fnos_storage' | 'fnos_docker' | 'fnos_audit' | 'ros_host' | 'ros_ifaces' | 'ros_leases' | 'ros_audit' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
 export interface OverviewWidget {
   id: string;
   kind: WidgetKind;
@@ -96,8 +104,54 @@ export interface OverviewWidget {
   links?: { label: string; url: string }[];
   notes?: { label: string; text: string }[];
 }
+export type DesktopColumns = '2' | '3' | 'auto';
+export type MobileColumns = '1' | '2';
 export interface OverviewWidgets {
   trigger: 'sparse' | 'always';
   customized: boolean;
   widgets: OverviewWidget[];
+  desktop_columns?: DesktopColumns;
+  mobile_widgets: OverviewWidget[];
+  mobile_customized?: boolean;
+  mobile_columns?: MobileColumns;
+}
+export type OverviewWidgetUpdate = Partial<Pick<OverviewWidgets,
+  'trigger' | 'widgets' | 'desktop_columns' | 'mobile_widgets' | 'mobile_columns'>>;
+
+export interface FNOSHost {
+  hostname: string; version: string; cpu_model?: string; cpu_cores: number;
+  cpu_usage: number | null; cpu_temp: number | null; loadavg: number[] | null;
+  uptime_seconds: number | null; memory: Usage;
+}
+export interface FNOSPool extends Usage {
+  id: string; name: string; filesystem?: string; raid?: string; status?: string;
+}
+export interface FNOSDisk {
+  name: string; model?: string; type?: string; pool?: string; size: number; temp: number | null;
+  smart: 'passed' | 'failed' | 'unknown' | 'standby'; power_hours?: number;
+}
+export interface FNOSContainer {
+  id: string; name: string; image: string; state: string; status: string; project?: string; locked: boolean;
+}
+export interface FNOSDashboard {
+  host: FNOSHost; pools: FNOSPool[]; disks: FNOSDisk[]; containers: FNOSContainer[];
+  warnings?: Partial<Record<'cpu' | 'memory' | 'uptime' | 'storage' | 'pool_state' | 'disks' | 'smart' | 'docker', string>>;
+  collected_at: string;
+}
+export type FNOSPower = 'start' | 'stop' | 'restart';
+export const fnosPath = (id: string) => servicePath(id) + '/fnos';
+
+export const rosPath = (id: string) => servicePath(id) + '/ros';
+export type ROSRow = Record<string, string | undefined>;
+export interface ROSSystem { resource: ROSRow; identity: string; model: string; health: ROSRow[] }
+export interface ROSTest extends ROSSystem {
+  transport: 'http' | 'https';
+  access: { known: boolean; writable: boolean; api: boolean; rest_api: boolean; test: boolean };
+  warnings: string[];
+}
+export interface ROSTraffic { interfaces: ROSRow[]; warnings: string[] }
+export interface ROSDashboard extends ROSTraffic {
+  system: ROSSystem; addresses: ROSRow[]; dhcp_clients: ROSRow[];
+  routes: ROSRow[]; leases: ROSRow[]; peers: ROSRow[];
+  firewall: Record<'filter' | 'nat' | 'mangle', ROSRow[]>; logs: ROSRow[];
 }

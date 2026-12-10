@@ -39,13 +39,20 @@ type app struct {
 	changeMu         sync.Mutex
 	cacheMu          sync.Mutex
 	pve              map[string]cachedPVE
+	fnos             map[string]cachedFNOS
+	testedFNOS       *fnosClient
+	testedFNOSUntil  time.Time
+	rosMu            sync.Mutex
+	rosCounters      map[string]map[string]rosCounterSample
 }
 
 func newApp(s *store) *app {
 	return &app{
 		store: s, secure: upstreamClient(false), insecure: upstreamClient(true),
-		dialTCP: (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
-		pve:     map[string]cachedPVE{},
+		dialTCP:     (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		pve:         map[string]cachedPVE{},
+		fnos:        map[string]cachedFNOS{},
+		rosCounters: map[string]map[string]rosCounterSample{},
 	}
 }
 
@@ -72,6 +79,20 @@ func (a *app) routes(static http.Handler) http.Handler {
 		send(w, 200, collectSystem(r.Context(), filepath.Dir(a.store.path)))
 	})
 	api.HandleFunc("POST /api/pve/test", a.testPVE)
+	api.HandleFunc("POST /api/fnos/test", a.testFNOS)
+	api.HandleFunc("GET /api/services/{id}/fnos/dashboard", a.dashboardFNOS)
+	api.HandleFunc("POST /api/services/{id}/fnos/containers/{container}/power", a.powerFNOS)
+	api.HandleFunc("PUT /api/services/{id}/fnos/containers/{container}/lock", a.lockFNOS)
+	api.HandleFunc("POST /api/ros/test", a.testROS)
+	api.HandleFunc("GET /api/services/{id}/ros/dashboard", a.dashboardROS)
+	api.HandleFunc("GET /api/services/{id}/ros/traffic", a.trafficROS)
+	api.HandleFunc("POST /api/services/{id}/ros/interfaces/{name}/toggle", a.changeROS("toggle"))
+	api.HandleFunc("PUT /api/services/{id}/ros/interfaces/{name}/lock", a.changeROS("lock"))
+	api.HandleFunc("POST /api/services/{id}/ros/leases/{leaseID}/static", a.changeROS("static"))
+	api.HandleFunc("PUT /api/services/{id}/ros/leases/{leaseID}/comment", a.changeROS("comment"))
+	api.HandleFunc("POST /api/services/{id}/ros/firewall/{kind}/{ruleID}/toggle", a.changeROS("toggle"))
+	api.HandleFunc("PUT /api/services/{id}/ros/firewall/{kind}/{ruleID}/lock", a.changeROS("lock"))
+	api.HandleFunc("POST /api/services/{id}/ros/ping", a.pingROS)
 	api.HandleFunc("GET /api/services/{id}/pve/nodes", a.listNodes)
 	api.HandleFunc("GET /api/services/{id}/pve/nodes/{node}", a.dashboard)
 	api.HandleFunc("POST /api/services/{id}/pve/nodes/{node}/{kind}/{vmid}/power", a.power)
@@ -168,7 +189,7 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 	if s.Name == "" || len(s.Name) > 240 || len(s.Description) > 4000 || (s.Group != old.Group && !validGroup(s.Group)) {
 		return record{}, errors.New("请检查服务名称、分组和描述")
 	}
-	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve"}, s.Adapter) {
+	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve", "fnos", "ros"}, s.Adapter) {
 		return record{}, errors.New("请选择有效的探活方式和适配器")
 	}
 	if !validURL(s.URL, s.ProbeType == "tcp" && s.Adapter == "none") ||
@@ -186,12 +207,18 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		out.AuthMode = ""
 		return out, nil
 	}
+	if s.Adapter == "fnos" {
+		return a.prepareFNOS(in, out, old)
+	}
+	if s.Adapter == "ros" {
+		return a.prepareROS(in, out, old)
+	}
 	var c credential
 	switch s.AuthMode {
 	case "token":
-		c = credential{strings.TrimSpace(in.TokenID), in.TokenSecret}
+		c = credential{Identity: strings.TrimSpace(in.TokenID), Secret: in.TokenSecret}
 	case "ticket":
-		c = credential{in.Username, in.Password}
+		c = credential{Identity: in.Username, Secret: in.Password}
 	default:
 		return record{}, errors.New("请选择 PVE 认证方式")
 	}
@@ -359,7 +386,7 @@ func (a *app) savePins(w http.ResponseWriter, r *http.Request) {
 				ids = append(ids, id)
 			}
 		}
-		st.PinnedIDs = ids
+		st.setOverviewPins(ids)
 		return nil
 	}); errors.Is(err, unknown) {
 		fail(w, 400, err.Error())
@@ -467,6 +494,9 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		if current.URL == next.URL && current.ProbeType == next.ProbeType && current.Insecure == next.Insecure {
 			next.Probe = current.Probe
 		}
+		if current.Adapter == "ros" && (next.Adapter != "ros" || current.URL != next.URL) {
+			st.clearROSLocks(id)
+		}
 		st.Services[id] = next
 		st.rememberGroup(next.Group)
 		return nil
@@ -474,8 +504,10 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if !sameCredential(old, next) {
+	if old.Adapter != next.Adapter || !sameCredential(old, next) {
 		a.forgetPVE(id)
+		a.forgetFNOS(id)
+		a.forgetROSCounters(id)
 	}
 	send(w, status, next.Service)
 }
@@ -491,6 +523,9 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 	if err := a.store.update(func(st *state) error {
 		delete(st.Services, id)
 		st.PinnedIDs = slices.DeleteFunc(st.PinnedIDs, func(pinned string) bool { return pinned == id })
+		deleted := func(serviceID string) bool { return serviceID == id }
+		st.OverviewWidgets.Widgets = removeServiceCards(st.OverviewWidgets.Widgets, deleted)
+		st.OverviewWidgets.MobileWidgets = removeServiceCards(st.OverviewWidgets.MobileWidgets, deleted)
 		for key := range st.Locks {
 			if strings.HasPrefix(key, id+"/") {
 				delete(st.Locks, key)
@@ -502,6 +537,8 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.forgetPVE(id)
+	a.forgetFNOS(id)
+	a.forgetROSCounters(id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
