@@ -58,7 +58,7 @@ function ROSTable({ title, rows, columns }: { title: string; rows: ROSRow[]; col
   </section>;
 }
 
-type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean }; comment?: string };
+type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean } | { disabled: boolean }; comment?: string };
 
 export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
   service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
@@ -163,7 +163,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
     return <div className="op-group" role="group" aria-label={label + ' 操作'}>
       <button className={'op-btn ' + (disabled ? 'start' : 'danger')}
         disabled={pending || !!error || locked || row.dynamic === 'true'}
-        onClick={() => setOperation({ title: disabled ? '启用' : '禁用', target: label, path: base + '/toggle', method: 'POST' })}>{disabled ? '启用' : '禁用'}</button>
+        onClick={() => setOperation({ title: disabled ? '启用' : '禁用', target: label, path: base + '/toggle', method: 'POST', body: { disabled: !disabled } })}>{disabled ? '启用' : '禁用'}</button>
       <button className="op-btn" disabled={pending || !!error} aria-pressed={locked}
         onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target: label, path: base + '/lock', method: 'PUT', body: { locked: !locked } })}>{locked ? '解锁' : '锁定'}</button>
     </div>;

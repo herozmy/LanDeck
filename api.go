@@ -1080,8 +1080,11 @@ func (a *app) createBackup(w http.ResponseWriter, r *http.Request) {
 	if in.Protected != nil {
 		form.Set("protected", boolParam(*in.Protected))
 	}
+	a.changeMu.Lock()
+	defer a.changeMu.Unlock()
 	if client, rec := a.savedPVE(w, r); client != nil {
-		a.pveMutation(w, r, client, rec, "backup_create", pveGuestTarget(node, kind, vmid)+"/"+in.Storage, pveNodePath(node)+"/vzdump", form, false)
+		blocked := in.Mode == "stop" && a.store.locked(lockKey(rec.ID, kind, vmid))
+		a.pveMutation(w, r, client, rec, "backup_create", pveGuestTarget(node, kind, vmid)+"/"+in.Storage, pveNodePath(node)+"/vzdump", form, blocked)
 	}
 }
 
@@ -1157,16 +1160,26 @@ func (a *app) readTask(w http.ResponseWriter, r *http.Request) {
 	if client == nil {
 		return
 	}
+	start := 0
+	if raw := r.URL.Query().Get("start"); raw != "" {
+		offset, err := strconv.Atoi(raw)
+		if err != nil || offset < 0 {
+			fail(w, 400, "日志偏移量无效")
+			return
+		}
+		start = offset
+	}
 	path += "/tasks/" + url.PathEscape(upid)
 	var task pveTask
 	if err := client.call(r.Context(), http.MethodGet, path+"/status", &task); err != nil {
 		fail(w, 502, err.Error())
 		return
 	}
-	if err := client.call(r.Context(), http.MethodGet, path+"/log?start=0&limit=80", &task.Log); err != nil {
+	if err := client.call(r.Context(), http.MethodGet, path+"/log?start="+strconv.Itoa(start)+"&limit=80", &task.Log); err != nil {
 		fail(w, 502, err.Error())
 		return
 	}
+	task.MoreLog = len(task.Log) == 80
 	task.UPID = upid
 	if task.Log == nil {
 		task.Log = []pveLogLine{}

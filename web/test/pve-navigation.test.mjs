@@ -717,10 +717,19 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
       return { data: { upid: null } };
     }
     if (/\/backups(?:\?vmid=100)?$/.test(url)) return { data: archives };
-    if (url.endsWith('/tasks/' + encodeURIComponent(upid))) return { data: {
-      upid, status: finished ? 'stopped' : 'running', exitstatus: finished ? 'OK' : '', type: 'vzdump', id: '100',
-      starttime: 1, endtime: finished ? 2 : null, log: [{ n: 1, t: finished ? 'TASK OK' : 'Starting backup' }],
-    } };
+    if (url.includes('/tasks/' + encodeURIComponent(upid))) {
+      const offset = Number(new URL(url, 'http://localhost').searchParams.get('start'));
+      const all = [{ n: 1, t: 'Starting backup' }];
+      if (finished) {
+        for (let n = 2; n <= 81; n++) all.push({ n, t: 'Progress ' + n });
+        all.push({ n: 82, t: 'TASK OK' });
+      }
+      const log = all.slice(offset, offset + 80);
+      return { data: {
+        upid, status: finished ? 'stopped' : 'running', exitstatus: finished ? 'OK' : '', type: 'vzdump', id: '100',
+        starttime: 1, endtime: finished ? 2 : null, log, more_log: log.length === 80,
+      } };
+    }
     throw Error('Unexpected enhanced PVE request: ' + method + ' ' + url);
   } });
   const { document, calls, intervals, guests } = app;
@@ -770,6 +779,12 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   await until(() => dialog().querySelector('.backup-table tbody tr'), 'per-guest backup archive loaded');
   assert.equal(callsFor('GET', '/backups?vmid=100').length, 1);
   assert.match(dialog().querySelector('select').textContent, /local · 可用 9\.0 GiB/);
+  const mode = () => dialog().querySelector('select[name=mode]');
+  mode().value = 'stop';
+  guests[0].locked = true;
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => mode().querySelector('option[value=stop]').disabled && mode().value === 'snapshot',
+    'locking the guest removes a pending stop-mode selection');
   assert.equal(button(dialog().querySelector('.backup-cards'), '删除').disabled, true);
   dialog().querySelector('input[name=protected]').click();
   button(dialog(), '开始备份').click();
@@ -788,7 +803,10 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   const taskTimer = [...intervals.values()].find(timer => timer.ms === 1_500);
   assert.ok(taskTimer);
   taskTimer.callback();
-  await until(() => dialog().querySelector('.log-box').textContent === 'TASK OK', 'polling captured final log');
+  await until(() => dialog().querySelector('.log-box').textContent.endsWith('Progress 81'), 'full page appended');
+  taskTimer.callback();
+  await until(() => dialog().querySelector('.log-box').textContent.endsWith('TASK OK'), 'polling captured final log');
+  assert.equal(dialog().querySelector('.log-box').textContent.split('\n').length, 82);
   await until(() => ![...intervals.values()].some(timer => timer.ms === 1_500), 'finished task stops fast polling');
   assert.match(document.querySelector('.task-banner').textContent, /已完成/);
   button(dialog(), '关闭').click();
@@ -1541,12 +1559,13 @@ test('RouterOS script preview and clipboard use the validated source and optiona
   const [source, certificate] = guide.querySelectorAll('.ros-guide-fields input');
   const preview = () => guide.querySelector(':scope > label textarea').value;
   const copy = button(guide, '复制 .rsc 脚本');
-  const addresses = text => [...text.matchAll(/ address=([^ ]+)/g)].map(match => match[1]);
+  const addresses = text => [...text.matchAll(/ address=(\S+)/g)].map(match => match[1]);
 
   copy.click();
   await until(() => guide.textContent.includes('请先将占位地址替换'), 'missing source reminder');
-  assert.deepEqual(addresses(clipboard), Array(3).fill('REPLACE_WITH_LANDECK_IP/32'));
-  assert.doesNotMatch(clipboard, /certificate=/);
+  assert.deepEqual(addresses(clipboard), Array(2).fill('REPLACE_WITH_LANDECK_IP/32'));
+  assert.doesNotMatch(clipboard, /certificate=|password=|\/user add/);
+  assert.match(clipboard, /^\{\n:if .*:error/);
 
   for (const [value, expected] of [
     ['  10.10.10.23  ', '10.10.10.23/32'],
@@ -1556,7 +1575,7 @@ test('RouterOS script preview and clipboard use the validated source and optiona
   ]) {
     setField(window, source, value);
     await until(() => addresses(preview())[0] === expected, 'preview updates for ' + value);
-    assert.deepEqual(addresses(preview()), [expected, expected, expected]);
+    assert.deepEqual(addresses(preview()), [expected, expected]);
   }
   setField(window, certificate, '  LanDeck CA  ');
   await until(() => preview().includes('www-ssl certificate="LanDeck CA" address=2001:db8::/64'), 'certificate preview updates');
@@ -1566,7 +1585,7 @@ test('RouterOS script preview and clipboard use the validated source and optiona
 
   setField(window, certificate, 'quoted" $name\\cert\n');
   await until(() => preview().includes(String.raw`certificate="quoted\22 \24name\5Ccert"`), 'certificate metacharacters escaped');
-  assert.equal(preview().split('\n').length, 4);
+  assert.equal(preview().split('\n').length, 7);
   setField(window, certificate, '');
   await until(() => !preview().includes('certificate='), 'clearing certificate omits it');
 
@@ -1619,6 +1638,11 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
         data.interfaces[0].locked = String(payload.locked);
         return { data: payload };
       }
+      if (url.endsWith('/interfaces/ether1/toggle')) {
+        assert.deepEqual(payload, { disabled: true });
+        data.interfaces[0].disabled = 'true';
+        return { data: { status: 'ok' } };
+      }
       if (url.endsWith('/ping')) {
         assert.deepEqual(payload, { target: 'router.invalid', count: 3 });
         return { data: [{ seq: '0', host: '192.0.2.1', time: '1ms', received: '1', sent: '1' }] };
@@ -1636,6 +1660,10 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   await until(() => dialog()?.textContent.includes('确认解锁'), 'interface unlock confirmation');
   button(dialog(), '确认操作').click();
   await until(() => !dialog() && !button(panel(), '禁用').disabled, 'interface unlocked');
+  button(panel(), '禁用').click();
+  await until(() => dialog()?.textContent.includes('确认禁用'), 'confirm target state');
+  button(dialog(), '确认操作').click();
+  await until(() => !dialog() && panel().textContent.includes('已禁用'), 'disabled state applied');
   button(panel(), 'DHCP 终端').click();
   await until(() => panel().textContent.includes('workstation'), 'DHCP leases shown');
   setField(window, panel().querySelector('input[type=search]'), 'printer');

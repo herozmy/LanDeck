@@ -136,19 +136,24 @@ function ROSGuide({ expanded, url, password, fill }: {
   // RouterOS group set keeps unlisted policies, so explicitly revoke write in RO and sensitive access in both modes.
   const updatedPolicies = policies + (writable ? '' : ',!write') + ',!policy,!sensitive';
   const userSettings = ' group=' + account + ' address=' + address;
-  function configuration(secret: string) {
-    const passwordOption = ' password="' + secret + '"';
-    return address ? [
+  function configuration(secret?: string) {
+    if (!address) return '';
+    const passwordOption = secret ? ' password="' + escapeROSString(secret) + '"' : '';
+    const findUser = '[/user find name=' + account + ']';
+    const updateUser = '/user set ' + findUser + userSettings + passwordOption;
+    return [
+      ...(!secret ? ['{', ':if ([:len ' + findUser + '] = 0) do={ :error "Generate a password in LanDeck before creating the user" }'] : []),
       '/ip service set www-ssl' + certOption + ' address=' + address + ' disabled=no',
       ':if ([:len [/user group find name=' + account + ']] = 0) do={ /user group add name=' + account + ' policy=' + policies +
         ' } else={ /user group set [/user group find name=' + account + '] policy=' + updatedPolicies + ' }',
-      ':if ([:len [/user find name=' + account + ']] = 0) do={ /user add name=' + account + userSettings + passwordOption +
-        ' } else={ /user set [/user find name=' + account + ']' + userSettings + (password ? passwordOption : '') + ' }',
+      secret ? ':if ([:len ' + findUser + '] = 0) do={ /user add name=' + account + userSettings + passwordOption +
+        ' } else={ ' + updateUser + ' }' : updateUser,
       '/ip service disable www',
-    ].join('\n') : '';
+      ...(!secret ? ['}'] : []),
+    ].join('\n');
   }
-  const script = configuration(password ? escapeROSString(password) : 'REPLACE_WITH_STRONG_PASSWORD');
-  const scriptPreview = password ? configuration('已填入的密码将随脚本复制') : script;
+  const script = configuration(password);
+  const scriptPreview = password && script ? configuration('密码已隐藏').split('\n').map(line => '# ' + line).join('\n') : script;
 
   useEffect(() => { if (manualCopy) { scriptRef.current?.focus(); scriptRef.current?.select(); } }, [manualCopy]);
 
@@ -190,7 +195,7 @@ function ROSGuide({ expanded, url, password, fill }: {
     </div>
     <ol>
       <li>确认 RouterOS 已有 HTTPS 服务证书，首次配置可按下方步骤签发。保留 WinBox 或 SSH 会话用于验证配置。</li>
-      <li>填写 LanDeck 来源 IP 或网段，按需指定证书名。生成强密码后，复制脚本并通过 WinBox 或 SSH 执行。</li>
+      <li>填写 LanDeck 来源 IP 或网段，按需指定证书名。新建账号须先填写或生成密码；留空仅更新已有账号。复制脚本并通过 WinBox 或 SSH 执行。</li>
       <li>在 LanDeck 填入 https:// 路由器地址和 {account} 账号，测试连接后保存。</li>
     </ol>
     <ROSCertificateGuide url={url} useCertificate={() => { setCertificate('landeck-https'); setFeedback(''); }} />

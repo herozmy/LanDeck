@@ -88,7 +88,7 @@ export interface PVEBackup {
 }
 export interface PVETask {
   upid: string; status: string; exitstatus: string; type: string; id: string | number | null;
-  starttime: number; endtime: number | null; log: { n: number; t: string }[];
+  starttime: number; endtime: number | null; more_log?: boolean; log: { n: number; t: string }[];
 }
 export interface PVEAccepted { upid: string | null }
 

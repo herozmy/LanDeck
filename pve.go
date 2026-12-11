@@ -260,5 +260,6 @@ type pveTask struct {
 	ID         json.RawMessage `json:"id"`
 	StartTime  int64           `json:"starttime"`
 	EndTime    *int64          `json:"endtime"`
+	MoreLog    bool            `json:"more_log,omitempty"`
 	Log        []pveLogLine    `json:"log"`
 }

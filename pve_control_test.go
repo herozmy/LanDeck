@@ -58,7 +58,7 @@ func TestPVEEnhancedControl(t *testing.T) {
 		{"GET", task + "/status", `{"status":"running","type":"vzdump","id":"100","starttime":12}`, nil},
 		{"GET", task + "/log?start=0&limit=80", `[{"n":1,"t":"Starting backup"}]`, nil},
 		{"GET", task + "/status", `{"status":"stopped","exitstatus":"OK","type":"vzdump","id":"100","starttime":12,"endtime":17}`, nil},
-		{"GET", task + "/log?start=0&limit=80", `[{"n":1,"t":"Starting backup"},{"n":2,"t":"Done"}]`, nil},
+		{"GET", task + "/log?start=1&limit=80", `[{"n":2,"t":"Done"}]`, nil},
 	}
 	a, _ := testApp(t)
 	seen := 0
@@ -139,6 +139,7 @@ func TestPVEEnhancedControl(t *testing.T) {
 		t.Fatalf("filtered backups: %+v", filtered)
 	}
 	request(t, h, "PUT", guest+"/lock", obj("locked", true), 200)
+	request(t, h, "POST", guest+"/backups", obj("storage", "local", "mode", "stop", "compress", "zstd"), 409)
 	checkUPID(request(t, h, "POST", guest+"/backups", obj("storage", "local", "mode", "snapshot", "compress", "zstd", "notes", "daily +&=", "protected", true), 202), controlUPID)
 	checkUPID(request(t, h, "POST", base+"/lxc/101/backups", obj("storage", "pbs", "mode", "stop", "compress", "0"), 202), controlUPID)
 	for _, flag := range []bool{true, false} {
@@ -149,11 +150,12 @@ func TestPVEEnhancedControl(t *testing.T) {
 
 	taskAPI := base + "/tasks/" + url.PathEscape(controlUPID)
 	running := readJSON[pveTask](t, request(t, h, "GET", taskAPI, nil, 200))
-	finished := readJSON[pveTask](t, request(t, h, "GET", taskAPI, nil, 200))
+	request(t, h, "GET", taskAPI+"?start=-1", nil, 400)
+	finished := readJSON[pveTask](t, request(t, h, "GET", taskAPI+"?start=1", nil, 200))
 	if running.UPID != controlUPID || running.Status != "running" || running.EndTime != nil || len(running.Log) != 1 ||
 		finished.Status != "stopped" || finished.ExitStatus != "OK" || finished.Type != "vzdump" ||
 		string(finished.ID) != `"100"` || finished.StartTime != 12 || finished.EndTime == nil || *finished.EndTime != 17 ||
-		len(finished.Log) != 2 || finished.Log[1] != (pveLogLine{2, "Done"}) {
+		len(finished.Log) != 1 || finished.Log[0] != (pveLogLine{2, "Done"}) {
 		t.Fatalf("task status: %+v / %+v", running, finished)
 	}
 	upstream.Lock()
@@ -170,7 +172,7 @@ func TestPVEEnhancedControl(t *testing.T) {
 		}
 	}
 	for action, n := range map[string]int{"snapshot_create": 2, "snapshot_rollback": 3, "snapshot_delete": 2,
-		"backup_create": 2, "backup_protect": 2, "backup_delete": 2, "blocked": 2} {
+		"backup_create": 3, "backup_protect": 2, "backup_delete": 2, "blocked": 2} {
 		if counts[action] != n {
 			t.Errorf("audit %s: got %d want %d", action, counts[action], n)
 		}

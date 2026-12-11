@@ -232,6 +232,11 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 			w.WriteHeader(401)
 			return
 		}
+		if strings.Contains(strings.ToUpper(r.URL.EscapedPath()), "%2A") {
+			t.Error("RouterOS requires a literal star in object IDs")
+			w.WriteHeader(500)
+			return
+		}
 		var body rosRow
 		if r.Method != "GET" && json.NewDecoder(r.Body).Decode(&body) != nil {
 			t.Error("missing command body")
@@ -259,7 +264,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 			}
 			write([]rosRow{{"name": ifaceName, "rx-bits-per-second": "800", "tx-bits-per-second": "400"}})
 		case "/rest/interface/*A":
-			if r.Method != "PATCH" || body["disabled"] != "true" {
+			if r.Method != "PATCH" || body["disabled"] == ifaceDisabled || (body["disabled"] != "true" && body["disabled"] != "false") {
 				t.Error("bad interface toggle")
 			}
 			changes = append(changes, "interface")
@@ -368,7 +373,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 		request(t, h, "PUT", base+object+"/lock", map[string]bool{"locked": locked}, 200)
 	}
 	toggle := func(object string, status int) {
-		request(t, h, "POST", base+object+"/toggle", nil, status)
+		request(t, h, "POST", base+object+"/toggle", map[string]bool{"disabled": true}, status)
 	}
 	iface := "/interfaces/" + url.PathEscape(ifaceName)
 	lock(iface, true)
@@ -382,7 +387,11 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 	iface = "/interfaces/renamed"
 	toggle(iface, 409)
 	lock(iface, false)
+	request(t, h, "POST", base+iface+"/toggle", nil, 415)
+	request(t, h, "POST", base+iface+"/toggle", map[string]bool{}, 400)
 	toggle(iface, 200)
+	toggle(iface, 200)
+	request(t, h, "POST", base+iface+"/toggle", map[string]bool{"disabled": false}, 200)
 	for _, kind := range []string{"filter", "nat", "mangle"} {
 		rule := "/firewall/" + kind + "/*f"
 		lock(rule, true)
@@ -391,6 +400,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 		}
 		toggle(rule, 409)
 		lock(rule, false)
+		toggle(rule, 200)
 		toggle(rule, 200)
 	}
 	toggle("/firewall/raw/*F", 400)
@@ -408,7 +418,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 		request(t, h, "POST", base+"/ping", body, 400)
 	}
 	mu.Lock()
-	if !slices.Equal(changes, []string{"interface", "filter", "nat", "mangle", "static", "comment"}) {
+	if !slices.Equal(changes, []string{"interface", "interface", "filter", "nat", "mangle", "static", "comment"}) {
 		t.Errorf("unexpected mutations: %v", changes)
 	}
 	mu.Unlock()

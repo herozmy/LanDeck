@@ -199,11 +199,16 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 		}
 
 		var input struct {
-			Locked  *bool   `json:"locked"`
-			Comment *string `json:"comment"`
+			Disabled *bool   `json:"disabled"`
+			Locked   *bool   `json:"locked"`
+			Comment  *string `json:"comment"`
 		}
-		if action == "lock" || action == "comment" {
+		if action == "lock" || action == "comment" || action == "toggle" {
 			if !decode(w, r, &input) {
+				return
+			}
+			if action == "toggle" && input.Disabled == nil {
+				fail(w, 400, "请指定接口或规则的目标启停状态")
 				return
 			}
 			if (action == "lock" && input.Locked == nil) ||
@@ -277,7 +282,8 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 			return
 		}
 
-		itemPath := path + "/" + url.PathEscape(id)
+		// RouterOS expects the literal star in validated REST object IDs.
+		itemPath := path + "/" + id
 		if err == nil {
 			switch action {
 			case "toggle":
@@ -292,8 +298,8 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 						err = errors.New("动态规则不可修改")
 					case row["disabled"] != "true" && row["disabled"] != "false":
 						err = errors.New("无法确认启停状态")
-					default:
-						_, err = client.request(ctx, "PATCH", itemPath, rosRow{"disabled": strconv.FormatBool(row["disabled"] == "false")})
+					case row["disabled"] != strconv.FormatBool(*input.Disabled):
+						_, err = client.request(ctx, "PATCH", itemPath, rosRow{"disabled": strconv.FormatBool(*input.Disabled)})
 					}
 				}
 			case "static":

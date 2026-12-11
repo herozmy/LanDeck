@@ -7,6 +7,7 @@ type Task = { upid: string; nodePath: string; label: string; guest?: number; dat
 type Track = (task: Pick<Task, 'upid' | 'nodePath' | 'label' | 'guest'>) => void;
 type Mutation = { path: string; method: 'POST' | 'PUT' | 'DELETE'; body: object; label: string; guest?: number };
 const isActive = (task: Task) => task.data?.status !== 'stopped';
+const needsPolling = (task: Task) => isActive(task) || !!task.data?.more_log;
 const taskState = (task: Task) => isActive(task) ? '运行中' : task.data?.exitstatus === 'OK' ? '已完成' : '失败';
 const date = (seconds?: number) => seconds ? formatTime(new Date(seconds * 1000).toISOString()) : '—';
 const capacity = (bytes: number) => bytes ? (bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB') : '0 GiB';
@@ -14,11 +15,11 @@ const capacity = (bytes: number) => bytes ? (bytes >= 2 ** 30 ? (bytes / 2 ** 30
 export function usePVETasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [revision, setRevision] = useState(0);
-  const active = tasks.some(isActive);
+  const polling = tasks.some(needsPolling);
   const changed = () => setRevision(previous => previous + 1);
   const track: Track = task => setTasks(previous => [task, ...previous.filter(item => item.upid !== task.upid || item.nodePath !== task.nodePath)]);
   const poll = useEffectEvent((signal: AbortSignal, pending: Set<string>) => {
-    for (const task of tasks.filter(isActive)) {
+    for (const task of tasks.filter(needsPolling)) {
       const { nodePath, upid } = task;
       const key = nodePath + '/' + upid;
       if (pending.has(key)) continue;
@@ -28,21 +29,23 @@ export function usePVETasks() {
         setTasks(previous => previous.map(item => item.upid === upid && item.nodePath === nodePath
           ? { ...item, data: data ?? item.data, error }
           : item));
-        if (data?.status === 'stopped') changed();
+        if (data?.status === 'stopped' && isActive(task)) changed();
       };
-      void api<PVETask>(nodePath + '/tasks/' + encodeURIComponent(upid), 'GET', undefined, signal)
-        .then(data => update(data), error => update(undefined, message(error)))
+      const previous = task.data?.log ?? [];
+      const query = previous.length ? '?start=' + previous.length : '';
+      void api<PVETask>(nodePath + '/tasks/' + encodeURIComponent(upid) + query, 'GET', undefined, signal)
+        .then(data => update({ ...data, log: previous.concat(data.log) }), error => update(undefined, message(error)))
         .finally(() => pending.delete(key));
     }
   });
   useEffect(() => {
-    if (!active) return;
+    if (!polling) return;
     const request = new AbortController();
     const pending = new Set<string>();
     poll(request.signal, pending);
     const timer = window.setInterval(() => poll(request.signal, pending), 1_500);
     return () => { request.abort(); window.clearInterval(timer); };
-  }, [active]);
+  }, [polling]);
   return { tasks, revision, changed, track };
 }
 
@@ -264,8 +267,8 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
             {!target && <option value="">暂无可用存储</option>}
             {storages?.data?.map(store => <option value={store.storage} key={store.storage}>{store.storage} · 可用 {capacity(store.avail)}</option>)}
           </select></label>
-          <label>备份模式<select name="mode" defaultValue="snapshot">
-            <option value="snapshot">snapshot · 快照</option><option value="suspend">suspend · 挂起</option><option value="stop">stop · 停机</option>
+          <label>备份模式<select key={String(guest.locked)} name="mode" defaultValue="snapshot">
+            <option value="snapshot">snapshot · 快照</option><option value="suspend">suspend · 挂起</option><option value="stop" disabled={guest.locked}>stop · 停机</option>
           </select></label>
           <label>压缩<select name="compress" defaultValue="zstd">
             <option>zstd</option><option>lzo</option><option>gzip</option><option value="0">0 · 无压缩</option>
