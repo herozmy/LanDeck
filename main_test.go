@@ -683,3 +683,90 @@ func TestLocalOriginProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestLANHostProtection(t *testing.T) {
+	t.Setenv("LANDECK_ALLOWED_HOSTS", "")
+	t.Setenv("HOMELABLE_ALLOWED_HOSTS", "")
+	a, _ := testApp(t)
+	for _, tc := range []struct {
+		addr, host string
+		status     int
+	}{
+		// 局域网/通配监听：IP 字面量与 localhost 放行，域名拒绝（防 DNS rebinding）。
+		{"0.0.0.0:8080", "192.168.1.20:8080", 200},
+		{"0.0.0.0:8080", "10.0.0.5", 200},
+		{"0.0.0.0:8080", "localhost:8080", 200},
+		{"0.0.0.0:8080", "LocalHost.:8080", 200},
+		{"0.0.0.0:8080", "[::1]:8080", 200},
+		{"0.0.0.0:8080", "[fe80::1]:8080", 200},
+		{"0.0.0.0:8080", "[2001:db8::1]", 200},
+		{"0.0.0.0:8080", "attacker.example.com:8080", 403},
+		{"0.0.0.0:8080", "nas.local:8080", 403},
+		{"0.0.0.0:8080", "", 403},
+		{":8080", "192.168.1.20:8080", 200},
+		{":8080", "attacker.example.com:8080", 403},
+		{"192.168.1.20:8080", "192.168.1.99:8080", 200},
+		{"192.168.1.20:8080", "attacker.example.com:8080", 403},
+		// 监听地址写主机名时，该主机名放行，其他域名仍拒绝。
+		{"nas.local:8080", "NAS.local.:8080", 200},
+		{"nas.local:8080", "other.local:8080", 403},
+		// 监听地址解析失败时按局域网规则校验，不直接放行。
+		{"not-an-address", "192.168.1.20:8080", 200},
+		{"not-an-address", "attacker.example.com:8080", 403},
+		{"not-an-address", "not-an-address", 403},
+		{"not-an-address", "", 403},
+		// loopback 监听保持原有语义：只允许 loopback Host。
+		{"127.0.0.1:8080", "127.0.0.1:8080", 200},
+		{"127.0.0.1:8080", "[::1]:8080", 200},
+		{"127.0.0.1:8080", "localhost.:8080", 200},
+		{"127.0.0.1:8080", "192.168.1.20:8080", 403},
+		{"127.0.0.1:8080", "attacker.example.com:8080", 403},
+		{"127.0.0.1:8080", "", 403},
+	} {
+		h := protectLocalAddress(tc.addr, a.routes(nil))
+		req := httptest.NewRequest(http.MethodGet, "http://placeholder/api/health", nil)
+		req.Host = tc.host
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != tc.status {
+			t.Fatalf("listen %q host %q: got %d want %d: %s", tc.addr, tc.host, res.Code, tc.status, res.Body.String())
+		}
+	}
+}
+
+func TestAllowedHostsEnv(t *testing.T) {
+	a, _ := testApp(t)
+	check := func(h http.Handler, host string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://placeholder/api/health", nil)
+		req.Host = host
+		res := httptest.NewRecorder()
+		h.ServeHTTP(res, req)
+		if res.Code != want {
+			t.Fatalf("host %q: got %d want %d: %s", host, res.Code, want, res.Body.String())
+		}
+	}
+
+	// 条目可带端口，大小写不敏感、忽略尾随点；请求端口不影响匹配。
+	t.Setenv("LANDECK_ALLOWED_HOSTS", "Nas.Local.:8080, panel.example.com")
+	t.Setenv("HOMELABLE_ALLOWED_HOSTS", "")
+	h := protectLocalAddress("0.0.0.0:8080", a.routes(nil))
+	check(h, "nas.local:8080", 200)
+	check(h, "NAS.LOCAL", 200)
+	check(h, "nas.local.:9999", 200)
+	check(h, "panel.example.com:8080", 200)
+	check(h, "other.example.com:8080", 403)
+
+	// 兼容旧变量 HOMELABLE_ALLOWED_HOSTS。
+	t.Setenv("LANDECK_ALLOWED_HOSTS", "")
+	t.Setenv("HOMELABLE_ALLOWED_HOSTS", "legacy.local")
+	h = protectLocalAddress("0.0.0.0:8080", a.routes(nil))
+	check(h, "legacy.local:8080", 200)
+	check(h, "nas.local:8080", 403)
+
+	// loopback 监听不因配置了允许主机名而放宽。
+	t.Setenv("LANDECK_ALLOWED_HOSTS", "nas.local")
+	h = protectLocalAddress("127.0.0.1:8080", a.routes(nil))
+	check(h, "nas.local:8080", 403)
+	check(h, "localhost:8080", 200)
+}
