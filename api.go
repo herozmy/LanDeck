@@ -180,6 +180,25 @@ func normalizePVEURL(raw string) string {
 	return raw
 }
 
+// credentialSecurityChanged reports whether reusing a saved credential would
+// send it under weaker (or simply different) transport security than it was
+// saved with: toggling TLS verification, or downgrading https to http. In
+// that case the user must re-enter the credential explicitly instead of the
+// saved one being reused silently.
+func credentialSecurityChanged(old, out record) bool {
+	if old.Insecure != out.Insecure {
+		return true
+	}
+	oldURL, oldErr := url.Parse(old.URL)
+	newURL, newErr := url.Parse(out.URL)
+	return oldErr == nil && newErr == nil &&
+		strings.EqualFold(oldURL.Scheme, "https") && strings.EqualFold(newURL.Scheme, "http")
+}
+
+func credentialReentryError(name string) error {
+	return errors.New("连接安全设置已变更（TLS 校验或 http/https），为防止已保存凭证被降级发送，请重新填写" + name + "凭证")
+}
+
 func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 	s := in.Service
 	s.ID, s.Probe, s.HasCredential = id, nil, false
@@ -221,6 +240,10 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		c = credential{Identity: in.Username, Secret: in.Password}
 	default:
 		return record{}, errors.New("请选择 PVE 认证方式")
+	}
+	if c.Identity == "" && c.Secret == "" && old.Adapter == "pve" &&
+		old.AuthMode == s.AuthMode && old.HasCredential && credentialSecurityChanged(old, out) {
+		return record{}, credentialReentryError("PVE ")
 	}
 	if c.Identity == "" && c.Secret == "" && old.Adapter == "pve" &&
 		old.AuthMode == s.AuthMode && normalizePVEURL(old.URL) == s.URL && old.HasCredential {

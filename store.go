@@ -146,10 +146,42 @@ func (s *store) load(dir string) error {
 	if err != nil {
 		return err
 	}
-	if len(s.state.PinnedIDs) > 0 && !slices.ContainsFunc(s.state.OverviewWidgets.Widgets, func(widget OverviewWidget) bool {
+	migrated := map[string][]byte{}
+	for id, rec := range s.state.Services {
+		if len(rec.Credential) == 0 {
+			continue
+		}
+		if _, err := s.openCredential(rec, credentialContext(rec)); err == nil {
+			continue
+		}
+		// Ciphertext saved before Adapter/Insecure were bound into the AAD:
+		// re-encrypt it under the current context so later edits to
+		// state.json (e.g. flipping insecure_skip_verify) fail decryption.
+		c, err := s.openCredential(rec, legacyCredentialContext(rec))
+		if err != nil {
+			continue
+		}
+		sealed, err := s.encrypt(rec, c)
+		if err != nil {
+			return err
+		}
+		migrated[id] = sealed
+	}
+	pins := len(s.state.PinnedIDs) > 0 && !slices.ContainsFunc(s.state.OverviewWidgets.Widgets, func(widget OverviewWidget) bool {
 		return widget.Kind == "service_card"
-	}) {
-		return s.update((*state).migrateOverviewPins)
+	})
+	if len(migrated) > 0 || pins {
+		return s.update(func(st *state) error {
+			for id, sealed := range migrated {
+				rec := st.Services[id]
+				rec.Credential = sealed
+				st.Services[id] = rec
+			}
+			if pins {
+				return st.migrateOverviewPins()
+			}
+			return nil
+		})
 	}
 	return nil
 }
@@ -259,7 +291,22 @@ func randomID() string {
 	return hex.EncodeToString(data[:])
 }
 
+// credentialContext is the AEAD additional data binding a saved credential
+// to its service record. Adapter and Insecure are included so editing
+// state.json to switch adapter or enable insecure_skip_verify makes the
+// ciphertext undecryptable instead of silently downgrading its transport.
 func credentialContext(r record) []byte {
+	insecure := "0"
+	if r.Insecure {
+		insecure = "1"
+	}
+	return []byte("v2\x00" + r.ID + "\x00" + r.Adapter + "\x00" + r.AuthMode + "\x00" + r.URL + "\x00" + insecure)
+}
+
+// legacyCredentialContext is the pre-v2 AAD, kept only so credentials saved
+// by older versions still decrypt; load() re-encrypts them under
+// credentialContext.
+func legacyCredentialContext(r record) []byte {
 	return []byte(r.ID + "\x00" + r.AuthMode + "\x00" + r.URL)
 }
 
@@ -271,11 +318,23 @@ func (s *store) encrypt(r record, c credential) ([]byte, error) {
 	return s.aead.Seal(nil, nil, data, credentialContext(r)), nil
 }
 
-func (s *store) decrypt(r record) (credential, error) {
+func (s *store) openCredential(r record, context []byte) (credential, error) {
 	var c credential
-	data, err := s.aead.Open(nil, nil, r.Credential, credentialContext(r))
+	data, err := s.aead.Open(nil, nil, r.Credential, context)
 	if err == nil {
 		err = json.Unmarshal(data, &c)
+	}
+	return c, err
+}
+
+func (s *store) decrypt(r record) (credential, error) {
+	c, err := s.openCredential(r, credentialContext(r))
+	if err != nil {
+		// Fall back to the legacy AAD for ciphertext that has not been
+		// migrated yet (load normally migrates it at startup).
+		if legacy, legacyErr := s.openCredential(r, legacyCredentialContext(r)); legacyErr == nil {
+			return legacy, nil
+		}
 	}
 	return c, err
 }

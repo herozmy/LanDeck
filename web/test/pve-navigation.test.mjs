@@ -1102,9 +1102,10 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
   const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.trim() === name).querySelector('input');
   assert.equal(input('服务名称').value, '飞牛 NAS');
   assert.equal(input('服务描述').value, '飞牛私有云 NAS');
-  assert.match(dialog().textContent, /http:\/\/IP:5666 或 https:\/\/IP:5667/);
+  assert.match(dialog().textContent, /推荐 https:\/\/IP:5667/);
   input('跳过自签 TLS 证书校验').click();
   setField(window, input('内网访问地址'), 'http://10.0.0.22:7777');
+  await until(() => dialog().querySelector('#adapter-tls-warning')?.textContent.includes('RSA 登录加密不能防中间人'), 'fnOS MITM warning');
   setField(window, input('管理员账号'), 'admin');
   setField(window, input('登录密码'), 'test-pass');
   setField(window, input('二次验证码（可选）'), '012345');
@@ -1138,6 +1139,10 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   button(panel, '配置').click();
   await until(() => document.querySelector('dialog input[type=password]'), 'configuration open');
   assert.equal(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
+  [...document.querySelectorAll('dialog label')].find(label => label.textContent.trim() === '跳过自签 TLS 证书校验')
+    .querySelector('input').click();
+  await until(() => document.querySelector('dialog')?.textContent.includes('已保存凭证不会沿用'), 're-entry note');
+  assert.notEqual(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
   button(document.querySelector('dialog'), '关闭').click();
   button(panel, 'Docker 容器').click();
   await until(() => panel.querySelector('table[aria-label="Docker 容器"]'), 'Docker table renders');
@@ -1534,9 +1539,12 @@ test('RouterOS template shows TLS warning, security guide, generated credentials
   assert.equal(userLine.split('password="' + password + '"').length, 3);
   setField(window, input('内网访问地址'), 'https://router.invalid');
   await until(() => input('内网访问地址').value.startsWith('https:'), 'HTTPS entered');
-  assert.equal(dialog().querySelector('#ros-url-warning'), null);
+  await until(() => dialog().querySelector('#adapter-tls-warning')?.textContent.includes('跳过 TLS 校验'), 'insecure warning');
+  input('跳过自签 TLS 证书校验').click();
+  await until(() => !dialog().querySelector('#adapter-tls-warning'), 'warning cleared with verified HTTPS');
   setField(window, input('内网访问地址'), 'http://router.invalid');
-  await until(() => dialog().querySelector('#ros-url-warning')?.textContent.includes('明文传输 Basic Auth'), 'plaintext warning');
+  await until(() => dialog().querySelector('#adapter-tls-warning')?.textContent.includes('明文传输 Basic Auth'), 'plaintext warning');
+  input('跳过自签 TLS 证书校验').click();
   button(dialog(), '测试连接').click();
   await until(() => dialog().textContent.includes('RB5009 · 7.15.3 · HTTP · 读写可控'), 'connection output');
   assert.match(dialog().textContent, /硬件传感器不可用/);

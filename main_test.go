@@ -474,6 +474,99 @@ func TestPVEHTTPSUpgradeRetainsStoredCredential(t *testing.T) {
 	}
 }
 
+func TestCredentialReuseRequiresReentryOnSecurityChange(t *testing.T) {
+	a, _ := testApp(t)
+	blank := func(in serviceInput) serviceInput {
+		in.TokenID, in.TokenSecret, in.Username, in.Password, in.OTP = "", "", "", "", ""
+		return in
+	}
+	for _, tc := range []struct {
+		name   string
+		in     serviceInput
+		mutate func(*serviceInput)
+	}{
+		{"pve insecure on", pveSample("token"), func(in *serviceInput) { in.Insecure = true }},
+		{"pve https to http", pveSample("token"), func(in *serviceInput) { in.URL = "http://pve.invalid:8080" }},
+		{"fnos insecure on", fnosSample("https://nas.invalid:5667"), func(in *serviceInput) { in.Insecure = true }},
+		{"fnos https to http", fnosSample("https://nas.invalid:5667"), func(in *serviceInput) { in.URL = "http://nas.invalid:5666" }},
+		{"ros insecure on", rosSample("https://router.invalid"), func(in *serviceInput) { in.Insecure = true }},
+		{"ros https to http", rosSample("https://router.invalid"), func(in *serviceInput) { in.URL = "http://router.invalid" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, err := a.prepare(tc.in, randomID(), record{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Unchanged security settings still reuse the saved credential.
+			if _, err := a.prepare(blank(tc.in), old.ID, old); err != nil {
+				t.Fatalf("unchanged reuse rejected: %v", err)
+			}
+			changed := blank(tc.in)
+			tc.mutate(&changed)
+			if _, err := a.prepare(changed, old.ID, old); err == nil ||
+				!strings.Contains(err.Error(), "重新填写") {
+				t.Fatalf("downgraded reuse error = %v, want re-entry error", err)
+			}
+			// Explicitly re-entering the credential is allowed.
+			full := tc.in
+			tc.mutate(&full)
+			if _, err := a.prepare(full, old.ID, old); err != nil {
+				t.Fatalf("re-entered credential rejected: %v", err)
+			}
+		})
+	}
+}
+
+func TestCredentialAADMigrationAndTamper(t *testing.T) {
+	a, dir := testApp(t)
+	rec := record{Service: Service{
+		ID: randomID(), Name: "NAS", URL: "https://nas.invalid:5667",
+		ProbeType: "http", Adapter: "fnos", AuthMode: "password", HasCredential: true,
+	}}
+	want := credential{Identity: "nas-admin", Secret: "nas-password"}
+	plain, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seal with the legacy AAD, as an older version would have.
+	rec.Credential = a.store.aead.Seal(nil, nil, plain, legacyCredentialContext(rec))
+	if got, err := a.store.decrypt(rec); err != nil || got != want {
+		t.Fatalf("legacy ciphertext did not decrypt: %v %+v", err, got)
+	}
+	if err := a.store.update(func(st *state) error {
+		st.Services[rec.ID] = rec
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.store.close()
+	reopened, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+	migrated, ok := reopened.get(rec.ID)
+	if !ok {
+		t.Fatal("record lost")
+	}
+	if bytes.Equal(migrated.Credential, rec.Credential) {
+		t.Fatal("legacy ciphertext was not re-encrypted on load")
+	}
+	if got, err := reopened.decrypt(migrated); err != nil || got != want {
+		t.Fatalf("migrated ciphertext did not decrypt: %v %+v", err, got)
+	}
+	tampered := migrated
+	tampered.Insecure = true
+	if _, err := reopened.decrypt(tampered); err == nil {
+		t.Fatal("flipping insecure_skip_verify in state still decrypts")
+	}
+	tampered = migrated
+	tampered.Adapter = "ros"
+	if _, err := reopened.decrypt(tampered); err == nil {
+		t.Fatal("switching adapter in state still decrypts")
+	}
+}
+
 func TestPVEConnectionDiagnostics(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

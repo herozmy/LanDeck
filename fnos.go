@@ -271,13 +271,20 @@ func (r *fnosRPC) call(ctx context.Context, method string, args map[string]any, 
 func fnosPublicKey(text string) (*rsa.PublicKey, error) {
 	block, _ := pem.Decode([]byte(text))
 	if block != nil {
-		if key, err := x509.ParsePKCS1PublicKey(block.Bytes); err == nil {
-			return key, nil
+		var key *rsa.PublicKey
+		if parsed, err := x509.ParsePKCS1PublicKey(block.Bytes); err == nil {
+			key = parsed
+		} else if parsed, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
+			key, _ = parsed.(*rsa.PublicKey)
 		}
-		if parsed, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
-			if key, ok := parsed.(*rsa.PublicKey); ok {
-				return key, nil
+		if key != nil {
+			// The key arrives over an unauthenticated connection, so a weak
+			// one (e.g. substituted by a LAN man-in-the-middle) must not be
+			// trusted to wrap the login secret.
+			if key.N == nil || key.N.BitLen() < 2048 || key.E < 3 || key.E%2 == 0 {
+				return nil, errors.New("飞牛 RSA 公钥强度不足（需至少 2048 位），已拒绝登录")
 			}
+			return key, nil
 		}
 	}
 	return nil, errors.New("飞牛 RSA 公钥无效")
