@@ -564,3 +564,34 @@ func TestFNOSReplyStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestFNOSPublicKeyStrength(t *testing.T) {
+	pemOf := func(key *rsa.PublicKey) string {
+		return string(pem.EncodeToMemory(&pem.Block{
+			Type: "RSA PUBLIC KEY", Bytes: x509.MarshalPKCS1PublicKey(key),
+		}))
+	}
+	weak, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fnosPublicKey(pemOf(&weak.PublicKey)); err == nil ||
+		!strings.Contains(err.Error(), "强度不足") {
+		t.Fatalf("1024-bit key error = %v, want strength rejection", err)
+	}
+	strong, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fnosPublicKey(pemOf(&strong.PublicKey)); err != nil {
+		t.Fatalf("2048-bit key rejected: %v", err)
+	}
+	modulus := new(big.Int).Lsh(big.NewInt(1), 2047)
+	modulus.Add(modulus, big.NewInt(1))
+	for _, exponent := range []int{1, 2, 4} {
+		key := &rsa.PublicKey{N: modulus, E: exponent}
+		if _, err := fnosPublicKey(pemOf(key)); err == nil {
+			t.Fatalf("exponent %d accepted", exponent)
+		}
+	}
+}

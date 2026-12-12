@@ -81,6 +81,6 @@ LanDeck 面向受信任局域网中的单用户使用场景。能访问面板的
 
 为防止 DNS rebinding 让公网网页冒充同源接管面板，LanDeck 默认拒绝域名形式的 Host：局域网设备请通过运行主机的局域网 IP 访问，本机可用 `localhost`。若要用域名访问（如 `nas.local`、路由器分配的主机名或反向代理域名），请显式配置 `LANDECK_ALLOWED_HOSTS=nas.local`（多个主机名以逗号分隔）后重启。仅监听 loopback 地址时只允许本机地址访问，该变量不会放宽此限制。
 
-RouterOS REST 使用 Basic Auth。请使用 HTTPS（`www-ssl`），绑定有效证书，并通过 `address=` 限制 LanDeck 来源地址。观测用途选用只读权限组，优先保留 TLS 证书校验。
+PVE、飞牛 NAS 与 RouterOS 的凭证都会发送给对应设备：使用 http，或勾选「跳过自签 TLS 证书校验」时，局域网中间人可冒充设备窃取 Token、密码、二次验证码与令牌；飞牛的 RSA 登录加密取自未认证连接，不能防中间人。请优先使用 https 并校验证书（飞牛用 `https://IP:5667`，RouterOS 启用 `www-ssl` 并通过 `address=` 限制 LanDeck 来源地址，观测用途选用只读权限组）；自签证书优先导入 CA，而不是长期跳过校验。编辑已有服务时若变更 TLS 校验设置或把 https 改为 http，已保存凭证不会静默沿用，必须重新填写；凭证密文同时绑定适配器类型与 TLS 校验设置，直接篡改 `state.json` 降级将无法解密。
 
 默认数据目录为 `./data`。备份时同时保存 `state.json` 和 `master.key`，恢复适配器凭证需要配套的主密钥。请妥善保管备份和主密钥。

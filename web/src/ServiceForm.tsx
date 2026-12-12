@@ -240,13 +240,33 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
   const pve = value.adapter_type === 'pve';
   const fnos = value.adapter_type === 'fnos';
   const ros = value.adapter_type === 'ros';
-  const plaintextROS = ros && /^http:\/\//i.test(value.url.trim());
   const mode = value.auth_mode === 'ticket' ? 'ticket' : 'token';
   const upgradesURL = pve && normalizePVEURL(value.url) !== value.url.trim();
-  const retained = 'has_credential' in initial && initial.has_credential &&
+  const currentURL = pve ? normalizePVEURL(value.url) : value.url.trim();
+  const initialURL = 'has_credential' in initial
+    ? (initial.adapter_type === 'pve' ? normalizePVEURL(initial.url) : initial.url) : '';
+  // Mirror the backend: a saved credential is only reused when the transport
+  // security is unchanged (TLS verification toggle and https -> http).
+  const securityChanged = 'has_credential' in initial && initial.has_credential &&
+    initial.adapter_type === value.adapter_type &&
+    (initial.insecure_skip_verify !== value.insecure_skip_verify ||
+      /^https:/i.test(initialURL) && /^http:/i.test(currentURL));
+  const retained = 'has_credential' in initial && initial.has_credential && !securityChanged &&
     ((fnos || ros) && initial.adapter_type === value.adapter_type && initial.url === value.url.trim() ||
       pve && initial.adapter_type === 'pve' && initial.auth_mode === mode && normalizePVEURL(initial.url) === normalizePVEURL(value.url));
   const retainedHint = retained ? '已保存，留空沿用' : undefined;
+  const plaintext = (pve || fnos || ros) && /^http:\/\//i.test(currentURL);
+  const tlsWarning = (pve || fnos || ros) && (plaintext || value.insecure_skip_verify)
+    ? fnos
+      ? '警告：当前连接未验证服务器身份，飞牛密码、二次验证码与令牌可被局域网中间人窃取，飞牛的 RSA 登录加密不能防中间人。请改用 https://IP:5667 并校验证书，不要勾选跳过校验。'
+      : ros
+        ? plaintext
+          ? '警告：HTTP 会以明文传输 Basic Auth 凭证，可被局域网中间人窃取。请改用 https:// 并在 RouterOS 启用 www-ssl，不要勾选跳过校验。'
+          : '警告：跳过 TLS 校验后无法验证路由器身份，Basic Auth 凭证可被局域网中间人窃取。请校验证书，不要勾选跳过校验。'
+        : '警告：当前连接未验证服务器身份，PVE Token / 登录密码可被局域网中间人窃取。请改用 https 并校验证书，不要勾选跳过校验。'
+    : undefined;
+  const urlDescribedBy = [tlsWarning && 'adapter-tls-warning', fnos && 'fnos-url-hint',
+    upgradesURL && 'pve-https-hint'].filter(Boolean).join(' ') || undefined;
 
   useEffect(() => {
     const request = new AbortController();
@@ -356,10 +376,10 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
                 {groupError && <p className="status-note error" role="alert">{groupError}</p>}
               </div>
               <div>
-                <label>内网访问地址<input required inputMode="url" className="mono" placeholder={fnos ? "http://IP:5666" : "https://主机:端口"}
-                  aria-describedby={plaintextROS ? 'ros-url-warning' : fnos ? 'fnos-url-hint' : upgradesURL ? 'pve-https-hint' : undefined} value={value.url} onChange={e => update('url', e.target.value)} /></label>
-                {plaintextROS && <p className="status-note warning mt-1" id="ros-url-warning">HTTP 会以明文传输 Basic Auth 凭证。请改用 https:// 并在 RouterOS 启用 www-ssl。</p>}
-                {fnos && <p className="note-right mt-1" id="fnos-url-hint">http://IP:5666 或 https://IP:5667（分别使用 ws:// 和 wss://）</p>}
+                <label>内网访问地址<input required inputMode="url" className="mono" placeholder={fnos ? "https://IP:5667" : "https://主机:端口"}
+                  aria-describedby={urlDescribedBy} value={value.url} onChange={e => update('url', e.target.value)} /></label>
+                {tlsWarning && <p className="status-note warning mt-1" id="adapter-tls-warning" role="alert">{tlsWarning}</p>}
+                {fnos && <p className="note-right mt-1" id="fnos-url-hint">推荐 https://IP:5667（wss://）；http://IP:5666 为明文 ws://，不推荐</p>}
                 {upgradesURL && <p className="note-right mt-1" id="pve-https-hint">测试和保存时，PVE 的 8006 端口会自动使用 HTTPS。</p>}
               </div>
               <label>探活方式<select value={value.probe_type} onChange={e => update('probe_type', e.target.value as ServiceDraft['probe_type'])}>
@@ -379,6 +399,8 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
                 <option value="ros">类型：RouterOS (REST API)</option>
               </select>
             </div>
+            {securityChanged && (pve || fnos || ros) &&
+              <p className="status-note warning" role="alert">连接安全设置已变更，已保存凭证不会沿用，请重新填写凭证。</p>}
             {(fnos || ros) && <>
               <div className="grid-2">
                 <label>{ros ? 'RouterOS 用户名' : '管理员账号'}<input autoComplete="off" placeholder={retainedHint} required={!retained} maxLength={256}

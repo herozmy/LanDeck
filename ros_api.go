@@ -24,6 +24,9 @@ func (a *app) prepareROS(in serviceInput, out, old record) (record, error) {
 		return record{}, errors.New("RouterOS 地址不可包含查询参数或片段")
 	}
 	c := credential{Identity: strings.TrimSpace(in.Username), Secret: in.Password}
+	if old.Adapter == "ros" && old.HasCredential && c.Identity == "" && credentialSecurityChanged(old, out) {
+		return record{}, credentialReentryError("RouterOS ")
+	}
 	if old.Adapter == "ros" && old.URL == out.URL && old.HasCredential && c.Identity == "" {
 		if c.Secret == "" {
 			out.Credential, out.HasCredential = old.Credential, true
