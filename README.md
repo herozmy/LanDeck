@@ -49,8 +49,9 @@ curl -fsSi http://127.0.0.1:8080/api/health
 | --- | --- | --- |
 | `LANDECK_ADDR` | `0.0.0.0:8080` | HTTP 监听地址。仅本机使用时可设为 `127.0.0.1:8080`。 |
 | `LANDECK_DATA_DIR` | `./data` | 数据目录。相对路径以进程的工作目录为准。 |
+| `LANDECK_ALLOWED_HOSTS` | （空） | 允许通过其访问面板的额外主机名，逗号分隔，可带端口。默认只允许 IP 与 `localhost`，用域名访问时需配置此项，见[安全与数据提示](#安全与数据提示)。 |
 
-对应的 `LANDECK_*` 变量为空时，仍兼容读取旧变量 `HOMELABLE_ADDR` 和 `HOMELABLE_DATA_DIR`。
+对应的 `LANDECK_*` 变量为空时，仍兼容读取旧变量 `HOMELABLE_ADDR`、`HOMELABLE_DATA_DIR` 和 `HOMELABLE_ALLOWED_HOSTS`。
 
 迁移或升级前请按[安全与数据提示](#安全与数据提示)备份数据。
 
@@ -77,6 +78,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/landeck-linux-a
 ## 安全与数据提示
 
 LanDeck 面向受信任局域网中的单用户使用场景。能访问面板的客户端可在已配置凭证的权限内操作接入服务。请将面板限制在受信任的网络，给各适配器配置专用账号或 Token，仅授予所需权限。
+
+为防止 DNS rebinding 让公网网页冒充同源接管面板，LanDeck 默认拒绝域名形式的 Host：局域网设备请通过运行主机的局域网 IP 访问，本机可用 `localhost`。若要用域名访问（如 `nas.local`、路由器分配的主机名或反向代理域名），请显式配置 `LANDECK_ALLOWED_HOSTS=nas.local`（多个主机名以逗号分隔）后重启。仅监听 loopback 地址时只允许本机地址访问，该变量不会放宽此限制。
 
 RouterOS REST 使用 Basic Auth。请使用 HTTPS（`www-ssl`），绑定有效证书，并通过 `address=` 限制 LanDeck 来源地址。观测用途选用只读权限组，优先保留 TLS 证书校验。
 
