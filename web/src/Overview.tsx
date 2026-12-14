@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatLoadavg, formatTime, serviceStatus, type DesktopColumns, type FNOSDashboard, type OverviewWidget, type OverviewWidgets, type OverviewWidgetUpdate, type Service, type SystemInfo, type Usage } from './api';
 import { Meter, useInstanceSummary } from './PVE';
 import { Modal } from './ServiceForm';
@@ -131,9 +131,14 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
   }, true);
   const { reset } = sort;
 
+  const wasLayout = useRef(layout);
   useEffect(() => {
     reset();
-    if (!layout) setDialog(undefined);
+    // Only close dialogs when leaving layout mode. Clearing whenever layout
+    // is false also kills the picker showPicker just opened if this effect
+    // from the pre-click render flushes after the click.
+    if (wasLayout.current && !layout) setDialog(undefined);
+    wasLayout.current = layout;
   }, [layout, reset]);
   useEffect(() => {
     if (!mobile) localStorage.setItem(columnsKey, desktopColumns);
