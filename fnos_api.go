@@ -170,7 +170,7 @@ func (a *app) dashboardFNOS(w http.ResponseWriter, r *http.Request) {
 	a.store.mu.RLock()
 	for i := range dashboard.Containers {
 		c := &dashboard.Containers[i]
-		c.Locked = a.store.state.Locks[lockKey(rec.ID, "docker", c.ID)]
+		c.Locked = a.store.state.Locks[fnosLockKey(rec, c.ID)]
 	}
 	a.store.mu.RUnlock()
 	send(w, 200, dashboard)
@@ -203,12 +203,10 @@ func (a *app) powerFNOS(w http.ResponseWriter, r *http.Request) {
 	entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name,
 		Action: in.Action, Target: "docker/" + container, Result: "发起"}
 	status := 0
-	if in.Action != "start" {
-		if a.store.locked(lockKey(rec.ID, "docker", container)) {
-			status, entry.Result = 409, "核心锁定已拦截"
-		} else if !in.Confirmed {
-			status, entry.Result = 400, "需要二次确认"
-		}
+	if a.store.locked(fnosLockKey(rec, container)) {
+		status, entry.Result = 409, "核心锁定已拦截"
+	} else if in.Action != "start" && !in.Confirmed {
+		status, entry.Result = 400, "需要二次确认"
 	}
 	if err := a.store.addAudit(entry); err != nil {
 		internal(w, err)
@@ -233,7 +231,8 @@ func (a *app) lockFNOS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Locked *bool `json:"locked"`
+		Locked    *bool `json:"locked"`
+		Confirmed bool  `json:"confirmed"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -242,13 +241,17 @@ func (a *app) lockFNOS(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请指定锁定状态")
 		return
 	}
+	if !*in.Locked && !in.Confirmed {
+		fail(w, 400, "解除核心锁定需要二次确认")
+		return
+	}
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	rec, ok := a.savedFNOS(w, r)
 	if !ok {
 		return
 	}
-	key := lockKey(rec.ID, "docker", container)
+	key := fnosLockKey(rec, container)
 	entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name,
 		Target: "docker/" + container, Action: "unlock", Result: "已解除核心锁定"}
 	if err := a.store.update(func(st *state) error {
@@ -264,5 +267,5 @@ func (a *app) lockFNOS(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	send(w, 200, in)
+	send(w, 200, map[string]bool{"locked": *in.Locked})
 }

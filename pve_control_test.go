@@ -121,7 +121,9 @@ func TestPVEEnhancedControl(t *testing.T) {
 	checkUPID(request(t, h, "POST", base+"/lxc/101/snapshots", obj("snapname", "A"+strings.Repeat("x", 39)), 202), controlUPID)
 	request(t, h, "POST", snaps+"/before/rollback", obj("confirmed", true), 409)
 	request(t, h, "POST", snaps+"/before/rollback", obj("confirmed", false), 409)
-	request(t, h, "PUT", guest+"/lock", obj("locked", false), 200)
+	request(t, h, "DELETE", snaps+"/before", obj("confirmed", true), 409)
+	request(t, h, "PUT", guest+"/lock", obj("locked", false), 400)
+	request(t, h, "PUT", guest+"/lock", obj("locked", false, "confirmed", true), 200)
 	checkUPID(request(t, h, "POST", snaps+"/before/rollback", obj("confirmed", true), 202), controlUPID)
 	checkUPID(request(t, h, "DELETE", snaps+"/before?confirmed=true", nil, 200), "")
 	checkUPID(request(t, h, "DELETE", snaps+"/after", obj("confirmed", true), 202), controlUPID)
@@ -140,8 +142,12 @@ func TestPVEEnhancedControl(t *testing.T) {
 	}
 	request(t, h, "PUT", guest+"/lock", obj("locked", true), 200)
 	request(t, h, "POST", guest+"/backups", obj("storage", "local", "mode", "stop", "compress", "zstd"), 409)
+	request(t, h, "POST", guest+"/backups", obj("storage", "local", "mode", "suspend", "compress", "zstd"), 409)
 	checkUPID(request(t, h, "POST", guest+"/backups", obj("storage", "local", "mode", "snapshot", "compress", "zstd", "notes", "daily +&=", "protected", true), 202), controlUPID)
 	checkUPID(request(t, h, "POST", base+"/lxc/101/backups", obj("storage", "pbs", "mode", "stop", "compress", "0"), 202), controlUPID)
+	request(t, h, "PUT", backups+"/protect", obj("storage", "local", "volid", backupVolID, "protected", false), 409)
+	request(t, h, "DELETE", backups, obj("storage", "local", "volid", backupVolID, "confirmed", true), 409)
+	request(t, h, "PUT", guest+"/lock", obj("locked", false, "confirmed", true), 200)
 	for _, flag := range []bool{true, false} {
 		checkUPID(request(t, h, "PUT", backups+"/protect", obj("storage", "local", "volid", backupVolID, "protected", flag), 200), "")
 	}
@@ -171,8 +177,8 @@ func TestPVEEnhancedControl(t *testing.T) {
 			counts["blocked"]++
 		}
 	}
-	for action, n := range map[string]int{"snapshot_create": 2, "snapshot_rollback": 3, "snapshot_delete": 2,
-		"backup_create": 3, "backup_protect": 2, "backup_delete": 2, "blocked": 2} {
+	for action, n := range map[string]int{"snapshot_create": 2, "snapshot_rollback": 3, "snapshot_delete": 3,
+		"backup_create": 4, "backup_protect": 3, "backup_delete": 3, "blocked": 2} {
 		if counts[action] != n {
 			t.Errorf("audit %s: got %d want %d", action, counts[action], n)
 		}

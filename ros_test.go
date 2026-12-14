@@ -370,7 +370,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 		t.Fatal("log cap or sanitization failed")
 	}
 	lock := func(object string, locked bool) {
-		request(t, h, "PUT", base+object+"/lock", map[string]bool{"locked": locked}, 200)
+		request(t, h, "PUT", base+object+"/lock", map[string]bool{"locked": locked, "confirmed": !locked}, 200)
 	}
 	toggle := func(object string, status int) {
 		request(t, h, "POST", base+object+"/toggle", map[string]bool{"disabled": true}, status)
@@ -386,6 +386,7 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 	mu.Unlock()
 	iface = "/interfaces/renamed"
 	toggle(iface, 409)
+	request(t, h, "PUT", base+iface+"/lock", map[string]bool{"locked": false}, 400)
 	lock(iface, false)
 	request(t, h, "POST", base+iface+"/toggle", nil, 415)
 	request(t, h, "POST", base+iface+"/toggle", map[string]bool{}, 400)
@@ -405,6 +406,13 @@ func TestROSDashboardMutationsAndWidgets(t *testing.T) {
 	}
 	toggle("/firewall/raw/*F", 400)
 	toggle("/firewall/filter/0", 400)
+	lock("/leases/*B", true)
+	if get().Leases[0]["locked"] != "true" {
+		t.Fatal("lease lock missing from dashboard")
+	}
+	request(t, h, "POST", base+"/leases/*B/static", nil, 409)
+	request(t, h, "PUT", base+"/leases/*B/comment", rosRow{"comment": "workstation"}, 409)
+	lock("/leases/*B", false)
 	request(t, h, "POST", base+"/leases/*B/static", nil, 200)
 	request(t, h, "PUT", base+"/leases/*B/comment", rosRow{"comment": "workstation"}, 200)
 	for _, target := range []string{"2001:db8::1", "router.example"} {
@@ -482,7 +490,7 @@ func TestROSTrafficEndpointAndFallback(t *testing.T) {
 	svc := readJSON[Service](t, request(t, h, "POST", "/api/services", rosSample(server), 201))
 	path := "/api/services/" + svc.ID + "/ros/traffic"
 	if err := a.store.update(func(st *state) error {
-		st.Locks[rosLockKey(svc.ID, "interface", "*3")] = true
+		st.Locks[rosLockKey(st.Services[svc.ID], "interface", "*3")] = true
 		return nil
 	}); err != nil {
 		t.Fatal(err)

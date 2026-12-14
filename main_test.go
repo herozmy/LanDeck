@@ -276,12 +276,13 @@ func TestPVETokenDashboardPowerAndAudit(t *testing.T) {
 	request(t, h, "GET", base, nil, 200)
 	vm, ct := base+"/pve/qemu/100", base+"/pve/lxc/101"
 	locked := struct {
-		Locked bool `json:"locked"`
-	}{true}
+		Locked    bool `json:"locked"`
+		Confirmed bool `json:"confirmed"`
+	}{true, false}
 	request(t, h, "PUT", vm+"/lock", locked, 200)
 	request(t, h, "POST", vm+"/power", map[string]any{"action": "shutdown", "confirmed": true}, 409)
 	request(t, h, "POST", base+"/another/qemu/0100/power", map[string]any{"action": "stop", "confirmed": true}, 409)
-	request(t, h, "POST", vm+"/power", map[string]string{"action": "reboot"}, 400)
+	request(t, h, "POST", vm+"/power", map[string]string{"action": "reboot"}, 409)
 	if len(posts) != 0 {
 		t.Fatalf("blocked requests reached PVE: %v", posts)
 	}
@@ -306,15 +307,17 @@ func TestPVETokenDashboardPowerAndAudit(t *testing.T) {
 		t.Fatalf("unexpected guest uptime: %+v", d.Guests)
 	}
 	request(t, h, "POST", vm+"/power", map[string]any{"action": "shutdown", "confirmed": true}, 409)
-	request(t, h, "POST", vm+"/power", map[string]any{"action": "reboot", "confirmed": true}, 202)
+	request(t, h, "POST", vm+"/power", map[string]any{"action": "reboot", "confirmed": true}, 409)
 	request(t, h, "POST", ct+"/power", map[string]string{"action": "start"}, 202)
 	locked.Locked = false
+	request(t, h, "PUT", vm+"/lock", locked, 400)
+	locked.Confirmed = true
 	request(t, h, "PUT", vm+"/lock", locked, 200)
 	for _, action := range []string{"shutdown", "stop"} {
 		request(t, h, "POST", vm+"/power", map[string]any{"action": action, "confirmed": true}, 202)
 	}
 	audit := readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))
-	if len(posts) != 4 || len(audit) != 11 || audit[0].Result != "PVE 已受理" || audit[5].Result != "核心锁定已拦截" ||
+	if len(posts) != 3 || len(audit) != 11 || audit[0].Result != "PVE 已受理" || audit[5].Result != "核心锁定已拦截" ||
 		audit[10].Action != "test" || audit[10].Result != "连接成功" {
 		t.Fatalf("posts=%v audit=%+v", posts, audit)
 	}
