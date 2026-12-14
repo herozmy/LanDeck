@@ -176,10 +176,6 @@ func (a *app) forgetROSCounters(id string) {
 	delete(a.rosCounters, id)
 }
 
-func rosLockKey(service, kind, target string) string {
-	return lockKey(service, "ros/"+kind, strings.ToUpper(target))
-}
-
 func (a *app) changeROS(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, target := r.PathValue("kind"), r.PathValue("ruleID")
@@ -202,9 +198,10 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 		}
 
 		var input struct {
-			Disabled *bool   `json:"disabled"`
-			Locked   *bool   `json:"locked"`
-			Comment  *string `json:"comment"`
+			Disabled  *bool   `json:"disabled"`
+			Locked    *bool   `json:"locked"`
+			Comment   *string `json:"comment"`
+			Confirmed bool    `json:"confirmed"`
 		}
 		if action == "lock" || action == "comment" || action == "toggle" {
 			if !decode(w, r, &input) {
@@ -217,6 +214,10 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 			if (action == "lock" && input.Locked == nil) ||
 				(action == "comment" && (input.Comment == nil || len(*input.Comment) > 1024)) {
 				fail(w, 400, "请指定锁定状态或有效备注")
+				return
+			}
+			if action == "lock" && !*input.Locked && !input.Confirmed {
+				fail(w, 400, "解除核心锁定需要二次确认")
 				return
 			}
 		}
@@ -242,7 +243,7 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 			}
 		}
 
-		key := rosLockKey(rec.ID, kind, id)
+		key := rosLockKey(rec, kind, id)
 		entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: client.redact(rec.Name),
 			Action: action, Target: client.redact("ros/" + kind + "/" + target), Result: "发起"}
 		if err == nil && kind == "interface" && row == nil {
@@ -272,7 +273,7 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 			send(w, 200, map[string]bool{"locked": *input.Locked})
 			return
 		}
-		blocked := err == nil && action == "toggle" && a.store.locked(key)
+		blocked := err == nil && action != "lock" && a.store.locked(key)
 		if blocked {
 			entry.Result = "核心锁定已拦截"
 		}

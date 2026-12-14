@@ -402,8 +402,9 @@ func TestFNOSDashboardAndControl(t *testing.T) {
 	power("stop", true, 409)
 	power("restart", true, 409)
 	request(t, h, "POST", base+"/fnos/containers/aaaaaaaaaaaa/power", map[string]any{"action": "stop", "confirmed": true}, 400)
-	power("start", false, 202)
-	request(t, h, "PUT", container+"/lock", map[string]bool{"locked": false}, 200)
+	power("start", false, 409)
+	request(t, h, "PUT", container+"/lock", map[string]bool{"locked": false}, 400)
+	request(t, h, "PUT", container+"/lock", map[string]bool{"locked": false, "confirmed": true}, 200)
 	power("restart", false, 400)
 	power("restart", true, 202)
 	power("stop", true, 202)
@@ -411,7 +412,7 @@ func TestFNOSDashboardAndControl(t *testing.T) {
 	seen := slices.Clone(mock.seen)
 	mock.mu.Unlock()
 	for _, method := range []string{"user.login", "user.2fa.loginVerify", "user.tokenLogin",
-		fnosPowerMethods["start"], fnosPowerMethods["restart"], fnosPowerMethods["stop"]} {
+		fnosPowerMethods["restart"], fnosPowerMethods["stop"]} {
 		if count := len(slices.DeleteFunc(slices.Clone(seen), func(value string) bool { return value != method })); count != 1 {
 			t.Errorf("%s called %d times", method, count)
 		}

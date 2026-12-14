@@ -90,6 +90,7 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("PUT /api/services/{id}/ros/interfaces/{name}/lock", a.changeROS("lock"))
 	api.HandleFunc("POST /api/services/{id}/ros/leases/{leaseID}/static", a.changeROS("static"))
 	api.HandleFunc("PUT /api/services/{id}/ros/leases/{leaseID}/comment", a.changeROS("comment"))
+	api.HandleFunc("PUT /api/services/{id}/ros/leases/{leaseID}/lock", a.changeROS("lock"))
 	api.HandleFunc("POST /api/services/{id}/ros/firewall/{kind}/{ruleID}/toggle", a.changeROS("toggle"))
 	api.HandleFunc("PUT /api/services/{id}/ros/firewall/{kind}/{ruleID}/lock", a.changeROS("lock"))
 	api.HandleFunc("POST /api/services/{id}/ros/ping", a.pingROS)
@@ -517,8 +518,11 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		if current.URL == next.URL && current.ProbeType == next.ProbeType && current.Insecure == next.Insecure {
 			next.Probe = current.Probe
 		}
-		if current.Adapter == "ros" && (next.Adapter != "ros" || current.URL != next.URL) {
-			st.clearROSLocks(id)
+		if old.ID != "" {
+			// Locks follow the physical target across address edits and
+			// are only dropped when the adapter itself changes and no
+			// peer record still points at the old target.
+			st.retargetLocks(old, next)
 		}
 		st.Services[id] = next
 		st.rememberGroup(next.Group)
@@ -539,7 +543,8 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	id := r.PathValue("id")
-	if _, ok := a.store.get(id); !ok {
+	rec, ok := a.store.get(id)
+	if !ok {
 		fail(w, 404, "服务不存在")
 		return
 	}
@@ -553,6 +558,11 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(key, id+"/") {
 				delete(st.Locks, key)
 			}
+		}
+		// Physical locks survive while a peer record still points at the
+		// same device; deleting the last record clears them.
+		if !st.hasAdapterPeer(rec) {
+			st.clearPhysicalLocks(rec)
 		}
 		return nil
 	}); err != nil {
@@ -720,7 +730,7 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range guests {
-		guests[i].Locked = a.store.locked(lockKey(rec.ID, guests[i].Kind, strconv.Itoa(guests[i].ID)))
+		guests[i].Locked = a.store.locked(pveLockKey(rec, guests[i].Kind, strconv.Itoa(guests[i].ID)))
 	}
 	send(w, 200, map[string]any{"host": host, "guests": guests})
 }
@@ -735,21 +745,24 @@ func guestPath(w http.ResponseWriter, r *http.Request) (node, kind, vmid string,
 	return node, kind, strconv.Itoa(id), true
 }
 
-func lockKey(id, kind, vmid string) string { return id + "/" + kind + "/" + vmid }
-
 func (a *app) lockGuest(w http.ResponseWriter, r *http.Request) {
 	_, kind, vmid, ok := guestPath(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
-		Locked *bool `json:"locked"`
+		Locked    *bool `json:"locked"`
+		Confirmed bool  `json:"confirmed"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	if in.Locked == nil {
 		fail(w, 400, "请指定锁定状态")
+		return
+	}
+	if !*in.Locked && !in.Confirmed {
+		fail(w, 400, "解除核心锁定需要二次确认")
 		return
 	}
 	a.changeMu.Lock()
@@ -759,7 +772,7 @@ func (a *app) lockGuest(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "PVE 服务不存在")
 		return
 	}
-	key := lockKey(rec.ID, kind, vmid)
+	key := pveLockKey(rec, kind, vmid)
 	entry := Audit{
 		ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name,
 		Target: kind + "/" + vmid, Action: "unlock", Result: "已解除核心锁定",
@@ -777,7 +790,7 @@ func (a *app) lockGuest(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	send(w, 200, in)
+	send(w, 200, map[string]bool{"locked": *in.Locked})
 }
 
 func (a *app) power(w http.ResponseWriter, r *http.Request) {
@@ -804,7 +817,7 @@ func (a *app) power(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name, Action: in.Action, Target: node + "/" + kind + "/" + vmid, Result: "发起"}
 	status := 0
-	if a.store.locked(lockKey(rec.ID, kind, vmid)) && (in.Action == "shutdown" || in.Action == "stop") {
+	if a.store.locked(pveLockKey(rec, kind, vmid)) {
 		status, entry.Result = 409, "核心锁定已拦截"
 	} else if in.Action != "start" && !in.Confirmed {
 		status, entry.Result = 400, "需要二次确认"
@@ -988,20 +1001,16 @@ func (a *app) changeSnapshot(w http.ResponseWriter, r *http.Request) {
 	} else {
 		in.Confirmed = r.URL.Query().Get("confirmed") == "true"
 	}
-	if !rollback && !in.Confirmed {
-		fail(w, 400, "需要二次确认")
-		return
-	}
 	target := pveGuestTarget(node, kind, vmid)
 	path := "/nodes/" + target + "/snapshot/" + url.PathEscape(name)
 	action := "snapshot_delete"
 	if rollback {
 		action, path = "snapshot_rollback", path+"/rollback"
-		a.changeMu.Lock()
-		defer a.changeMu.Unlock()
 	}
+	a.changeMu.Lock()
+	defer a.changeMu.Unlock()
 	if client, rec := a.savedPVE(w, r); client != nil {
-		blocked := rollback && a.store.locked(lockKey(rec.ID, kind, vmid))
+		blocked := a.store.locked(pveLockKey(rec, kind, vmid))
 		if !blocked && !in.Confirmed {
 			fail(w, 400, "需要二次确认")
 			return
@@ -1106,7 +1115,9 @@ func (a *app) createBackup(w http.ResponseWriter, r *http.Request) {
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	if client, rec := a.savedPVE(w, r); client != nil {
-		blocked := in.Mode == "stop" && a.store.locked(lockKey(rec.ID, kind, vmid))
+		// Snapshot-mode backup is protective and stays available while
+		// locked; suspend/stop modes change the guest state.
+		blocked := in.Mode != "snapshot" && a.store.locked(pveLockKey(rec, kind, vmid))
 		a.pveMutation(w, r, client, rec, "backup_create", pveGuestTarget(node, kind, vmid)+"/"+in.Storage, pveNodePath(node)+"/vzdump", form, blocked)
 	}
 }
@@ -1114,6 +1125,28 @@ func (a *app) createBackup(w http.ResponseWriter, r *http.Request) {
 type backupVolumeInput struct {
 	Storage string `json:"storage"`
 	VolID   string `json:"volid"`
+}
+
+var backupGuestPattern = regexp.MustCompile(`(?:^|/)(?:vzdump-(qemu|lxc)-([0-9]+)(?:[-.]|$)|(vm|ct)/([0-9]+)(?:/|$))`)
+
+// backupGuestLocked reports whether the guest owning a backup volume is
+// core-locked. Volume IDs that do not reveal their guest fail closed: any
+// lock on the physical target blocks the mutation.
+func (a *app) backupGuestLocked(rec record, volID string) bool {
+	match := backupGuestPattern.FindStringSubmatch(volID)
+	if match == nil {
+		return a.store.anyPhysicalLock(rec)
+	}
+	kind, vmid := match[1], match[2]
+	if kind == "" {
+		kind, vmid = match[3], match[4]
+		if kind == "vm" {
+			kind = "qemu"
+		} else {
+			kind = "lxc"
+		}
+	}
+	return a.store.locked(pveLockKey(rec, kind, vmid))
 }
 
 func (a *app) changeBackup(w http.ResponseWriter, r *http.Request) {
@@ -1163,9 +1196,11 @@ func (a *app) changeBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "备份卷或存储名称无效")
 		return
 	}
+	a.changeMu.Lock()
+	defer a.changeMu.Unlock()
 	if client, rec := a.savedPVE(w, r); client != nil {
 		content := path + "/storage/" + url.PathEscape(volume.Storage) + "/content/" + url.PathEscape(volume.VolID)
-		a.pveMutation(w, r, client, rec, action, r.PathValue("node")+"/"+volume.VolID, content, form, false)
+		a.pveMutation(w, r, client, rec, action, r.PathValue("node")+"/"+volume.VolID, content, form, a.backupGuestLocked(rec, volume.VolID))
 	}
 }
 

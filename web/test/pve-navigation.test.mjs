@@ -747,6 +747,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   assert.match(dialog().textContent, /已开启核心锁定/);
   const baseSnapshot = () => [...dialog().querySelectorAll('.pve-snapshot')].find(item => item.querySelector('strong').textContent === 'base');
   assert.equal(button(baseSnapshot(), '回滚').disabled, true);
+  assert.equal(button(baseSnapshot(), '删除').disabled, true);
   button(baseSnapshot(), '回滚').click();
   assert.equal(callsFor('POST', '/base/rollback').length, 0);
 
@@ -786,6 +787,8 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   await until(() => mode().querySelector('option[value=stop]').disabled && mode().value === 'snapshot',
     'locking the guest removes a pending stop-mode selection');
   assert.equal(button(dialog().querySelector('.backup-cards'), '删除').disabled, true);
+  assert.equal(button(dialog().querySelector('.backup-cards'), '取消保护').disabled, true);
+  assert.equal(mode().querySelector('option[value=suspend]').disabled, true);
   dialog().querySelector('input[name=protected]').click();
   button(dialog(), '开始备份').click();
   await until(() => dialog().querySelector('.log-box')?.textContent === 'Starting backup', 'vzdump starts polling in modal');
@@ -1119,6 +1122,7 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
 
 test('fnOS deep link renders NAS details and guards Docker actions in the mobile panel', async t => {
   const data = structuredClone(nasDashboard);
+  data.containers[1].locked = true;
   const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
     auditEntries: [nasAudit], extraFNOS: ({ url, payload }) => {
       if (url.endsWith('/dashboard')) return { data };
@@ -1154,6 +1158,8 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   await until(() => document.querySelector('dialog h2')?.textContent === '确认解锁', 'unlock confirmation');
   button(document.querySelector('dialog'), '确认操作').click();
   await until(() => !button(row(), '重启').disabled, 'restart enabled after unlock');
+  assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/lock')).body),
+    { locked: false, confirmed: true });
   button(row(), '重启').click();
   await until(() => document.querySelector('dialog h2')?.textContent === '确认重启', 'restart confirmation');
   button(document.querySelector('dialog'), '确认操作').click();
@@ -1161,6 +1167,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/power')).body), { action: 'restart', confirmed: true });
   button(panel, '已停止 (1)').click();
   await until(() => row().textContent.includes('BackupNAS'), 'filter shows stopped container');
+  assert.equal(button(row(), '启动').disabled, true);
   setField(window, panel.querySelector('input[type=search]'), 'missing');
   await until(() => panel.textContent.includes('没有匹配的容器'), 'search filters Docker');
   button(panel, '切换侧边栏').click();
@@ -1643,7 +1650,12 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
     initialStorage: { 'landeck-theme': 'dark' }, auditEntries: [rosAudit], extraROS: ({ url, payload, method }) => {
       if (url.endsWith('/dashboard')) return { data };
       if (url.endsWith('/interfaces/ether1/lock') && method === 'PUT') {
+        assert.deepEqual(payload, { locked: false, confirmed: true });
         data.interfaces[0].locked = String(payload.locked);
+        return { data: payload };
+      }
+      if (url.endsWith('/leases/*B/lock') && method === 'PUT') {
+        data.leases[0].locked = String(payload.locked);
         return { data: payload };
       }
       if (url.endsWith('/interfaces/ether1/toggle')) {
@@ -1674,6 +1686,17 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   await until(() => !dialog() && panel().textContent.includes('已禁用'), 'disabled state applied');
   button(panel(), 'DHCP 终端').click();
   await until(() => panel().textContent.includes('workstation'), 'DHCP leases shown');
+  button(panel(), '锁定').click();
+  await until(() => dialog()?.textContent.includes('确认锁定'), 'lease lock confirmation');
+  button(dialog(), '确认操作').click();
+  await until(() => !dialog() && button(panel(), '转为静态').disabled && button(panel(), '编辑备注').disabled,
+    'locked lease mutations disabled');
+  button(panel(), '解锁').click();
+  await until(() => dialog()?.textContent.includes('确认解锁'), 'lease unlock confirmation');
+  button(dialog(), '确认操作').click();
+  await until(() => !dialog() && !button(panel(), '转为静态').disabled, 'lease unlocked');
+  assert.deepEqual(JSON.parse(calls.filter(call => call.url.endsWith('/leases/*B/lock')).at(-1).body),
+    { locked: false, confirmed: true });
   setField(window, panel().querySelector('input[type=search]'), 'printer');
   await until(() => !panel().textContent.includes('workstation'), 'lease search');
   assert.match(panel().textContent, /printer/);

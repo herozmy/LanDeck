@@ -436,7 +436,7 @@ func (a *app) collectROSTraffic(ctx context.Context, rec record, c rosClient) (r
 	out.Interfaces = c.public(rows, rosInterfaceFields)
 	for i, row := range rows {
 		public := out.Interfaces[i]
-		public["locked"] = strconv.FormatBool(a.store.locked(rosLockKey(rec.ID, "interface", row[".id"])))
+		public["locked"] = strconv.FormatBool(a.store.locked(rosLockKey(rec, "interface", row[".id"])))
 		for _, field := range rosRateFields {
 			if rate, err := strconv.ParseUint(rates[row["name"]][field], 10, 64); err == nil {
 				public[field] = strconv.FormatUint(rate, 10)
@@ -489,9 +489,13 @@ func (a *app) rosDashboard(ctx context.Context, rec record, c rosClient) (rosDas
 			}
 			public := c.public(rows, item.fields)
 			switch item.path {
+			case "/ip/dhcp-server/lease":
+				for i, row := range rows {
+					public[i]["locked"] = strconv.FormatBool(a.store.locked(rosLockKey(rec, "lease", row[".id"])))
+				}
 			case "/ip/firewall/filter", "/ip/firewall/nat", "/ip/firewall/mangle":
 				for i, row := range rows {
-					public[i]["locked"] = strconv.FormatBool(a.store.locked(rosLockKey(rec.ID, strings.TrimPrefix(item.path, "/ip/firewall/"), row[".id"])))
+					public[i]["locked"] = strconv.FormatBool(a.store.locked(rosLockKey(rec, strings.TrimPrefix(item.path, "/ip/firewall/"), row[".id"])))
 				}
 			}
 			*item.dst = public

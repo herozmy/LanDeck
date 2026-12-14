@@ -115,7 +115,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
     const locking = action === 'lock' || action === 'unlock';
     setPending(true); setOperationError(''); setNotice('');
     try {
-      if (locking) await api(base + '/lock', 'PUT', { locked: action === 'lock' });
+      if (locking) await api(base + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
       else await api(base + '/power', 'POST', { action, confirmed: true });
       setNotice(locking ? container.name + ' · 已' + actions[action] : '飞牛已受理' + actions[action] + ' · ' + container.name);
     } catch (e) {
@@ -139,7 +139,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
   const operations = (container: FNOSContainer) => {
     const running = container.state === 'running';
     return <div className="op-group" role="group" aria-label={container.name + ' 容器操作'}>
-      {!running && <button className="op-btn start" disabled={pending || !!error}
+      {!running && <button className="op-btn start" disabled={pending || !!error || container.locked}
         onClick={() => setConfirm({ container, action: 'start' })}>启动</button>}
       {running && <>
         <button className="op-btn warn" disabled={pending || !!error || container.locked}
@@ -247,7 +247,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
     <AuditLog entries={entries} />
     {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => { if (!pending) setConfirm(undefined); }}>
       <div className="modal-body"><p>{confirm.container.name}</p>
-        {confirm.action === 'unlock' && <p className="note-right">解锁后可停止或重启该容器。</p>}
+        {confirm.action === 'unlock' && <p className="note-right">解锁后可启动、停止或重启该容器。</p>}
       </div>
       <div className="modal-foot justify-end">
         <button className="btn" disabled={pending} onClick={() => setConfirm(undefined)}>取消</button>

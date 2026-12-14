@@ -94,17 +94,17 @@ function ReadState({ result, empty }: { result?: { data?: unknown[]; error?: str
   return <p className="empty compact" role="status">{result ? empty : '正在读取…'}</p>;
 }
 
-function BackupList({ items, disabled, submit, confirm }: {
-  items: PVEBackup[]; disabled: boolean; submit: (mutation: Mutation) => void; confirm: (mutation: Mutation, detail: string) => void;
+function BackupList({ items, disabled, locked, submit, confirm }: {
+  items: PVEBackup[]; disabled: boolean; locked?: boolean; submit: (mutation: Mutation) => void; confirm: (mutation: Mutation, detail: string) => void;
 }) {
   function actions(backup: PVEBackup) {
     const body = { storage: backup.storage, volid: backup.volid };
     return <div className="op-group">
-      <button className="op-btn" disabled={disabled} onClick={() => submit({
+      <button className="op-btn" disabled={disabled || locked} onClick={() => submit({
         path: '/backups/protect', method: 'PUT', body: { ...body, protected: !backup.protected },
         label: backup.protected ? '取消备份保护' : '保护备份', guest: backup.vmid,
       })}>{backup.protected ? '取消保护' : '保护'}</button>
-      <button className="op-btn danger" disabled={disabled || backup.protected} onClick={() => confirm({
+      <button className="op-btn danger" disabled={disabled || locked || backup.protected} onClick={() => confirm({
         path: '/backups', method: 'DELETE', body: { ...body, confirmed: true }, label: '删除备份', guest: backup.vmid,
       }, backup.volid)}>删除</button>
     </div>;
@@ -163,7 +163,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
   const disabled = pending || !!confirmation;
 
   async function submit(mutation: Mutation) {
-    if (submitting.current || (guest?.locked && mutation.label === '回滚快照')) return;
+    if (submitting.current || (guest?.locked && ['回滚快照', '删除快照', '删除备份', '保护备份', '取消备份保护'].includes(mutation.label))) return;
     submitting.current = true;
     setPending(true); setError(''); setFeedback(''); setConfirmation(undefined);
     try {
@@ -216,13 +216,13 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
     {confirmation.mutation.label === '回滚快照' && <p>实例将恢复到此快照，快照之后的更改会丢失。</p>}
     <div className="op-group">
       <button className="btn" autoFocus onClick={() => setConfirmation(undefined)}>取消</button>
-      <button className="btn danger" disabled={guest?.locked && confirmation.mutation.label === '回滚快照'}
+      <button className="btn danger" disabled={guest?.locked && ['回滚快照', '删除快照', '删除备份'].includes(confirmation.mutation.label)}
         onClick={() => void submit(confirmation.mutation)}>确认操作</button>
     </div>
   </section>;
 
   const snapshots = showSnapshots && <div className="pve-protection-content">
-    {guest.locked && <p className="status-note warning">已开启核心锁定，快照回滚已禁用。仍可创建快照和备份。</p>}
+    {guest.locked && <p className="status-note warning">已开启核心锁定，快照回滚与删除已禁用。仍可创建快照和 snapshot 模式备份。</p>}
     <form className="sec-box pve-protection-form" onSubmit={createSnapshot}>
       <div className="pve-section-head"><h3>创建快照</h3>
         <button className="op-btn" type="button" onClick={() => setSnapname(timestampName())}>填入时间戳名称</button></div>
@@ -247,7 +247,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
             path: guestPath + '/snapshots/' + encodeURIComponent(snapshot.name) + '/rollback', method: 'POST',
             body: { confirmed: true }, label: '回滚快照', guest: guest.vmid,
           }, snapshot.name)}>回滚</button>
-          <button className="op-btn danger" disabled={disabled} onClick={() => confirm({
+          <button className="op-btn danger" disabled={disabled || guest.locked} onClick={() => confirm({
             path: guestPath + '/snapshots/' + encodeURIComponent(snapshot.name), method: 'DELETE',
             body: { confirmed: true }, label: '删除快照', guest: guest.vmid,
           }, snapshot.name)}>删除</button>
@@ -268,7 +268,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
             {storages?.data?.map(store => <option value={store.storage} key={store.storage}>{store.storage} · 可用 {capacity(store.avail)}</option>)}
           </select></label>
           <label>备份模式<select key={String(guest.locked)} name="mode" defaultValue="snapshot">
-            <option value="snapshot">snapshot · 快照</option><option value="suspend">suspend · 挂起</option><option value="stop" disabled={guest.locked}>stop · 停机</option>
+            <option value="snapshot">snapshot · 快照</option><option value="suspend" disabled={guest.locked}>suspend · 挂起</option><option value="stop" disabled={guest.locked}>stop · 停机</option>
           </select></label>
           <label>压缩<select name="compress" defaultValue="zstd">
             <option>zstd</option><option>lzo</option><option>gzip</option><option value="0">0 · 无压缩</option>
@@ -291,7 +291,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
     <section className="pve-protection-content"><h3>备份归档</h3>
       {confirmationPanel}
       <ReadState result={backupRows} empty="暂无备份归档" />
-      {!!backupRows?.data?.length && <BackupList items={backupRows.data} disabled={disabled} submit={submit} confirm={confirm} />}
+      {!!backupRows?.data?.length && <BackupList items={backupRows.data} disabled={disabled} locked={guest?.locked} submit={submit} confirm={confirm} />}
     </section>
   </div>;
 
