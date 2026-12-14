@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, fnosPath, formatLoadavg, formatTime, message, type Audit, type FNOSContainer, type FNOSDashboard,
+import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, type FNOSDashboard,
   type FNOSDisk, type FNOSPower, type Service, type Usage } from './api';
-import { AuditLog, Meter, percent, Spinner, uptime } from './PVE';
+import { AuditLog, Freshness, lockTitle, Meter, percent, Spinner, uptime } from './PVE';
 import { Modal } from './ServiceForm';
 
 const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
@@ -142,10 +142,10 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
       {!running && <button className="op-btn start" disabled={pending || !!error}
         onClick={() => setConfirm({ container, action: 'start' })}>启动</button>}
       {running && <>
-        <button className="op-btn warn" disabled={pending || !!error || container.locked}
-          onClick={() => setConfirm({ container, action: 'restart' })}>重启</button>
-        <button className="op-btn danger" disabled={pending || !!error || container.locked}
-          onClick={() => setConfirm({ container, action: 'stop' })}>停止</button>
+        <button className="op-btn warn" disabled={pending || !!error || container.locked} title={container.locked ? lockTitle : undefined}
+          onClick={() => setConfirm({ container, action: 'restart' })}>{container.locked ? '重启（锁定）' : '重启'}</button>
+        <button className="op-btn danger danger-sep" disabled={pending || !!error || container.locked} title={container.locked ? lockTitle : undefined}
+          onClick={() => setConfirm({ container, action: 'stop' })}>{container.locked ? '停止（锁定）' : '停止'}</button>
       </>}
       <button className="op-btn" disabled={pending || !!error} aria-pressed={container.locked}
         onClick={() => setConfirm({ container, action: container.locked ? 'unlock' : 'lock' })}>{container.locked ? '解锁' : '锁定'}</button>
@@ -162,14 +162,14 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
           </span>
         </h1>
         <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
-        {data && <p className="page-sub">更新于 {formatTime(data.collected_at)}</p>}
+        {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
         {themeButton}
         <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
-        <button className="btn" onClick={remove}>删除</button>
         <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+        <button className="btn danger-ghost" onClick={remove}>删除</button>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
@@ -178,7 +178,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
     <section className="stats" aria-label="NAS 概况">
       <NASStat label="CPU" value={host?.cpu_usage == null ? '—' : percent(host.cpu_usage)}>
         {host?.cpu_usage != null && <Meter value={host.cpu_usage} label="CPU 使用率" color="green" />}
-        <p className="stat-sub">{host?.cpu_cores ? host.cpu_cores + ' 核' : '—'} · {temperature(host?.cpu_temp)}</p>
+        <p className="stat-sub">{[host?.cpu_cores ? host.cpu_cores + ' 核' : undefined, host?.cpu_temp == null ? undefined : temperature(host.cpu_temp)].filter(Boolean).join(' · ') || '—'}</p>
         <p className="stat-sub">负载 {formatLoadavg(host?.loadavg)}</p>
         {host?.uptime_seconds != null && <p className="stat-sub">运行 {uptime(host.uptime_seconds)}</p>}
         {warnings.cpu && <p className="stat-sub">{warnings.cpu}</p>}

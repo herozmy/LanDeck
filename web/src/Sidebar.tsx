@@ -82,7 +82,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
       </section>}
     </div>
     <div className="sidebar-footer" ref={footer}>
-      <button ref={action} className="btn primary" aria-expanded={services.length && !sorting ? showingMenu : undefined}
+      <button ref={action} className={'btn' + (services.length ? ' sidebar-action' : ' primary')} aria-expanded={services.length && !sorting ? showingMenu : undefined}
         aria-controls={showingMenu ? menuID : undefined}
         onClick={() => {
           if (sorting) { sort.reset(); setEditing(false); }

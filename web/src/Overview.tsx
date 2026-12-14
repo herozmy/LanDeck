@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { formatLoadavg, formatTime, serviceStatus, type DesktopColumns, type FNOSDashboard, type OverviewWidget, type OverviewWidgets, type OverviewWidgetUpdate, type Service, type SystemInfo, type Usage } from './api';
-import { Meter, useInstanceSummary } from './PVE';
+import { Freshness, Meter, useInstanceSummary } from './PVE';
 import { Modal } from './ServiceForm';
 import { useReorder } from './useReorder';
 import { runningContainers } from './FNOS';
@@ -14,13 +14,14 @@ function usageText(usage?: Usage) {
   return bytes(usage.used, unit) + ' / ' + bytes(usage.total, unit) + ' ' + label;
 }
 
-function Stat({ label, value, detail, ratio, color }: {
+function Stat({ label, value, detail, ratio, color, tone, title }: {
   label: string; value: string; detail: ReactNode; ratio?: number; color?: string;
+  tone?: 'usage' | 'health'; title?: string;
 }) {
-  return <div className="stat">
+  return <div className="stat" title={title}>
     <p className="stat-k">{label}</p>
     <p className="stat-v">{value}</p>
-    {ratio === undefined ? <div className="bar-bg" aria-hidden="true" /> : <Meter value={ratio} color={color} label={label} />}
+    {ratio === undefined ? <div className="bar-bg" aria-hidden="true" /> : <Meter value={ratio} color={color} label={label} tone={tone} />}
     <p className="stat-sub">{detail}</p>
   </div>;
 }
@@ -38,15 +39,20 @@ export function SystemOverview({ services, loaded, system, error }: {
   return <section className="system-panel" aria-label="主机与服务指标">
     {error && <p className="status-note error mb-3" role="status">本机信息刷新失败 · {error}</p>}
     <div className="stats">
-      <Stat label="CPU 使用率" value={cpu === undefined ? '—' : Math.round(cpu * 100) + '%'} ratio={cpu} color="green"
+      <Stat label="CPU 使用率" value={cpu !== undefined ? Math.round(cpu * 100) + '%'
+          : system?.loadavg?.length ? '负载 ' + formatLoadavg(system.loadavg.slice(0, 1)) : '暂无数据'}
+        ratio={cpu} color="green"
         detail={<>{system ? system.cpu_cores + ' 核 · ' : ''}负载 {formatLoadavg(system?.loadavg)}</>} />
       <Stat label="内存使用" value={usageText(memory)} ratio={memory?.total ? memory.used / memory.total : undefined} color="amber"
         detail={memory?.total ? '可用 ' + bytes(memory.total - memory.used, 2 ** 30) + ' GiB' : '可用 —'} />
-      <Stat label="数据存储" value={usageText(disk)} ratio={disk?.total ? disk.used / disk.total : undefined} detail={disk?.path || '—'} />
+      <Stat label="数据存储" value={usageText(disk)} ratio={disk?.total ? disk.used / disk.total : undefined}
+        title={disk?.path ? '数据目录 ' + disk.path : undefined}
+        detail={disk?.total ? '可用 ' + bytes(disk.total - disk.used, disk.total >= 2 ** 40 ? 2 ** 40 : 2 ** 30) + (disk.total >= 2 ** 40 ? ' TiB' : ' GiB') : '可用 —'} />
       <Stat label="服务巡检" value={loaded ? online.length + ' / ' + enabled.length + ' 在线' : '—'}
-        ratio={loaded ? (enabled.length ? online.length / enabled.length : 0) : undefined} color="green"
+        ratio={loaded ? (enabled.length ? online.length / enabled.length : 0) : undefined} color="green" tone="health"
         detail={<>平均延迟 {delay === undefined ? '—' : delay + ' ms'}{pending > 0 && ' · ' + pending + ' 项待探活'}</>} />
     </div>
+    {system && <p className="system-freshness"><Freshness at={system.collected_at} error={error || undefined} /></p>}
   </section>;
 }
 
@@ -76,15 +82,15 @@ function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS,
       </div>
     </div>
     <p className="service-kpi">{highlight}</p>
-    <p className="page-sub mono">{service.url}</p>
-    <p className="probe-meta">
+    <p className="probe-meta service-meta" title={service.url}>
+      <span className="mono service-url">{service.url}</span>
       <span>{service.probe_type === 'none' ? '已禁用探活' : service.probe_type.toUpperCase() + ' 探活'}</span>
       {probe && <><span>{probe.latency_ms} ms</span><time dateTime={probe.checked_at}>{formatTime(probe.checked_at)}</time></>}
     </p>
     {service.description && <p className="description">{service.description}</p>}
     <footer className="service-card-footer">
       {!controls && <div className="service-card-edits">
-        <button className="op-btn" onClick={edit}>编辑</button><button className="op-btn" onClick={remove}>删除</button>
+        <button className="op-btn" onClick={edit}>编辑</button><button className="op-btn danger-ghost" onClick={remove}>删除</button>
       </div>}
       <div className="service-card-links">
         {pve ? <button className="op-btn link-tone" onClick={openPVE}>PVE 控制</button> : fnos ? <button className="op-btn link-tone" onClick={openFNOS}>NAS 控制</button> : service.adapter_type === 'ros' ? <button className="op-btn link-tone" onClick={openROS}>RouterOS 控制</button> : <>
@@ -164,6 +170,57 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
     if (await commit(copy)) setDialog(undefined);
   }
 
+  const attention: { key: string; text: string; open: () => void }[] = [];
+  const seenAttention = new Set<string>();
+  const addAttention = (key: string, text: string, open: () => void) => {
+    if (!seenAttention.has(key)) { seenAttention.add(key); attention.push({ key, text, open }); }
+  };
+  for (const service of services) {
+    if (service.probe_type !== 'none' && service.probe?.status === 'offline') {
+      addAttention('offline:' + service.id, service.name + ' 离线', () =>
+        service.adapter_type === 'pve' ? openPVE(service.id)
+        : service.adapter_type === 'fnos' ? openFNOS(service.id)
+        : service.adapter_type === 'ros' ? openROS(service.id)
+        : document.getElementById('service-card-' + service.id)?.scrollIntoView({ block: 'center' }));
+    }
+  }
+  if (system?.disk.total && system.disk.used / system.disk.total > 0.9) {
+    addAttention('host-disk', '本机数据存储已用 ' + Math.round(system.disk.used / system.disk.total * 100) + '%', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  }
+  for (const widget of displayed) {
+    const { service, feed } = readWidget(widget);
+    if (!service || !feed) continue;
+    const open = () => service.adapter_type === 'pve' ? openPVE(service.id)
+      : service.adapter_type === 'fnos' ? openFNOS(service.id) : openROS(service.id);
+    if (feed.error) addAttention('feed:' + service.id, service.name + ' · ' + feed.error, open);
+    if (feed.node && feed.node.status !== 'online') addAttention('node:' + service.id, service.name + ' 节点 ' + feed.node.node + ' 离线', open);
+    const lockedGuests = feed.dashboard?.guests.filter(guest => guest.locked).length ?? 0;
+    if (lockedGuests) addAttention('locked-pve:' + service.id, service.name + ' 有 ' + lockedGuests + ' 个实例核心锁定', open);
+    if (feed.nas) {
+      const nas = feed.nas;
+      const smartFailed = nas.disks.filter(disk => disk.smart === 'failed').length;
+      if (smartFailed) addAttention('smart:' + service.id, service.name + ' 有 ' + smartFailed + ' 块磁盘 SMART 异常', open);
+      for (const pool of nas.pools) {
+        if (pool.status && !['clean', 'active', 'online'].includes(pool.status)) {
+          addAttention('pool:' + service.id + ':' + pool.id, service.name + ' 存储池 ' + pool.name + ' 状态 ' + pool.status, open);
+        }
+        if (pool.total && pool.used / pool.total > 0.9) {
+          addAttention('pool-full:' + service.id + ':' + pool.id, service.name + ' 存储池 ' + pool.name + ' 已用 ' + Math.round(pool.used / pool.total * 100) + '%', open);
+        }
+      }
+      for (const [key, warning] of Object.entries(nas.warnings ?? {})) {
+        if (warning) addAttention('fnos-warn:' + service.id + ':' + key, service.name + ' · ' + warning, open);
+      }
+      const lockedContainers = nas.containers.filter(container => container.locked).length;
+      if (lockedContainers) addAttention('locked-fnos:' + service.id, service.name + ' 有 ' + lockedContainers + ' 个容器核心锁定', open);
+    }
+    if (feed.router) {
+      for (const warning of feed.router.warnings) addAttention('ros-warn:' + service.id + ':' + warning, service.name + ' · ' + warning, open);
+      const lockedIfaces = feed.router.interfaces.filter(row => row.locked === 'true').length;
+      if (lockedIfaces) addAttention('locked-ros:' + service.id, service.name + ' 有 ' + lockedIfaces + ' 个接口核心锁定', open);
+    }
+  }
+
   return <section className="home-shell" aria-label="首页展示" data-layout={layout || undefined}>
     {layout && <div className="layout-bar">
       <p id={hint} className="sr-only">拖拽调整模块顺序，或依次点击两个移动手柄调整位置</p>
@@ -178,6 +235,12 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
       </div>}
     </div>}
     {widgetError && !dialog && <p className="status-note error mb-3" role="alert">{widgetError}</p>}
+    {!layout && attention.length > 0 && <section className="attention" aria-label="需要关注">
+      <h2>需要关注</h2>
+      <ul>{attention.map(item => <li key={item.key}>
+        <button type="button" onClick={item.open}>{item.text}<span aria-hidden="true"> →</span></button>
+      </li>)}</ul>
+    </section>}
     {displayed.length ? <section ref={sort.container} className="service-grid" data-columns={columns} data-device={mobile ? 'mobile' : 'desktop'} aria-label="首页卡片">
       {displayed.map(widget => {
         const { id, title, span } = widget;

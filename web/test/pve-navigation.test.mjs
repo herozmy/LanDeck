@@ -38,7 +38,7 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
   };
   window.clearTimeout = id => { if (id < 0) deadlines.delete(id); else nativeClear(id); };
   Object.defineProperty(window, 'innerWidth', { value: viewportWidth, writable: true });
-  window.matchMedia = () => ({ matches: false });
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLElement.prototype.setPointerCapture = function () {};
 
@@ -535,13 +535,14 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
 
 test('preferences use legacy storage only when the LanDeck keys are absent', async t => {
   const legacy = { 'homelable-theme': 'dark', 'homelable-overview-columns': '3' };
-  for (const { initialStorage, theme, columns } of [
+  for (const { initialStorage, theme, columns, storedTheme = theme } of [
     { initialStorage: legacy, theme: 'dark', columns: '3' },
-    { initialStorage: { ...legacy, 'landeck-theme': '', 'landeck-overview-columns': '' }, theme: 'light', columns: 'auto' },
+    { initialStorage: { ...legacy, 'landeck-theme': '', 'landeck-overview-columns': '' }, theme: 'light', columns: 'auto', storedTheme: '' },
   ]) {
     const { document, window } = fixture(t, '#/', { initialStorage });
-    await until(() => window.localStorage.getItem('landeck-theme') === theme &&
-      window.localStorage.getItem('landeck-overview-columns') === columns, 'preferences stored under LanDeck keys');
+    await until(() => window.localStorage.getItem('landeck-overview-columns') === columns, 'preferences stored under LanDeck keys');
+    // No manual theme choice: follow the system without persisting it.
+    assert.equal(window.localStorage.getItem('landeck-theme'), storedTheme);
     assert.equal(document.documentElement.classList.contains('dark'), theme === 'dark');
     assert.equal(document.querySelector('.service-grid').dataset.columns, columns);
   }
@@ -1147,13 +1148,13 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   button(panel, 'Docker 容器').click();
   await until(() => panel.querySelector('table[aria-label="Docker 容器"]'), 'Docker table renders');
   const row = () => panel.querySelector('.fnos-docker tbody tr');
-  assert.ok(button(row(), '重启').disabled);
-  assert.ok(button(row(), '停止').disabled);
+  assert.ok(button(row(), '重启（锁定）').disabled);
+  assert.ok(button(row(), '停止（锁定）').disabled);
   await until(() => panel.querySelector('.vm-card')?.textContent.includes('WebNAS'), 'container cards rendered');
   button(row(), '解锁').click();
   await until(() => document.querySelector('dialog h2')?.textContent === '确认解锁', 'unlock confirmation');
   button(document.querySelector('dialog'), '确认操作').click();
-  await until(() => !button(row(), '重启').disabled, 'restart enabled after unlock');
+  await until(() => [...row().querySelectorAll('button')].some(item => item.textContent === '重启' && !item.disabled), 'restart enabled after unlock');
   button(row(), '重启').click();
   await until(() => document.querySelector('dialog h2')?.textContent === '确认重启', 'restart confirmation');
   button(document.querySelector('dialog'), '确认操作').click();

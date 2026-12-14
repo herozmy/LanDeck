@@ -69,10 +69,14 @@ function App() {
   const [notice, setNotice] = useState('');
   const servicesRequest = useRef(0);
   const orderPending = useRef(false);
-  const [dark, setDark] = useState(() => {
+  // Only a stored dark/light choice counts as manual; otherwise follow the
+  // system and do not persist, so later system changes still apply.
+  const [themeChoice, setThemeChoice] = useState<'dark' | 'light' | undefined>(() => {
     const theme = localStorage.getItem('landeck-theme') ?? localStorage.getItem('homelable-theme');
-    return theme === 'dark' || (theme === null && matchMedia('(prefers-color-scheme: dark)').matches);
+    return theme === 'dark' || theme === 'light' ? theme : undefined;
   });
+  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const dark = themeChoice ? themeChoice === 'dark' : systemDark;
   const pve = services.filter(s => s.adapter_type === 'pve');
   const current = pve.find(s => s.id === selectedID) ?? pve[0];
   const router = services.find(s => s.adapter_type === 'ros' && s.id === selectedID);
@@ -178,9 +182,22 @@ function App() {
     return () => { pending?.abort(); window.clearInterval(id); };
   }, [load, loadWidgets, overview]);
   useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const sync = () => setSystemDark(media.matches);
+    media.addEventListener?.('change', sync);
+    return () => media.removeEventListener?.('change', sync);
+  }, []);
+  useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('landeck-theme', dark ? 'dark' : 'light');
-  }, [dark]);
+    if (themeChoice) localStorage.setItem('landeck-theme', themeChoice);
+  }, [dark, themeChoice]);
+  useEffect(() => {
+    const label = view === 'pve' ? (current ? 'PVE · ' + current.name : 'PVE')
+      : view === 'fnos' ? (nas ? '飞牛 NAS · ' + nas.name : '飞牛 NAS')
+      : view === 'ros' ? (router ? 'RouterOS · ' + router.name : 'RouterOS')
+      : '服务总览';
+    document.title = label + ' · LanDeck';
+  }, [view, current, nas, router]);
 
   function navigate(next: string) {
     if (window.location.hash !== next) window.location.hash = next;
@@ -262,7 +279,7 @@ function App() {
   }
 
   const themeLabel = dark ? '切换为浅色主题' : '切换为深色主题';
-  const themeButton = <button className="btn theme-btn" onClick={() => setDark(d => !d)} aria-label={themeLabel} title={themeLabel}>
+  const themeButton = <button className="btn theme-btn" onClick={() => setThemeChoice(dark ? 'light' : 'dark')} aria-label={themeLabel} title={themeLabel}>
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       {dark ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42" /></>
