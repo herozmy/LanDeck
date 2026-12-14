@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, message, rosPath, type Audit, type ROSDashboard, type ROSRow, type ROSSystem, type ROSTraffic, type Service } from './api';
-import { AuditLog, Meter, percent } from './PVE';
+import { AuditLog, Freshness, lockTitle, Meter, percent } from './PVE';
 import { nasBytes } from './FNOS';
 import { Modal } from './ServiceForm';
 
@@ -44,17 +44,31 @@ export function withROSTraffic(data: ROSDashboard, traffic: ROSTraffic): ROSDash
 
 type Column = [label: string, field: string | ((row: ROSRow) => ReactNode)];
 
-function ROSTable({ title, rows, columns }: { title: string; rows: ROSRow[]; columns: Column[] }) {
+function ROSTable({ title, rows, columns, searchable = false }: {
+  title: string; rows: ROSRow[]; columns: Column[]; searchable?: boolean;
+}) {
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLowerCase();
+  const shown = searchable && needle
+    ? rows.filter(row => Object.values(row).some(value => value?.toLowerCase().includes(needle)))
+    : rows;
   return <section className="ros-section">
-    <h2 className="fnos-section-title">{title}</h2>
-    {rows.length ? <div className="table-wrap ros-table" tabIndex={0} role="region" aria-label={title}>
+    <div className="ros-table-head">
+      <h2 className="fnos-section-title">{title}</h2>
+      {searchable && <span className="ros-table-search">
+        <input className="search" type="search" aria-label={'搜索' + title} placeholder={'搜索' + title}
+          value={query} onChange={e => setQuery(e.target.value)} />
+        <span className="note-right" role="status">{shown.length} / {rows.length} 条</span>
+      </span>}
+    </div>
+    {shown.length ? <div className="table-wrap ros-table" tabIndex={0} role="region" aria-label={title}>
       <table aria-label={title}>
         <thead><tr>{columns.map(([label]) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{rows.map((row, i) => <tr key={row['.id'] ?? i}>
+        <tbody>{shown.map((row, i) => <tr key={row['.id'] ?? i}>
           {columns.map(([label, field]) => <td key={label}>{typeof field === 'function' ? field(row) : row[field] || '—'}</td>)}
         </tr>)}</tbody>
       </table>
-    </div> : <p className="empty compact">暂无记录</p>}
+    </div> : <p className="empty compact">{rows.length ? '没有匹配的记录' : '暂无记录'}</p>}
   </section>;
 }
 
@@ -64,6 +78,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
   service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
 }) {
   const [data, setData] = useState<ROSDashboard>();
+  const [updatedAt, setUpdatedAt] = useState<number>();
   const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
@@ -90,7 +105,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
     const { signal } = controller;
     await Promise.all([
       api<ROSDashboard>(path + '/dashboard', 'GET', undefined, signal)
-        .then(value => { if (!signal.aborted) { setData(value); setError(''); } })
+        .then(value => { if (!signal.aborted) { setData(value); setUpdatedAt(Date.now()); setError(''); } })
         .catch(e => { if (!signal.aborted) setError(message(e)); }),
       api<Audit[]>('/api/audit?service_id=' + encodeURIComponent(service.id), 'GET', undefined, signal)
         .then(value => { if (!signal.aborted) { setEntries(value); setAuditError(''); } })
@@ -161,8 +176,8 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
     const locked = row.locked === 'true';
     const disabled = row.disabled === 'true';
     return <div className="op-group" role="group" aria-label={label + ' 操作'}>
-      <button className={'op-btn ' + (disabled ? 'start' : 'danger')}
-        disabled={pending || !!error || locked || row.dynamic === 'true'}
+      <button className={'op-btn ' + (disabled ? 'start' : 'danger danger-sep')}
+        disabled={pending || !!error || locked || row.dynamic === 'true'} title={locked ? lockTitle : undefined}
         onClick={() => setOperation({ title: disabled ? '启用' : '禁用', target: label, path: base + '/toggle', method: 'POST', body: { disabled: !disabled } })}>{disabled ? '启用' : '禁用'}</button>
       <button className="op-btn" disabled={pending || !!error} aria-pressed={locked}
         onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target: label, path: base + '/lock', method: 'PUT', body: { locked: !locked } })}>{locked ? '解锁' : '锁定'}</button>
@@ -194,17 +209,17 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
     <header className="topbar">
       <div className="page-heading">{sidebarButton}<div>
         <h1 className="page-h">{service.name} <span className="auth-chip">RouterOS</span></h1>
-        <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}</p>
+        <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
         {themeButton}
         <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
-        <button className="btn" onClick={remove}>删除</button>
         <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+        <button className="btn danger-ghost" onClick={remove}>删除</button>
       </div>
     </header>
-    {error && <p className="status-note error mb-3" role="alert">{error}</p>}
+    {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
     {status && <p className={'status-note mb-3 ' + (status.error ? 'error' : 'success')} role={status.error ? 'alert' : 'status'}>{status.text}</p>}
     <section className="stats" aria-label="RouterOS 概况">
       <div className="stat"><p className="stat-k">CPU</p><p className="stat-v">{cpu !== undefined && Number.isFinite(cpu) ? percent(cpu) : '—'}</p>
@@ -217,7 +232,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
         <p className="stat-sub">↑ {wanRate('tx-bits-per-second')} 上行</p>
         {!!wan?.length && <p className="stat-sub">{wan.map(row => row.name).join('、')}</p>}</div>
       <div className="stat"><p className="stat-k">在线租约 / 温度</p><p className="stat-v">{data && !data.warnings.includes('无法读取 /ip/dhcp-server/lease') ? rosOnlineLeases(data.leases) + ' / ' + data.leases.length : '—'}</p>
-        <p className="stat-sub">{system && rosTemperature(system) || '温度不可用'}</p></div>
+        {system && rosTemperature(system) && <p className="stat-sub">{rosTemperature(system)}</p>}</div>
     </section>
     <div className="tabs pve-view-tabs" role="group" aria-label="RouterOS 视图">
       {tabs.map(label => <button key={label} className={'tab ' + (label === tab ? 'active' : '')} aria-pressed={label === tab} onClick={() => setTab(label)}>{label}</button>)}
@@ -225,7 +240,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
     {data?.warnings.map(warning => <p className="status-note warning mb-3" key={warning}>{warning}</p>)}
     {!data ? <p className="empty compact" role="status">{error ? '暂时无法读取 RouterOS' : '正在读取 RouterOS…'}</p> :
       tab === '接口与流量' ? <>
-        <ROSTable title="网络接口" rows={data.interfaces} columns={[
+        <ROSTable searchable title="网络接口" rows={data.interfaces} columns={[
           ['接口', row => <><strong>{row.name}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}</>],
           ['类型', 'type'], ['状态', row => badge(row.disabled === 'true' ? '已禁用' : row.running === 'true' ? '运行中' : '未运行', row.running === 'true' && row.disabled !== 'true')],
           ['实时 RX / TX', row => <span className="mono">{rosRate(row['rx-bits-per-second'])} / {rosRate(row['tx-bits-per-second'])}</span>],
@@ -266,7 +281,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
         <div className="toolbar ros-toolbar"><label>防火墙规则类型<select value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
           {firewallKinds.map(value => <option key={value} value={value}>{firewallLabels[value]}</option>)}
         </select></label></div>
-        <ROSTable title="防火墙规则" rows={data.firewall[kind]} columns={[
+        <ROSTable searchable title="防火墙规则" rows={data.firewall[kind]} columns={[
           ['链 / 动作', row => <><strong>{row.chain} · {row.action}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row.comment}</p></>],
           ['匹配', row => [row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'],
           ['状态', row => badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')],
@@ -284,7 +299,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
             ['序号', 'seq'], ['主机', 'host'], ['耗时', 'time'], ['状态', 'status'], ['接收 / 发送', row => [row.received, row.sent].filter(Boolean).join(' / ') || '—'],
           ]} />}
         </section>
-        <ROSTable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} />
+        <ROSTable searchable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} />
         <section className="audit-card">
           <h2 className="fnos-section-title">LanDeck 操作审计</h2>
           {auditError && <p role="alert" className="status-note error">{auditError}</p>}
