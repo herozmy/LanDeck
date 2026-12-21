@@ -45,13 +45,14 @@ type Service struct {
 
 type serviceInput struct {
 	Service
-	TokenID     string `json:"token_id"`
-	TokenSecret string `json:"token_secret"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	OTP         string `json:"otp"`
-	SSHPassword string `json:"ssh_password"`
-	SSHClear    bool   `json:"ssh_clear_password"`
+	TokenID         string `json:"token_id"`
+	TokenSecret     string `json:"token_secret"`
+	Username        string `json:"username"`
+	Password        string `json:"password"`
+	OTP             string `json:"otp"`
+	SSHPassword     string `json:"ssh_password"`
+	SSHClear        bool   `json:"ssh_clear_password"`
+	SSHClearHostKey bool   `json:"ssh_clear_host_key"`
 }
 
 type record struct {

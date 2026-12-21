@@ -83,8 +83,12 @@ func (a *app) prepareSSH(in serviceInput, out, old record) (record, error) {
 	}
 	out.SSHHost, out.SSHPort, out.SSHUser, out.SSHComposeRoot = host, port, user, root
 	sameTarget := old.Adapter == "fnos" && old.SSHHost == host && old.SSHPort == port && old.SSHUser == user
-	if sameTarget {
+	if sameTarget && !in.SSHClearHostKey {
 		out.SSHHostKeySHA256 = old.SSHHostKeySHA256
+	} else if sameTarget && in.SSHClearHostKey {
+		// Explicit reset (e.g. NAS reinstalled): forget the pinned key so
+		// the next connection TOFU-records the new one. Password is kept.
+		out.SSHHostKeySHA256 = ""
 	} else {
 		// New target: forget the pinned host key (TOFU again) and never
 		// silently reuse the saved password for a different host/user.
@@ -135,33 +139,45 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-type cappedBuffer struct{ buf bytes.Buffer }
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := composeMaxOutput - c.buf.Len(); room > 0 {
+	limit := c.limit
+	if limit <= 0 {
+		limit = composeMaxOutput
+	}
+	if room := limit - c.buf.Len(); room > 0 {
 		if len(p) > room {
 			c.buf.Write(p[:room])
-			c.buf.WriteString("\n…输出已截断…\n")
+			c.truncated = true
 		} else {
 			c.buf.Write(p)
 		}
+	} else if len(p) > 0 {
+		c.truncated = true
 	}
 	return len(p), nil
 }
 
-// sshRunFunc runs one command on the NAS; replaceable in tests.
-type sshRunFunc func(ctx context.Context, rec record, password, command string, stdin []byte) (string, error)
+// sshRunFunc runs one command on the NAS; replaceable in tests. maxOutput
+// caps captured output (0 = composeMaxOutput); exceeding it is an error,
+// never a silent truncation.
+type sshRunFunc func(ctx context.Context, rec record, password, command string, stdin []byte, maxOutput int) (string, error)
 
 // verifyHostKey implements TOFU pinning against the stored fingerprint.
 func verifyHostKey(stored string, key ssh.PublicKey) (fingerprint string, err error) {
 	fingerprint = ssh.FingerprintSHA256(key)
 	if stored != "" && stored != fingerprint {
-		return fingerprint, fmt.Errorf("SSH 主机密钥指纹已变化（已记录 %s，本次 %s），已拒绝连接；如确认是飞牛重装/换机，请在服务配置中重新保存 SSH 设置后重试", stored, fingerprint)
+		return fingerprint, fmt.Errorf("SSH 主机密钥指纹已变化（已记录 %s，本次 %s），已拒绝连接；如确认是飞牛重装/换机，请确认不是中间人攻击后，在服务配置中勾选「清除已记录的主机指纹」保存，再重试", stored, fingerprint)
 	}
 	return fingerprint, nil
 }
 
-func (a *app) runSSH(ctx context.Context, rec record, password, command string, stdin []byte) (string, error) {
+func (a *app) runSSH(ctx context.Context, rec record, password, command string, stdin []byte, maxOutput int) (string, error) {
 	var seenFingerprint string
 	config := &ssh.ClientConfig{
 		User: rec.SSHUser,
@@ -188,7 +204,9 @@ func (a *app) runSSH(ctx context.Context, rec record, password, command string, 
 	if err != nil {
 		return "", fmt.Errorf("SSH 连接 %s 失败：%w", addr, err)
 	}
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	clientConn, chans, reqs, err := ssh.NewClientConn(conn, addr, config)
+	_ = conn.SetDeadline(time.Time{})
 	if err != nil {
 		conn.Close()
 		return "", fmt.Errorf("SSH 登录失败：%w", err)
@@ -214,7 +232,7 @@ func (a *app) runSSH(ctx context.Context, rec record, password, command string, 
 	if stdin != nil {
 		session.Stdin = bytes.NewReader(stdin)
 	}
-	out := &cappedBuffer{}
+	out := &cappedBuffer{limit: maxOutput}
 	session.Stdout = out
 	session.Stderr = out
 	done := make(chan error, 1)
@@ -223,6 +241,12 @@ func (a *app) runSSH(ctx context.Context, rec record, password, command string, 
 	case err := <-done:
 		if err != nil {
 			return out.buf.String(), fmt.Errorf("远程命令失败：%w", err)
+		}
+		if out.truncated {
+			if maxOutput > composeMaxOutput {
+				return "", errors.New("远程输出超过上限，已拒绝（不做截断处理）")
+			}
+			return out.buf.String() + "\n…输出已截断…\n", nil
 		}
 		return out.buf.String(), nil
 	case <-ctx.Done():
@@ -314,7 +338,7 @@ func (a *app) discoverCompose(ctx context.Context, rec record, password string) 
 		strings.Join(names, " -o ") + " \\) -print 2>/dev/null | sort"
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	out, err := a.sshRun(ctx, rec, password, cmd, nil)
+	out, err := a.sshRun(ctx, rec, password, cmd, nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -350,12 +374,12 @@ func (a *app) discoverCompose(ctx context.Context, rec record, password string) 
 func (a *app) readRemoteCompose(ctx context.Context, rec record, password, p string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	out, err := a.sshRun(ctx, rec, password, "cat -- "+shellQuote(p), nil)
+	out, err := a.sshRun(ctx, rec, password, "cat -- "+shellQuote(p), nil, composeMaxFileSize)
 	if err != nil {
 		return nil, err
 	}
 	if len(out) > composeMaxFileSize {
-		return nil, errors.New("compose 文件过大")
+		return nil, errors.New("compose 文件超过 1MB 上限，已拒绝编辑（不做截断）")
 	}
 	return []byte(out), nil
 }
@@ -372,7 +396,7 @@ func (a *app) lockedContainers(ctx context.Context, rec record, password string,
 	defer cancel()
 	cmd := "docker ps -a --filter " + shellQuote("label=com.docker.compose.project="+proj.Name) +
 		" --format " + shellQuote("{{.ID}} {{.Names}}")
-	out, err := a.sshRun(ctx, rec, password, cmd, nil)
+	out, err := a.sshRun(ctx, rec, password, cmd, nil, 0)
 	if err != nil {
 		return nil, false
 	}
@@ -525,18 +549,18 @@ func (a *app) saveComposeFile(w http.ResponseWriter, r *http.Request) {
 	// Write candidate to a temp file in the project dir, validate it there
 	// (relative paths/.env resolve as for the real file), and only then
 	// back up + replace. Any failure leaves the original untouched.
-	if _, err := a.sshRun(ctx, rec, password, "cat > "+shellQuote(tmp), []byte(in.Content)); err != nil {
+	if _, err := a.sshRun(ctx, rec, password, "umask 077; cat > "+shellQuote(tmp), []byte(in.Content), 0); err != nil {
 		finish("写入校验临时文件失败", 502, map[string]string{"error": err.Error()})
 		return
 	}
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_, _ = a.sshRun(cleanupCtx, rec, password, "rm -f -- "+shellQuote(tmp), nil)
+		_, _ = a.sshRun(cleanupCtx, rec, password, "rm -f -- "+shellQuote(tmp), nil, 0)
 	}()
 	validate := "docker compose --project-directory " + shellQuote(proj.Dir) +
 		" -f " + shellQuote(tmp) + " config -q"
-	out, err := a.sshRun(ctx, rec, password, validate, nil)
+	out, err := a.sshRun(ctx, rec, password, validate, nil, 0)
 	if err != nil {
 		finish("校验失败，未保存", 422, map[string]any{
 			"error": "compose 校验失败，未保存", "output": strings.TrimSpace(out)})
@@ -546,7 +570,7 @@ func (a *app) saveComposeFile(w http.ResponseWriter, r *http.Request) {
 		" && cp -p -- " + shellQuote(proj.Path) + " " + shellQuote(proj.Path+".landeck-new") +
 		" && cat " + shellQuote(tmp) + " > " + shellQuote(proj.Path+".landeck-new") +
 		" && mv -- " + shellQuote(proj.Path+".landeck-new") + " " + shellQuote(proj.Path)
-	out, err = a.sshRun(ctx, rec, password, replace, nil)
+	out, err = a.sshRun(ctx, rec, password, replace, nil, 0)
 	if err != nil {
 		finish("保存失败", 502, map[string]any{"error": err.Error(), "output": strings.TrimSpace(out)})
 		return
@@ -606,7 +630,7 @@ func (a *app) runCompose(action string, timeout time.Duration, args ...string) h
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		out, err := a.sshRun(ctx, rec, password, composeCommand(proj, args...), nil)
+		out, err := a.sshRun(ctx, rec, password, composeCommand(proj, args...), nil, 0)
 		result, status := "成功", 200
 		if err != nil {
 			result, status = action+" 失败："+err.Error(), 502
@@ -631,7 +655,7 @@ func (a *app) composePS(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	out, err := a.sshRun(ctx, rec, password, composeCommand(proj, "ps"), nil)
+	out, err := a.sshRun(ctx, rec, password, composeCommand(proj, "ps"), nil, 0)
 	if err != nil {
 		send(w, 502, map[string]any{"ok": false, "output": out, "error": err.Error()})
 		return

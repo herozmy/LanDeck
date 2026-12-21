@@ -122,7 +122,10 @@ export function ComposeManager({ service, toast, refreshAudit }: {
     <div className="toolbar compose-toolbar">
       <label className="compose-project-picker">项目
         <select aria-label="Compose 项目" value={selected} disabled={!!busy}
-          onChange={e => { setSelected(e.target.value); setOutput(''); void loadFile(e.target.value); }}>
+          onChange={e => {
+            if (dirty && !window.confirm('当前文件有未保存修改，切换项目将丢弃这些修改，继续？')) return;
+            setSelected(e.target.value); setOutput(''); void loadFile(e.target.value);
+          }}>
           {projects.map(p => <option key={p.id} value={p.id}>{p.name} · {p.dir}</option>)}
         </select>
       </label>

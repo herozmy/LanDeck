@@ -21,11 +21,12 @@ export interface ServiceDraft {
   ssh_compose_root?: string;
   ssh_password?: string;
   ssh_clear_password?: boolean;
+  ssh_clear_host_key?: boolean;
   has_ssh_password?: boolean;
   ssh_host_key_sha256?: string;
 }
 
-export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp' | 'ssh_password' | 'ssh_clear_password'> {
+export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp' | 'ssh_password' | 'ssh_clear_password' | 'ssh_clear_host_key'> {
   id: string;
   has_credential: boolean;
   probe?: { status: 'online' | 'offline'; http_status?: number; latency_ms: number; checked_at: string };

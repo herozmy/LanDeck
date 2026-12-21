@@ -278,8 +278,8 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
   }, []);
 
   function payload(): Omit<ServiceDraft, 'sort_order'> {
-    const { token_id, token_secret, username, password, otp, sort_order, ssh_password, ssh_clear_password, ...service } = value;
-    if (fnos) return { ...service, auth_mode: 'password', username, password, otp, ssh_password, ssh_clear_password };
+    const { token_id, token_secret, username, password, otp, sort_order, ssh_password, ssh_clear_password, ssh_clear_host_key, ...service } = value;
+    if (fnos) return { ...service, auth_mode: 'password', username, password, otp, ssh_password, ssh_clear_password, ssh_clear_host_key };
     if (ros) return { ...service, auth_mode: 'password', username, password };
     if (!pve) return service;
     return mode === 'token' ? { ...service, auth_mode: mode, token_id, token_secret } : { ...service, auth_mode: mode, username, password };
@@ -431,6 +431,14 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
                 {'has_ssh_password' in initial && initial.has_ssh_password &&
                   <label className="check mt-2"><input type="checkbox" checked={!!value.ssh_clear_password}
                     onChange={e => update('ssh_clear_password', e.target.checked)} />清除已保存的 SSH 密码（停用 Compose 管理）</label>}
+                {'ssh_host_key_sha256' in initial && initial.ssh_host_key_sha256 && <>
+                  <p className="note-right mt-2 mono">已记录的主机指纹：{initial.ssh_host_key_sha256}</p>
+                  <label className="check mt-1"><input type="checkbox" checked={!!value.ssh_clear_host_key}
+                    onChange={e => update('ssh_clear_host_key', e.target.checked)} />
+                    清除已记录的主机指纹（下次连接重新记录）</label>
+                  {value.ssh_clear_host_key &&
+                    <p className="note-right mt-1">警告：仅在确认飞牛重装/换机导致指纹变化时清除；若指纹变化源于中间人攻击，清除后 LanDeck 会信任攻击者主机并发送 SSH 密码。清除动作会记入审计日志。</p>}
+                </>}
                 <p className="note-right mt-1">SSH 密码加密存储、不回显；填写后 LanDeck 将能以该账号（通常 root）
                   通过 SSH 在飞牛上编辑 Compose、拉取镜像和启动部署。主机密钥首次连接时记录指纹，变化将拒绝连接。
                   仅限可信局域网使用。</p>

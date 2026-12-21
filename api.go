@@ -548,6 +548,11 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	if in.serviceInput.SSHClearHostKey && old.SSHHostKeySHA256 != "" && next.SSHHostKeySHA256 == "" {
+		_ = a.store.addAudit(Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: id,
+			ServiceName: next.Name, Action: "ssh-clear-host-key", Target: "ssh/" + next.SSHHost,
+			Result: "已清除已记录的 SSH 主机指纹，下次连接将重新记录"})
+	}
 	if old.Adapter != next.Adapter || !sameCredential(old, next) {
 		a.forgetPVE(id)
 		a.forgetFNOS(id)

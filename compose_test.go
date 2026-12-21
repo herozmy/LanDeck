@@ -145,7 +145,7 @@ func TestComposeDiscoverReadSavePullUpOverSSH(t *testing.T) {
 	var commands []string
 	var savedStdin string
 	validateFails := false
-	app.sshRun = func(_ context.Context, rec record, password, command string, stdin []byte) (string, error) {
+	app.sshRun = func(_ context.Context, rec record, password, command string, stdin []byte, maxOutput int) (string, error) {
 		if password != "root-secret" {
 			t.Fatalf("wrong ssh password %q", password)
 		}
@@ -155,7 +155,7 @@ func TestComposeDiscoverReadSavePullUpOverSSH(t *testing.T) {
 			return "/vol1/1000/appdata/myapp/docker-compose.yaml\n/vol1/1000/appdata/evil/../../etc/docker-compose.yaml\n", nil
 		case strings.HasPrefix(command, "cat -- "):
 			return composeContent, nil
-		case strings.HasPrefix(command, "cat > "):
+		case strings.Contains(command, "cat > "):
 			savedStdin = string(stdin)
 			return "", nil
 		case strings.Contains(command, "config -q"):
@@ -230,5 +230,82 @@ func TestComposeDiscoverReadSavePullUpOverSSH(t *testing.T) {
 		if !found[action] {
 			t.Fatalf("missing audit %s: %+v", action, audits)
 		}
+	}
+}
+
+func TestSSHClearHostKeySameTarget(t *testing.T) {
+	app, rec := composeFixture(t)
+	rec.SSHHostKeySHA256 = "SHA256:oldfingerprint"
+	_ = app.store.update(func(st *state) error { st.Services[rec.ID] = rec; return nil })
+	h := app.routes(nil)
+	edit := map[string]any{
+		"name": "飞牛", "url": "http://10.0.0.2:5666", "probe_type": "http",
+		"adapter_type": "fnos", "auth_mode": "password",
+		"ssh_host": "10.0.0.2", "ssh_port": 22, "ssh_user": "root",
+	}
+	// Same target without explicit clear keeps the pinned fingerprint.
+	request(t, h, "PUT", "/api/services/nas-1", edit, 200)
+	got, _ := app.store.get("nas-1")
+	if got.SSHHostKeySHA256 != "SHA256:oldfingerprint" || !got.HasSSHPassword {
+		t.Fatalf("fingerprint/password not kept: %+v", got.Service)
+	}
+	// Explicit clear forgets the fingerprint, keeps the password, audits.
+	edit["ssh_clear_host_key"] = true
+	request(t, h, "PUT", "/api/services/nas-1", edit, 200)
+	got, _ = app.store.get("nas-1")
+	if got.SSHHostKeySHA256 != "" || !got.HasSSHPassword {
+		t.Fatalf("fingerprint not cleared or password lost: %+v", got.Service)
+	}
+	found := false
+	for _, entry := range app.store.state.Audit {
+		if entry.Action == "ssh-clear-host-key" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("clear host key not audited")
+	}
+}
+
+func TestComposeFileSizeBoundaries(t *testing.T) {
+	// cappedBuffer: exactly at limit is intact, one byte over is flagged.
+	buf := &cappedBuffer{limit: composeMaxFileSize}
+	chunk := make([]byte, 64<<10)
+	for written := 0; written < composeMaxFileSize; written += len(chunk) {
+		if _, err := buf.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if buf.truncated || buf.buf.Len() != composeMaxFileSize {
+		t.Fatalf("exact limit: truncated=%v len=%d", buf.truncated, buf.buf.Len())
+	}
+	if _, err := buf.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if !buf.truncated || buf.buf.Len() != composeMaxFileSize {
+		t.Fatalf("over limit: truncated=%v len=%d", buf.truncated, buf.buf.Len())
+	}
+	// readRemoteCompose: >256KB up to 1MB returns complete content;
+	// over 1MB is an explicit error, never truncated content.
+	app, rec := composeFixture(t)
+	big := strings.Repeat("#", 512<<10) + "\n"
+	app.sshRun = func(_ context.Context, _ record, _, _ string, _ []byte, maxOutput int) (string, error) {
+		if maxOutput != composeMaxFileSize {
+			t.Fatalf("read limit = %d, want %d", maxOutput, composeMaxFileSize)
+		}
+		return big, nil
+	}
+	content, err := app.readRemoteCompose(context.Background(), rec, "root-secret",
+		"/vol1/1000/appdata/myapp/docker-compose.yaml")
+	if err != nil || string(content) != big {
+		t.Fatalf("512KB read: err=%v len=%d", err, len(content))
+	}
+	app.sshRun = func(_ context.Context, _ record, _, _ string, _ []byte, _ int) (string, error) {
+		return strings.Repeat("#", composeMaxFileSize+1), nil
+	}
+	if _, err := app.readRemoteCompose(context.Background(), rec, "root-secret",
+		"/vol1/1000/appdata/myapp/docker-compose.yaml"); err == nil ||
+		!strings.Contains(err.Error(), "拒绝") {
+		t.Fatalf("over 1MB not refused: %v", err)
 	}
 }

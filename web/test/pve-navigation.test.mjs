@@ -1974,7 +1974,7 @@ test('compose tab explains when manager is disabled', async t => {
 
 test('fnOS service form carries SSH config for compose management', async t => {
   const service = { ...nasService, ssh_host: '10.0.0.2', ssh_port: 22, ssh_user: 'root',
-    ssh_compose_root: '/vol1/1000/appdata', has_ssh_password: true };
+    ssh_compose_root: '/vol1/1000/appdata', has_ssh_password: true, ssh_host_key_sha256: 'SHA256:testfingerprint' };
   const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [service],
     extraFNOS: () => ({ data: nasDashboard }) });
   await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
@@ -1989,6 +1989,11 @@ test('fnOS service form carries SSH config for compose management', async t => {
   assert.equal(input('SSH 密码').value, '');
   assert.equal(input('SSH 密码').placeholder, '已保存，留空沿用');
   assert.equal(input('Compose 根目录').value, '/vol1/1000/appdata');
+  assert.match(box.textContent, /已记录的主机指纹：SHA256:testfingerprint/);
+  const clearKey = [...box.querySelectorAll('label')]
+    .find(l => l.textContent.includes('清除已记录的主机指纹')).querySelector('input');
+  clearKey.click();
+  await until(() => box.textContent.includes('中间人攻击'), 'clear fingerprint warning');
   setField(window, input('SSH 端口'), '2222');
   button(document.querySelector('dialog'), '保存服务').click();
   await until(() => calls.some(c => c.method === 'PUT' && c.url === '/api/services/nas-1'), 'service saved');
@@ -1996,4 +2001,5 @@ test('fnOS service form carries SSH config for compose management', async t => {
   assert.equal(payload.ssh_port, 2222);
   assert.equal(payload.ssh_user, 'root');
   assert.equal(payload.ssh_password, undefined);
+  assert.equal(payload.ssh_clear_host_key, true);
 });
