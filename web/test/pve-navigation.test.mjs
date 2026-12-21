@@ -15,7 +15,7 @@ const testServices = [
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
 function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth = 1024, initialStorage = {},
-  extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
+  extraPVE, extraFNOS, extraROS, extraCompose, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
   t.after(() => window.close());
@@ -125,6 +125,8 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
         throw new window.Error('临时连接失败');
       }
       data = { host, guests };
+    } else if (extraCompose && url.includes('/compose/')) {
+      ({ data, status = 200 } = extraCompose({ url, method, payload }));
     } else if (extraFNOS && (url.includes('/fnos/') || url === '/api/fnos/test')) {
       ({ data, status = 200 } = extraFNOS({ url, method, payload }));
     } else if (extraROS && url.includes('/ros/')) {
@@ -1920,4 +1922,84 @@ test('mobile container card opens bottom action sheet with large actions', async
   assert.ok(!button(sheet, '解除核心锁定').disabled);
   button(sheet, '取消').click();
   await until(() => !document.querySelector('.action-sheet'), 'sheet closes');
+});
+
+test('compose tab edits, saves with validation, pulls and deploys', async t => {
+  let content = 'services:\n  web:\n    image: nginx:alpine\n';
+  const project = { id: 'p1', name: 'myapp', path: '/appdata/myapp/docker-compose.yaml',
+    dir: '/appdata/myapp', services: ['web'], locked_containers: ['web-1'] };
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService],
+    extraFNOS: () => ({ data: nasDashboard }),
+    extraCompose: ({ url, method, payload }) => {
+      if (url.endsWith('/compose/projects')) return { data: { enabled: true, projects: [project] } };
+      if (url.includes('/compose/file') && method === 'GET') return { data: { project, content } };
+      if (url.endsWith('/compose/file') && method === 'PUT') { content = payload.content; return { data: { saved: true } }; }
+      if (url.endsWith('/compose/pull')) return { data: { ok: true, output: 'web Pulled' } };
+      if (url.endsWith('/compose/up')) return { data: { ok: true, output: 'Container web-1 Started' } };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
+  button(document, 'Compose').click();
+  await until(() => document.querySelector('.compose-text')?.value.includes('nginx:alpine'), 'compose loaded');
+  const panel = document.querySelector('.compose-manager');
+  assert.match(panel.textContent, /核心锁定：web-1/);
+  assert.ok(button(panel, 'Pull 拉取镜像'));
+  setField(window, panel.querySelector('.compose-text'), content.replace('alpine', '1.27'));
+  await until(() => panel.textContent.includes('有未保存修改'), 'dirty note');
+  assert.ok(button(panel, 'Pull 拉取镜像').disabled);
+  button(panel, '保存（先校验） *').click();
+  await until(() => panel.textContent.includes('校验通过，已保存'), 'saved with validation');
+  button(panel, 'Pull 拉取镜像').click();
+  await until(() => document.querySelector('dialog h2')?.textContent === '确认Pull 拉取镜像', 'pull confirm');
+  assert.match(document.querySelector('dialog').textContent, /核心锁定容器（web-1）/);
+  button(document.querySelector('dialog'), '确认执行').click();
+  await until(() => panel.querySelector('.compose-output')?.textContent.includes('web Pulled'), 'pull output');
+  button(panel, '启动部署 up -d').click();
+  await until(() => document.querySelector('dialog h2')?.textContent === '确认启动部署', 'up confirm');
+  button(document.querySelector('dialog'), '确认执行').click();
+  await until(() => panel.querySelector('.compose-output')?.textContent.includes('Started'), 'up output');
+  assert.deepEqual(JSON.parse(calls.find(c => c.url.endsWith('/compose/up')).body),
+    { project: 'p1', confirmed: true });
+});
+
+test('compose tab explains when manager is disabled', async t => {
+  const { document } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService],
+    extraFNOS: () => ({ data: nasDashboard }),
+    extraCompose: () => ({ data: { error: '尚未配置 SSH：请先在该飞牛服务的配置中填写 SSH 账号和密码' }, status: 403 }) });
+  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
+  button(document, 'Compose').click();
+  await until(() => document.querySelector('.compose-disabled')?.textContent.includes('尚未配置 SSH'), 'disabled note');
+  assert.match(document.querySelector('.compose-disabled').textContent, /加密存储/);
+});
+
+test('fnOS service form carries SSH config for compose management', async t => {
+  const service = { ...nasService, ssh_host: '10.0.0.2', ssh_port: 22, ssh_user: 'root',
+    ssh_compose_root: '/vol1/1000/appdata', has_ssh_password: true, ssh_host_key_sha256: 'SHA256:testfingerprint' };
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [service],
+    extraFNOS: () => ({ data: nasDashboard }) });
+  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
+  button(document, '配置').click();
+  await until(() => document.querySelector('.ssh-box'), 'ssh box rendered');
+  const box = document.querySelector('.ssh-box');
+  assert.match(box.textContent, /SSH（可选，用于 Docker Compose 管理）/);
+  assert.match(box.textContent, /加密存储、不回显/);
+  const input = name => [...box.querySelectorAll('label')].find(l => l.textContent.startsWith(name)).querySelector('input');
+  assert.equal(input('SSH 主机').value, '10.0.0.2');
+  assert.equal(input('SSH 用户名').value, 'root');
+  assert.equal(input('SSH 密码').value, '');
+  assert.equal(input('SSH 密码').placeholder, '已保存，留空沿用');
+  assert.equal(input('Compose 根目录').value, '/vol1/1000/appdata');
+  assert.match(box.textContent, /已记录的主机指纹：SHA256:testfingerprint/);
+  const clearKey = [...box.querySelectorAll('label')]
+    .find(l => l.textContent.includes('清除已记录的主机指纹')).querySelector('input');
+  clearKey.click();
+  await until(() => box.textContent.includes('中间人攻击'), 'clear fingerprint warning');
+  setField(window, input('SSH 端口'), '2222');
+  button(document.querySelector('dialog'), '保存服务').click();
+  await until(() => calls.some(c => c.method === 'PUT' && c.url === '/api/services/nas-1'), 'service saved');
+  const payload = JSON.parse(calls.find(c => c.method === 'PUT').body);
+  assert.equal(payload.ssh_port, 2222);
+  assert.equal(payload.ssh_user, 'root');
+  assert.equal(payload.ssh_password, undefined);
+  assert.equal(payload.ssh_clear_host_key, true);
 });

@@ -33,21 +33,33 @@ type Service struct {
 	AuthMode      string       `json:"auth_mode,omitempty"`
 	HasCredential bool         `json:"has_credential"`
 	Probe         *ProbeResult `json:"probe,omitempty"`
+	// Optional SSH access for fnOS Compose management. The password itself
+	// is never exposed; only whether one is saved.
+	SSHHost          string `json:"ssh_host,omitempty"`
+	SSHPort          int    `json:"ssh_port,omitempty"`
+	SSHUser          string `json:"ssh_user,omitempty"`
+	SSHComposeRoot   string `json:"ssh_compose_root,omitempty"`
+	HasSSHPassword   bool   `json:"has_ssh_password,omitempty"`
+	SSHHostKeySHA256 string `json:"ssh_host_key_sha256,omitempty"`
 }
 
 type serviceInput struct {
 	Service
-	TokenID     string `json:"token_id"`
-	TokenSecret string `json:"token_secret"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	OTP         string `json:"otp"`
+	TokenID         string `json:"token_id"`
+	TokenSecret     string `json:"token_secret"`
+	Username        string `json:"username"`
+	Password        string `json:"password"`
+	OTP             string `json:"otp"`
+	SSHPassword     string `json:"ssh_password"`
+	SSHClear        bool   `json:"ssh_clear_password"`
+	SSHClearHostKey bool   `json:"ssh_clear_host_key"`
 }
 
 type record struct {
 	Service
-	Credential []byte `json:"credential,omitempty"`
-	Revision   string `json:"revision"`
+	Credential  []byte `json:"credential,omitempty"`
+	SSHPassword []byte `json:"ssh_password_ciphertext,omitempty"`
+	Revision    string `json:"revision"`
 }
 
 type credential struct {
@@ -368,4 +380,21 @@ func (s *store) completeAudit(id, result string) error {
 func sameCredential(a, b record) bool {
 	return a.URL == b.URL && a.Insecure == b.Insecure &&
 		a.AuthMode == b.AuthMode && bytes.Equal(a.Credential, b.Credential)
+}
+
+// SSH password ciphertext is bound to the service and its SSH target, so
+// editing state.json to point at another host/user makes it undecryptable
+// instead of silently sending the saved root password elsewhere.
+func sshCredentialContext(r record) []byte {
+	return []byte("v1-ssh\x00" + r.ID + "\x00" + r.SSHHost + "\x00" +
+		fmt.Sprint(r.SSHPort) + "\x00" + r.SSHUser)
+}
+
+func (s *store) encryptSSHPassword(r record, password string) ([]byte, error) {
+	return s.aead.Seal(nil, nil, []byte(password), sshCredentialContext(r)), nil
+}
+
+func (s *store) decryptSSHPassword(r record) (string, error) {
+	plain, err := s.aead.Open(nil, nil, r.SSHPassword, sshCredentialContext(r))
+	return string(plain), err
 }

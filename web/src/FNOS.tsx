@@ -4,6 +4,7 @@ import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, 
 import { AuditLog, Freshness, lockTitle, Meter, percent, Spinner, uptime } from './PVE';
 import { Modal } from './ServiceForm';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from './ui';
+import { ComposeManager } from './Compose';
 
 const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
   start: '启动', restart: '重启', stop: '停止', lock: '锁定', unlock: '解锁',
@@ -67,7 +68,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton, palett
   const [operationError, setOperationError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'storage' | 'docker'>('storage');
+  const [tab, setTab] = useState<'storage' | 'docker' | 'compose'>('storage');
   const [filter, setFilter] = useState<(typeof filters)[number][0]>('all');
   const [search, setSearch] = useState('');
   const [pendingRows, setPendingRows] = useState<Record<string, string>>({});
@@ -241,8 +242,10 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton, palett
     <div className="tabs pve-view-tabs" role="group" aria-label="NAS 视图">
       <button className={'tab ' + (tab === 'storage' ? 'active' : '')} aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>存储池与磁盘</button>
       <button className={'tab ' + (tab === 'docker' ? 'active' : '')} aria-pressed={tab === 'docker'} onClick={() => setTab('docker')}>Docker 容器</button>
+      <button className={'tab ' + (tab === 'compose' ? 'active' : '')} aria-pressed={tab === 'compose'} onClick={() => setTab('compose')}>Compose</button>
     </div>
-    {!data ? <p className="empty compact" role="status">{error ? '暂时无法读取 NAS 状态' : '正在读取 NAS 状态…'}</p> :
+    {tab === 'compose' ? <ComposeManager service={service} toast={toast} refreshAudit={refreshAudit} /> :
+    !data ? <p className="empty compact" role="status">{error ? '暂时无法读取 NAS 状态' : '正在读取 NAS 状态…'}</p> :
       tab === 'storage' ? <>
         <h2 className="fnos-section-title">存储池</h2>
         {warn(warnings.storage)}{warn(warnings.pool_state)}

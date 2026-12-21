@@ -278,8 +278,9 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
   }, []);
 
   function payload(): Omit<ServiceDraft, 'sort_order'> {
-    const { token_id, token_secret, username, password, otp, sort_order, ...service } = value;
-    if (ros || fnos) return { ...service, auth_mode: 'password', username, password, ...(fnos ? { otp } : {}) };
+    const { token_id, token_secret, username, password, otp, sort_order, ssh_password, ssh_clear_password, ssh_clear_host_key, ...service } = value;
+    if (fnos) return { ...service, auth_mode: 'password', username, password, otp, ssh_password, ssh_clear_password, ssh_clear_host_key };
+    if (ros) return { ...service, auth_mode: 'password', username, password };
     if (!pve) return service;
     return mode === 'token' ? { ...service, auth_mode: mode, token_id, token_secret } : { ...service, auth_mode: mode, username, password };
   }
@@ -412,6 +413,36 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
               </div>
               <label className="check mt-2"><input type="checkbox" checked={value.insecure_skip_verify}
                 onChange={e => update('insecure_skip_verify', e.target.checked)} />跳过自签 TLS 证书校验</label>
+              {fnos && <div className="ssh-box">
+                <h4>SSH（可选，用于 Docker Compose 管理）</h4>
+                <div className="grid-2">
+                  <label>SSH 主机<input className="mono" autoComplete="off" placeholder="默认取内网访问地址的主机"
+                    value={value.ssh_host ?? ''} onChange={e => update('ssh_host', e.target.value)} /></label>
+                  <label>SSH 端口<input type="number" min={1} max={65535} placeholder="22"
+                    value={value.ssh_port ?? ''} onChange={e => update('ssh_port', e.target.value ? Number(e.target.value) : undefined)} /></label>
+                  <label>SSH 用户名<input autoComplete="off" placeholder="root"
+                    value={value.ssh_user ?? ''} onChange={e => update('ssh_user', e.target.value)} /></label>
+                  <label>SSH 密码<input type="password" autoComplete="new-password"
+                    placeholder={'has_ssh_password' in initial && initial.has_ssh_password ? '已保存，留空沿用' : '填写后启用 Compose 管理'}
+                    value={value.ssh_password ?? ''} onChange={e => update('ssh_password', e.target.value)} /></label>
+                  <label className="col-span-full">Compose 根目录<input className="mono" autoComplete="off" placeholder="/vol1/1000/appdata"
+                    value={value.ssh_compose_root ?? ''} onChange={e => update('ssh_compose_root', e.target.value)} /></label>
+                </div>
+                {'has_ssh_password' in initial && initial.has_ssh_password &&
+                  <label className="check mt-2"><input type="checkbox" checked={!!value.ssh_clear_password}
+                    onChange={e => update('ssh_clear_password', e.target.checked)} />清除已保存的 SSH 密码（停用 Compose 管理）</label>}
+                {'ssh_host_key_sha256' in initial && initial.ssh_host_key_sha256 && <>
+                  <p className="note-right mt-2 mono">已记录的主机指纹：{initial.ssh_host_key_sha256}</p>
+                  <label className="check mt-1"><input type="checkbox" checked={!!value.ssh_clear_host_key}
+                    onChange={e => update('ssh_clear_host_key', e.target.checked)} />
+                    清除已记录的主机指纹（下次连接重新记录）</label>
+                  {value.ssh_clear_host_key &&
+                    <p className="note-right mt-1">警告：仅在确认飞牛重装/换机导致指纹变化时清除；若指纹变化源于中间人攻击，清除后 LanDeck 会信任攻击者主机并发送 SSH 密码。清除动作会记入审计日志。</p>}
+                </>}
+                <p className="note-right mt-1">SSH 密码加密存储、不回显；填写后 LanDeck 将能以该账号（通常 root）
+                  通过 SSH 在飞牛上编辑 Compose、拉取镜像和启动部署。主机密钥首次连接时记录指纹，变化将拒绝连接。
+                  仅限可信局域网使用。</p>
+              </div>}
               {ros && <ROSGuide expanded={!value.id} url={value.url} password={value.password} fill={(username, password) => {
                 setValue(current => ({ ...current, username, password }));
                 setError(''); setResult(undefined);

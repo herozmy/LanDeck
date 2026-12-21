@@ -15,9 +15,18 @@ export interface ServiceDraft {
   username?: string;
   password?: string;
   otp?: string;
+  ssh_host?: string;
+  ssh_port?: number;
+  ssh_user?: string;
+  ssh_compose_root?: string;
+  ssh_password?: string;
+  ssh_clear_password?: boolean;
+  ssh_clear_host_key?: boolean;
+  has_ssh_password?: boolean;
+  ssh_host_key_sha256?: string;
 }
 
-export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp'> {
+export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp' | 'ssh_password' | 'ssh_clear_password' | 'ssh_clear_host_key'> {
   id: string;
   has_credential: boolean;
   probe?: { status: 'online' | 'offline'; http_status?: number; latency_ms: number; checked_at: string };
@@ -65,11 +74,12 @@ export const formatTime = (time: string) => new Intl.DateTimeFormat('zh-CN', {
 }).format(new Date(time));
 
 const requestTimeoutMs = 30_000;
-export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal,
+  timeoutMs = requestTimeoutMs): Promise<T> {
   // Batch-A robustness: a hung request must not lock the UI forever.
   const controller = new AbortController();
   let timedOut = false;
-  const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, requestTimeoutMs);
+  const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   const forwardAbort = () => controller.abort();
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener('abort', forwardAbort, { once: true });
@@ -81,11 +91,15 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => null);
-      throw new Error(payload?.error || '请求失败（HTTP ' + response.status + '）');
+      const error = new Error(payload?.error || '请求失败（HTTP ' + response.status + '）') as
+        Error & { payload?: unknown; status?: number };
+      error.payload = payload;
+      error.status = response.status;
+      throw error;
     }
     return response.status === 204 ? undefined as T : response.json() as Promise<T>;
   } catch (e) {
-    if (timedOut) throw new Error('请求超时（30 秒），请检查网络或服务状态后重试');
+    if (timedOut) throw new Error('请求超时（' + Math.round(timeoutMs / 1000) + ' 秒），请检查网络或服务状态后重试');
     throw e;
   } finally {
     window.clearTimeout(timer);
@@ -171,3 +185,9 @@ export interface ROSDashboard extends ROSTraffic {
   routes: ROSRow[]; leases: ROSRow[]; peers: ROSRow[];
   firewall: Record<'filter' | 'nat' | 'mangle', ROSRow[]>; logs: ROSRow[];
 }
+
+export interface ComposeProject {
+  id: string; name: string; path: string; dir: string;
+  services: string[]; locked_containers?: string[];
+}
+export interface ComposeRunResult { ok: boolean; output: string; error?: string }
