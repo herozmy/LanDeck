@@ -710,19 +710,30 @@ input::placeholder { color: var(--text-3); }
 .compose-manager { display: grid; gap: 12px; min-width: 0; }
 .compose-toolbar { align-items: center; flex-wrap: wrap; min-width: 0; }
 .compose-project-picker { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); min-width: 0; }
-.compose-project-picker select { max-width: min(520px, 80vw); min-width: 0; padding: 8px 10px; border-radius: 10px;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
+.compose-project-picker select { max-width: min(520px, 80vw); min-width: 0; height: 44px; min-height: 44px;
+  /* No block padding: global select line-height + block padding clipped text on iOS. */
+  padding: 0 30px 0 11px; line-height: normal; font-size: 14px;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
 .compose-meta { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
 /* Fixed-height editor: long files scroll inside instead of stretching the page.
    The gutter must not size the box (it holds every line number). */
 .compose-editor { display: flex; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
   background: var(--surface-2); height: min(60dvh, 560px); min-height: 320px; min-width: 0; }
-.compose-gutter { margin: 0; padding: 12px 8px; text-align: right; color: var(--text-2); opacity: .65;
-  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; user-select: none;
-  border-right: 1px solid var(--border); flex: none; }
-.compose-text { flex: 1; min-width: 0; height: 100%; padding: 12px; border: none; resize: none; overflow: auto;
-  background: transparent; color: var(--text); outline: none;
-  font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+/* Gutter and textarea MUST share font-size, line-height and padding-top exactly.
+   iOS Safari text autosizing inflates textarea text but not the gutter <pre>,
+   which shifted content ~1 line against the numbers; pin text-size-adjust. */
+.compose-gutter, .compose-text {
+  margin: 0; padding-top: 12px; padding-bottom: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px; line-height: 20px; letter-spacing: 0;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+}
+.compose-gutter { padding-left: 8px; padding-right: 8px; text-align: right; color: var(--text-2); opacity: .65;
+  overflow: hidden; user-select: none; border-right: 1px solid var(--border); flex: none; }
+.compose-text { flex: 1; min-width: 0; height: 100%; padding-left: 12px; padding-right: 12px;
+  border: none; border-radius: 0; resize: none; overflow: auto; -webkit-appearance: none; appearance: none;
+  background: transparent; color: var(--text); outline: none; white-space: pre; }
 .compose-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .compose-actions .btn { min-height: 44px; }
 .compose-output { margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px;
@@ -731,9 +742,11 @@ input::placeholder { color: var(--text-3); }
 @media (max-width: 767px) {
   .compose-toolbar { display: grid; gap: 8px; }
   .compose-project-picker { display: grid; gap: 6px; }
-  .compose-project-picker select { width: 100%; max-width: none; min-height: 44px; }
+  .compose-project-picker select { width: 100%; max-width: none; height: 48px; min-height: 48px; font-size: 15px; }
   .compose-editor { height: 50dvh; min-height: 280px; }
-  .compose-text, .compose-gutter { font-size: 12.5px; }
+  /* 13px/20px on mobile too: gutter and text stay in lockstep. iOS may zoom
+     on focus (<16px); accepted over a misaligned gutter or disabled zoom. */
+  .compose-text, .compose-gutter { font-size: 13px; line-height: 20px; }
   .compose-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .compose-actions .btn { width: 100%; justify-content: center; }
   .compose-actions .note-right { grid-column: 1 / -1; }
