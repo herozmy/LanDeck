@@ -21,6 +21,11 @@ export function ComposeManager({ service, toast, refreshAudit }: {
   const [busy, setBusy] = useState('');
   const [confirm, setConfirm] = useState<{ action: Action; locked: string[] }>();
   const gutter = useRef<HTMLPreElement>(null);
+  const outputBox = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const box = outputBox.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [output]);
   const project = projects?.find(p => p.id === selected);
   const dirty = content !== saved;
 
@@ -155,7 +160,7 @@ export function ComposeManager({ service, toast, refreshAudit }: {
       <button className="btn" disabled={!!busy} onClick={() => void ps()}>容器状态 ps</button>
       {dirty && <span className="note-right">有未保存修改，保存后才能 Pull / 部署</span>}
     </div>
-    {output && <pre className="compose-output" aria-label="命令输出">{output}</pre>}
+    {output && <pre className="compose-output" ref={outputBox} aria-label="命令输出">{output}</pre>}
     {confirm && project && <Modal small title={'确认' + actionNames[confirm.action]} close={() => setConfirm(undefined)}>
       <div className="modal-body">
         <p>项目 <strong>{project.name}</strong>（{project.dir}）</p>

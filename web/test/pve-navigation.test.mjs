@@ -2003,3 +2003,14 @@ test('fnOS service form carries SSH config for compose management', async t => {
   assert.equal(payload.ssh_password, undefined);
   assert.equal(payload.ssh_clear_host_key, true);
 });
+
+test('compose editor and output scroll internally on mobile', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.compose-editor \{[^}]*height: min\(60dvh, 560px\)/);
+  assert.match(css, /\.compose-text \{[^}]*height: 100%[^}]*overflow: auto/);
+  assert.match(css, /\.compose-output \{[^}]*max-height: 320px; overflow: auto/);
+  const mobile = css.slice(css.indexOf('.compose-output { max-height: 40dvh'));
+  assert.match(css, /\.compose-editor \{ height: 50dvh; min-height: 280px; \}/);
+  assert.match(css, /\.compose-actions \{ display: grid; grid-template-columns: 1fr 1fr; \}/);
+  assert.ok(mobile.length > 0);
+});
