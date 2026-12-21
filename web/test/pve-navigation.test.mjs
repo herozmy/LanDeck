@@ -2014,3 +2014,13 @@ test('compose editor and output scroll internally on mobile', () => {
   assert.match(css, /\.compose-actions \{ display: grid; grid-template-columns: 1fr 1fr; \}/);
   assert.ok(mobile.length > 0);
 });
+
+test('compose gutter and text share metrics so line numbers align on iOS', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  // One shared rule pins font-size/line-height/padding-top for both columns.
+  assert.match(css, /\.compose-gutter, \.compose-text \{[^}]*padding-top: 12px;[^}]*font-size: 13px; line-height: 20px;[^}]*-webkit-text-size-adjust: 100%/);
+  assert.match(css, /\.compose-text, \.compose-gutter \{ font-size: 13px; line-height: 20px; \}/);
+  // Select must not combine block padding with a fixed line-height (clipped text).
+  assert.match(css, /\.compose-project-picker select \{[^}]*padding: 0 30px 0 11px; line-height: normal;/);
+  assert.match(css, /\.compose-project-picker select \{ width: 100%; max-width: none; height: 48px; min-height: 48px;/);
+});
