@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, fnosPath, rosPath, formatLoadavg, formatTime, message, servicePath, type Audit, type DashboardData, type FNOSDashboard, type Node, type OverviewWidget, type ROSDashboard, type ROSTraffic,
   type Service, type SystemInfo, type Usage, type WidgetKind } from './api';
-import { auditActionLabel, Meter, percent, uptime } from './PVE';
+import { auditActionLabel, Freshness, Meter, percent, uptime } from './PVE';
 import { Modal } from './ServiceForm';
 import { nasBytes, poolUsage } from './FNOS';
 import { rosBytes, rosOnlineLeases, rosRate, rosTemperature, rosUsage, withROSTraffic } from './ROS';
@@ -71,7 +71,7 @@ function resolveService(widget: OverviewWidget, services: Service[], defaultPVE?
     : isPVE(widget.kind) ? defaultPVE : undefined;
 }
 
-type Feed = { node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string };
+export type Feed = { node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string; updatedAt?: number };
 type Source = [type: 'node' | 'audit' | 'fnos' | 'ros', id: string, node?: string];
 const sourceKey = (source: Source) => JSON.stringify(source);
 
@@ -98,7 +98,12 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
     let pending = false;
     const busyRouters = new Set<string>();
     function publish(key: string, value: Feed) {
-      if (!signal.aborted) setFeeds(current => ({ ...current, [key]: value }));
+      if (signal.aborted) return;
+      // Keep the last good payload on error so cards show stale data with a
+      // freshness note instead of blanking out.
+      setFeeds(current => ({ ...current, [key]: value.error
+        ? { ...current[key], ...value }
+        : { ...current[key], ...value, error: undefined, updatedAt: Date.now() } }));
     }
     async function refresh() {
       if (pending) return;
@@ -185,6 +190,15 @@ function size(bytes: number) {
   return (bytes / unit).toFixed(1).replace(/\.0$/, '') + ' ' + label;
 }
 
+function WidgetLoading({ text }: { text: string }) {
+  return <div className="widget-loading" role="status">
+    <span className="widget-status">{text}</span>
+    <span className="skeleton-bar" aria-hidden="true" />
+    <span className="skeleton-bar short" aria-hidden="true" />
+    <span className="skeleton-bar" aria-hidden="true" />
+  </div>;
+}
+
 function WidgetUsage({ label, usage, color }: { label: string; usage?: Usage; color?: string }) {
   return <div className="widget-metric">
     <div><span>{label}</span><strong>{usage?.total ? size(usage.used) + ' / ' + size(usage.total) : '—'}</strong></div>
@@ -240,9 +254,9 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
         <WidgetUsage usage={system.disk} label="数据存储" />
         <div className="widget-metric"><div><span>平均探测延迟</span><strong>{latency}</strong></div></div>
       </div>
-      {systemError && <p className="widget-status">本机信息刷新失败 · {systemError}</p>}
-    </> : <p className="widget-status">{systemError ? '本机信息读取失败 · ' + systemError : '正在读取本机信息…'}</p>;
-  } else if (feed?.error) {
+      <p className="widget-status"><Freshness at={system.collected_at} error={systemError || undefined} /></p>
+    </> : <>{systemError ? <p className="widget-status">本机信息读取失败 · {systemError}</p> : <WidgetLoading text="正在读取本机信息…" />}</>;
+  } else if (feed?.error && !feed.dashboard && !feed.nas && !feed.router && !feed.audit) {
     content = <p className="widget-status" role="status">{feed.error}</p>;
   } else if (isAudit(kind)) {
     const nodeName = widget.node || node?.node;
@@ -251,12 +265,12 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
     content = <>
       {entries?.length ? <ul className="widget-rows widget-audit">{entries.map(entry => <li key={entry.id}>
         <time dateTime={entry.time}>{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)} · {entry.result}
-      </li>)}</ul> : <p className="widget-status">{entries ? '暂无操作记录' : '正在读取日志…'}</p>}
+      </li>)}</ul> : entries ? <p className="widget-status">暂无操作记录</p> : <WidgetLoading text="正在读取日志…" />}
     </>;
   } else if (ros) {
     const router = feed?.router;
     if (!router) {
-      content = <p className="widget-status">{service?.has_credential ? '正在读取 RouterOS…' : 'RouterOS 尚未配置凭证'}</p>;
+      content = service?.has_credential ? <WidgetLoading text="正在读取 RouterOS…" /> : <p className="widget-status">RouterOS 尚未配置凭证</p>;
     } else if (kind === 'ros_host') {
       const { resource } = router.system;
       const memory = rosUsage(resource, 'total-memory', 'free-memory');
@@ -265,7 +279,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
         <div className="widget-metric"><div><span>CPU</span><strong>{resource['cpu-load'] ? resource['cpu-load'] + '%' : '—'}</strong></div></div>
         <div className="widget-metric"><div><span>内存</span><strong>{memory ? nasBytes(memory.used) + ' / ' + nasBytes(memory.total) : '—'}</strong></div>
           {memory && <Meter label="RouterOS 内存" value={memory.used / memory.total} color="amber" />}</div>
-        <div className="widget-metric"><div><span>温度</span><strong>{rosTemperature(router.system) ?? '—'}</strong></div></div>
+        {rosTemperature(router.system) && <div className="widget-metric"><div><span>温度</span><strong>{rosTemperature(router.system)}</strong></div></div>}
       </div>;
     } else if (kind === 'ros_ifaces') {
       const warning = router.warnings.find(item => item === '无法读取 /interface');
@@ -311,7 +325,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
   } else if (fnos) {
     const nas = feed?.nas;
     if (!nas) {
-      content = <p className="widget-status">{service?.has_credential ? '正在读取飞牛 NAS…' : '飞牛 NAS 尚未配置凭证'}</p>;
+      content = service?.has_credential ? <WidgetLoading text="正在读取飞牛 NAS…" /> : <p className="widget-status">飞牛 NAS 尚未配置凭证</p>;
     } else if (kind === 'fnos_host') {
       const { cpu_usage, cpu_temp, cpu_cores, loadavg, memory, uptime_seconds } = nas.host;
       sublineDetail = uptime_seconds == null ? undefined : '运行 ' + uptime(uptime_seconds);
@@ -363,7 +377,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
   } else if (!service?.has_credential) {
     content = <p className="widget-status">PVE 服务尚未配置凭证</p>;
   } else if (!host || !dashboard) {
-    content = <p className="widget-status">正在读取 PVE 节点…</p>;
+    content = <WidgetLoading text="正在读取 PVE 节点…" />;
   } else if (kind === 'pve_node') {
     subline = '运行 ' + uptime(host.uptime);
     content = <div className="widget-metrics">
@@ -407,6 +421,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
     {content}
     {((fnos || ros) && service || pveConsole && service || isAudit(kind)) && <footer className="widget-footer">
       {footerSummary && <span className="widget-status">{footerSummary}</span>}
+      <Freshness at={feed?.nas?.collected_at ?? feed?.updatedAt} error={feed?.error} />
       {ros && service ? <button className="op-btn link-tone" onClick={() => openROS(service.id)}>RouterOS 控制 →</button> : fnos && service ? <button className="op-btn link-tone" onClick={() => openFNOS(service.id)}>NAS 控制 →</button> : pveConsole && service
         ? <button className="op-btn link-tone" onClick={() => openPVE(service.id)}>进入控制台 →</button>
         : <button className="op-btn link-tone" aria-haspopup="dialog" onClick={openAudit}>查看全部 →</button>}

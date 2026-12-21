@@ -38,7 +38,7 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
   };
   window.clearTimeout = id => { if (id < 0) deadlines.delete(id); else nativeClear(id); };
   Object.defineProperty(window, 'innerWidth', { value: viewportWidth, writable: true });
-  window.matchMedia = () => ({ matches: false });
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLElement.prototype.setPointerCapture = function () {};
 
@@ -184,7 +184,9 @@ test('overview lists services in order, keeps system polling and opens audit fro
   await until(() => system()?.textContent.includes('10%') && document.querySelectorAll('.service-card').length === 2,
     'system information and all services loaded');
   const shell = document.querySelector('.home-shell');
-  assert.equal(system().nextElementSibling, shell);
+  assert.equal(system().parentElement, shell);
+  assert.ok(shell.querySelector('.health-bar'));
+  assert.ok(shell.querySelector('.health-bar').compareDocumentPosition(system()) & 4);
   assert.deepEqual([...system().querySelectorAll('.stat-k')].map(node => node.textContent), ['CPU 使用率', '内存使用', '数据存储', '服务巡检']);
   assert.deepEqual([...system().querySelectorAll('[role="meter"]')].map(node => node.getAttribute('aria-valuenow')), ['10', '25', '6', '0']);
   assert.match(document.querySelector('.page-heading .page-sub').textContent, /landeck-test · 192\.168\.1\.20 · 1 小时/);
@@ -202,7 +204,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(!document.querySelector('.sidebar, .mobile-nav'));
 
   const toolbar = document.querySelector('.topbar .service-actions');
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '调整布局']);
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['⌕搜索⌘K', '', '日志', '刷新服务', '调整布局']);
   assert.doesNotMatch(document.body.textContent, /首页展示区|已选 \d+ 项/);
   const theme = button(toolbar, '切换为深色主题');
   assert.equal(theme.title, theme.getAttribute('aria-label'));
@@ -236,7 +238,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   button(document.querySelector('.topbar'), '切换侧边栏').click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'header opens drawer');
   const drawer = document.querySelector('.sidebar-drawer');
-  button(drawer, '服务操作 ▴').click();
+  button(drawer, '服务操作').click();
   await until(() => drawer.querySelector('.sidebar-menu'), 'footer opens secondary menu');
   button(drawer, '＋ 增加服务').click();
   await until(() => document.querySelector('.service-modal[open] form'), 'secondary menu opens service form');
@@ -319,11 +321,12 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   const sidebar = document.querySelector('.sidebar');
   assert.equal(sidebar.querySelector('.brand-icon').textContent, 'LD');
   assert.equal(sidebar.querySelector('.brand-title').textContent, 'LanDeck');
-  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.textContent.trim()), ['总览', '＋ 增加服务']);
+  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '增加服务']);
+  assert.ok(sidebar.classList.contains('rail'));
   assert.ok(!sidebar.querySelector('.pill, .empty, .sidebar-row'));
   assert.doesNotMatch(sidebar.textContent, /暂无已添加服务|PVE 虚拟化|基础设施|影音下载|AP 与网络|其他/);
   assert.equal(sidebar.lastElementChild.className, 'sidebar-footer');
-  assert.equal(button(sidebar.lastElementChild, '＋ 增加服务').classList.contains('primary'), true);
+  assert.equal(button(sidebar.lastElementChild, '增加服务').classList.contains('primary'), true);
   assert.ok(!document.querySelector('.group-filter'));
 
   assert.ok(!document.querySelector('.mobile-nav'));
@@ -343,7 +346,7 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'drawer opens');
   const drawer = document.querySelector('.sidebar-drawer');
   assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(button(drawer, '总览').childElementCount, 0);
+  assert.equal(button(drawer, '总览').querySelector('.nav-label').textContent, '总览');
   assert.ok(!drawer.querySelector('.sidebar-row'));
   drawer.dispatchEvent(new window.Event('cancel', { cancelable: true }));
   await until(() => !document.querySelector('.sidebar-drawer'), 'Escape closes drawer');
@@ -354,7 +357,7 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   await until(() => !document.querySelector('.sidebar-drawer'), 'close button dismisses drawer');
   toggle.click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'drawer opens again');
-  button(document.querySelector('.sidebar-drawer .sidebar-footer'), '＋ 增加服务').click();
+  button(document.querySelector('.sidebar-drawer .sidebar-footer'), '增加服务').click();
   await until(() => document.querySelector('.service-modal[open] form'), 'drawer footer opens add-service form');
   assert.ok(!document.querySelector('.sidebar-drawer'));
   assert.deepEqual([...document.querySelector('.group-field select').options].map(option => option.value), ['']);
@@ -364,7 +367,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   const { document, window, calls } = fixture(t, '#/', { initialServices: [], initialGroups: ['既有分组'] });
   await until(() => document.querySelector('.sidebar'), 'sidebar rendered');
   const sidebar = document.querySelector('.sidebar');
-  button(sidebar, '＋ 增加服务').click();
+  button(sidebar, '增加服务').click();
   const select = () => document.querySelector('.group-field select');
   await until(() => select()?.options.length === 2, 'existing group loaded');
   assert.equal(select().value, '');
@@ -381,7 +384,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   await until(() => select().value === '机房 / 光纤', 'group saved and selected');
   button(document.querySelector('.service-modal'), '关闭').click();
   await until(() => !document.querySelector('.service-modal'), 'first service form closed');
-  button(sidebar, '＋ 增加服务').click();
+  button(sidebar, '增加服务').click();
   await until(() => select()?.options.length === 3, 'reopened form fetches saved groups');
   assert.equal(select().value, '');
   assert.deepEqual([...select().options].map(option => option.value), ['', '既有分组', '机房 / 光纤']);
@@ -447,14 +450,14 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   assert.ok(!sidebar.querySelector('.drag-handle'));
   assert.ok(sidebar.querySelector('.sidebar-status .dot'));
   assert.doesNotMatch(sidebar.textContent, /已添加服务|编辑/);
-  assert.equal(button(sidebar, '总览').childElementCount, 0);
+  assert.equal(button(sidebar, '总览').querySelector('.rail-icon').textContent, '▦');
   assert.ok(sidebar.querySelector('.sidebar-services'));
   assert.ok(!sidebar.querySelector('.sidebar-service-meta, .sidebar-sort'));
-  const action = button(sidebar, '服务操作 ▴');
+  const action = button(sidebar, '服务操作');
   assert.equal(sidebar.querySelectorAll('.sidebar-footer button').length, 1);
   assert.equal(action.getAttribute('aria-expanded'), 'false');
   async function showMenu(scope) {
-    button(scope, '服务操作 ▴').click();
+    button(scope, '服务操作').click();
     await until(() => scope.querySelector('.sidebar-menu'), 'secondary menu opens');
     assert.deepEqual([...scope.querySelectorAll('.sidebar-menu button')].map(node => node.textContent),
       ['＋ 增加服务', '⇅ 调整排序']);
@@ -472,7 +475,7 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   button(sidebar, '⇅ 调整排序').click();
   await until(() => sidebar.querySelectorAll('.drag-handle').length === 3, 'handles only in edit mode');
   assert.doesNotMatch(sidebar.textContent, /↑|↓/);
-  assert.equal(button(sidebar, '✓ 完成排序').textContent, '✓ 完成排序');
+  assert.equal(button(sidebar, '完成排序').querySelector('.nav-label').textContent, '✓ 完成排序');
   const first = sidebar.querySelector('[data-service-id="pve-1"]');
   const last = sidebar.querySelector('[data-service-id="wiki"]');
   const dataTransfer = { setData() {} };
@@ -485,9 +488,9 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   drag(last, 'dragover');
   await until(() => last.dataset.drop === 'after', 'native drag shows drop indicator');
   drag(last, 'drop');
-  await until(() => ids(sidebar).join() === 'pve-2,wiki,pve-1' && !button(sidebar, '✓ 完成排序').disabled, 'native drop updates sidebar');
+  await until(() => ids(sidebar).join() === 'pve-2,wiki,pve-1' && !button(sidebar, '完成排序').disabled, 'native drop updates sidebar');
   assert.deepEqual(cards(), ['pve-1', 'pve-2', 'wiki']);
-  button(sidebar, '✓ 完成排序').click();
+  button(sidebar, '完成排序').click();
   await until(() => !sidebar.querySelector('.drag-handle'), 'done hides handles');
 
   window.innerWidth = 390;
@@ -518,10 +521,10 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   pointer('pointermove', 106);
   await until(() => target.dataset.drop === 'before', 'touch drag shows drop indicator');
   pointer('pointerup', 106);
-  await until(() => ids(drawer).join() === 'pve-1,pve-2,wiki' && !button(drawer, '✓ 完成排序').disabled, 'touch drop updates drawer');
+  await until(() => ids(drawer).join() === 'pve-1,pve-2,wiki' && !button(drawer, '完成排序').disabled, 'touch drop updates drawer');
   assert.deepEqual(ids(drawer), cards());
   assert.deepEqual(puts(), [['pve-2', 'wiki', 'pve-1'], ['pve-1', 'pve-2', 'wiki']]);
-  button(drawer, '✓ 完成排序').click();
+  button(drawer, '完成排序').click();
   await until(() => !drawer.querySelector('.drag-handle'), 'drawer done hides handles');
   drawer.querySelector('[data-service-id="pve-2"] button').click();
   await until(() => window.location.hash === '#/pve/pve-2' && document.querySelector('tbody tr') &&
@@ -535,13 +538,14 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
 
 test('preferences use legacy storage only when the LanDeck keys are absent', async t => {
   const legacy = { 'homelable-theme': 'dark', 'homelable-overview-columns': '3' };
-  for (const { initialStorage, theme, columns } of [
+  for (const { initialStorage, theme, columns, storedTheme = theme } of [
     { initialStorage: legacy, theme: 'dark', columns: '3' },
-    { initialStorage: { ...legacy, 'landeck-theme': '', 'landeck-overview-columns': '' }, theme: 'light', columns: 'auto' },
+    { initialStorage: { ...legacy, 'landeck-theme': '', 'landeck-overview-columns': '' }, theme: 'light', columns: 'auto', storedTheme: '' },
   ]) {
     const { document, window } = fixture(t, '#/', { initialStorage });
-    await until(() => window.localStorage.getItem('landeck-theme') === theme &&
-      window.localStorage.getItem('landeck-overview-columns') === columns, 'preferences stored under LanDeck keys');
+    await until(() => window.localStorage.getItem('landeck-overview-columns') === columns, 'preferences stored under LanDeck keys');
+    // No manual theme choice: follow the system without persisting it.
+    assert.equal(window.localStorage.getItem('landeck-theme'), storedTheme);
     assert.equal(document.documentElement.classList.contains('dark'), theme === 'dark');
     assert.equal(document.querySelector('.service-grid').dataset.columns, columns);
   }
@@ -1093,7 +1097,7 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
     return { data: nasHost };
   } });
   await until(() => document.querySelector('.sidebar-footer button')?.textContent.includes('增加服务'), 'add service available');
-  button(document, '＋ 增加服务').click();
+  button(document, '增加服务').click();
   const dialog = () => document.querySelector('dialog[open]');
   await until(() => dialog()?.querySelector('select'), 'service form open');
   const template = dialog().querySelector('select');
@@ -1151,13 +1155,15 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   button(panel, 'Docker 容器').click();
   await until(() => panel.querySelector('table[aria-label="Docker 容器"]'), 'Docker table renders');
   const row = () => panel.querySelector('.fnos-docker tbody tr');
-  assert.ok(button(row(), '重启').disabled);
-  assert.ok(button(row(), '停止').disabled);
+  assert.ok(button(row(), '重启（锁定）').disabled);
+  button(row(), 'WebNAS 更多操作').click();
+  await until(() => [...row().querySelectorAll('button')].some(b => b.textContent === '停止（锁定）'), 'stop moved into overflow menu');
+  assert.ok(button(row(), '停止（锁定）').disabled);
   await until(() => panel.querySelector('.vm-card')?.textContent.includes('WebNAS'), 'container cards rendered');
-  button(row(), '解锁').click();
+  button(row(), '解除核心锁定').click();
   await until(() => document.querySelector('dialog h2')?.textContent === '确认解锁', 'unlock confirmation');
   button(document.querySelector('dialog'), '确认操作').click();
-  await until(() => !button(row(), '重启').disabled, 'restart enabled after unlock');
+  await until(() => [...row().querySelectorAll('button')].some(item => item.textContent === '重启' && !item.disabled), 'restart enabled after unlock');
   assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/lock')).body),
     { locked: false, confirmed: true });
   button(row(), '重启').click();
@@ -1167,7 +1173,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/power')).body), { action: 'restart', confirmed: true });
   button(panel, '已停止 (1)').click();
   await until(() => row().textContent.includes('BackupNAS'), 'filter shows stopped container');
-  assert.equal(button(row(), '启动').disabled, true);
+  assert.equal(button(row(), '启动（锁定）').disabled, true);
   setField(window, panel.querySelector('input[type=search]'), 'missing');
   await until(() => panel.textContent.includes('没有匹配的容器'), 'search filters Docker');
   button(panel, '切换侧边栏').click();
@@ -1326,17 +1332,17 @@ test('sidebar opens full adapter pages even when their cards are on the overview
     for (const service of initialServices) {
       await until(() => document.getElementById('service-card-' + service.id), 'adapter card on overview');
       await showSidebar();
-      button(sidebar(), service.name).click();
+      sidebar().querySelector('[data-service-id="' + service.id + '"] .sidebar-service').click();
       const page = service.adapter_type === 'pve' ? 'tbody tr' : '.fnos-panel';
       await until(() => window.location.hash === '#/' + service.adapter_type + '/' + service.id &&
         document.querySelector(page) && (!mobile || !sidebar()), 'full adapter page opens');
       await showSidebar();
-      assert.equal(button(sidebar(), service.name).getAttribute('aria-current'), 'page');
+      assert.equal(sidebar().querySelector('[data-service-id="' + service.id + '"] .sidebar-service').getAttribute('aria-current'), 'page');
       button(sidebar(), '总览').click();
       await until(() => window.location.hash === '#/' && (!mobile || !sidebar()), 'overview opens and drawer closes');
     }
     await showSidebar();
-    button(sidebar(), '服务操作 ▴').click();
+    button(sidebar(), '服务操作').click();
     await until(() => sidebar().querySelector('.sidebar-menu'), 'service actions open');
     button(sidebar(), '＋ 增加服务').click();
     await until(() => document.querySelector('.service-modal[open] .service-fields') &&
@@ -1406,7 +1412,7 @@ test('viewport changes switch independent layouts, editors, ordering and sidebar
 
   button(document.querySelector('.topbar'), '切换侧边栏').click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'mobile drawer opens');
-  button(document.querySelector('.sidebar-drawer'), '第一台').click();
+  document.querySelector('.sidebar-drawer [data-service-id="generic-1"] .sidebar-service').click();
   await until(() => document.querySelector('.service-modal input[required]')?.value === '第一台',
     'service present on desktop only opens its form on mobile');
   button(document.querySelector('.service-modal'), '关闭').click();
@@ -1425,7 +1431,7 @@ test('viewport changes switch independent layouts, editors, ordering and sidebar
   assert.deepEqual(widgetLayout().widgets, pc);
   button(document.querySelector('.topbar'), '切换侧边栏').click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'mobile drawer reopens');
-  button(document.querySelector('.sidebar-drawer'), '第一台').click();
+  document.querySelector('.sidebar-drawer [data-service-id="generic-1"] .sidebar-service').click();
   await until(() => document.activeElement.id === 'service-card-generic-1', 'mobile sidebar focuses the mobile card');
 
   resize(1024);
@@ -1518,7 +1524,7 @@ test('RouterOS template shows TLS warning, security guide, generated credentials
   let clipboard = '';
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
   await until(() => document.querySelector('.sidebar-footer'), 'sidebar ready');
-  button(document, '＋ 增加服务').click();
+  button(document, '增加服务').click();
   await until(() => dialog()?.querySelector('select'), 'add service form');
   const template = dialog().querySelector('select');
   template.value = 'RouterOS 路由';
@@ -1839,4 +1845,79 @@ test('ROS overview widgets bind RouterOS only, poll once per router and link to 
   await until(() => !dialog(), 'picker closed');
   button(widget('ros_host'), 'RouterOS 控制 →').click();
   await until(() => window.location.hash === '#/ros/edge' && document.querySelector('.ros-panel'), 'RouterOS widget opens dashboard');
+});
+
+test('command palette searches services and containers and navigates with keyboard', async t => {
+  const { document, window } = fixture(t, '#/', { initialServices: [testServices[0], nasService],
+    extraFNOS: () => ({ data: nasDashboard }) });
+  await until(() => document.querySelector('.palette-btn'), 'palette entry in toolbar');
+  await until(() => {
+    if (!document.querySelector('.palette'))
+      document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
+    return document.querySelector('.palette');
+  }, 'palette opens with Cmd+K');
+  const input = document.querySelector('.palette-input');
+  await until(() => document.querySelector('.palette').textContent.includes('WebNAS'), 'containers loaded into palette');
+  setField(window, input, 'WebNAS');
+  await until(() => document.querySelector('.palette-item')?.textContent.includes('WebNAS'), 'filter narrows to container');
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(() => window.location.hash === '#/fnos/nas-1', 'enter jumps to fnOS page');
+  assert.ok(!document.querySelector('.palette'));
+  document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('.palette'), 'palette reopens with Ctrl+K');
+  setField(window, document.querySelector('.palette-input'), '不存在的东西');
+  await until(() => document.querySelector('.palette-empty')?.textContent.includes('没有匹配的结果'), 'empty state');
+  document.querySelector('.palette-input')
+    .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => !document.querySelector('.palette'), 'escape closes palette');
+});
+
+test('fnOS docker batch restart skips locked containers and reports via toast', async t => {
+  const data = structuredClone(nasDashboard);
+  data.containers.push({ id: 'c'.repeat(64), name: 'MediaNAS', image: 'media:1', state: 'running', status: 'Up', locked: false });
+  const power = [];
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService],
+    extraFNOS: ({ url, payload }) => {
+      if (url.endsWith('/dashboard')) return { data };
+      if (url.endsWith('/power')) { power.push(payload); return { data: { status: 'accepted' }, status: 202 }; }
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel'), 'panel renders');
+  const panel = document.querySelector('.fnos-panel');
+  button(panel, 'Docker 容器').click();
+  await until(() => panel.querySelector('.fnos-docker tbody tr'), 'docker rows render');
+  assert.ok(button(panel, '异常 (0)'));
+  assert.ok(button(panel, '已锁定 (1)'));
+  panel.querySelector('input[aria-label="选择 WebNAS"]').click();
+  panel.querySelector('input[aria-label="选择 MediaNAS"]').click();
+  await until(() => panel.querySelector('.batch-bar')?.textContent.includes('已选 2 个'), 'batch bar appears');
+  button(panel, '批量重启').click();
+  await until(() => document.querySelector('dialog h2')?.textContent === '确认重启', 'batch confirmation');
+  assert.match(document.querySelector('dialog').textContent, /1 个已核心锁定，将自动跳过/);
+  button(document.querySelector('dialog'), '确认操作').click();
+  await until(() => panel.querySelector('.toast')?.textContent.includes('跳过核心锁定 1 个'), 'toast summarizes skip');
+  assert.equal(power.length, 1);
+  assert.deepEqual(power[0], { action: 'restart', confirmed: true });
+  assert.ok(calls.some(call => call.url.includes('/containers/' + 'c'.repeat(64) + '/power')));
+});
+
+test('mobile container card opens bottom action sheet with large actions', async t => {
+  const { document } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
+    extraFNOS: ({ url }) => {
+      if (url.endsWith('/dashboard')) return { data: nasDashboard };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel'), 'panel renders');
+  const panel = document.querySelector('.fnos-panel');
+  button(panel, 'Docker 容器').click();
+  await until(() => panel.querySelector('.vm-card .sheet-open'), 'mobile cards render');
+  panel.querySelector('.vm-card .sheet-open').click();
+  await until(() => document.querySelector('.action-sheet'), 'sheet opens');
+  const sheet = document.querySelector('.action-sheet');
+  assert.match(sheet.textContent, /WebNAS/);
+  assert.ok(button(sheet, '重启（锁定）').disabled);
+  assert.ok(button(sheet, '停止（锁定）').disabled);
+  assert.ok(!button(sheet, '解除核心锁定').disabled);
+  button(sheet, '取消').click();
+  await until(() => !document.querySelector('.action-sheet'), 'sheet closes');
 });

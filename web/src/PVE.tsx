@@ -30,11 +30,39 @@ export const uptime = (n: number) => {
   return days ? days + ' 天 ' + hours + ' 小时' : hours + ' 小时 ' + Math.floor(n / 60) % 60 + ' 分钟';
 };
 
-export function Meter({ value, color = '', label = '使用比例' }: { value: number; color?: string; label?: string }) {
+export function Meter({ value, color = '', label = '使用比例', tone = 'usage' }: {
+  value: number; color?: string; label?: string; tone?: 'usage' | 'health';
+}) {
   const size = Math.max(0, Math.min(100, value * 100));
+  // Usage meters turn amber/red as they fill; health meters (e.g. online
+  // ratio) invert that. The legacy color prop only picks the calm color.
+  const level = tone === 'health'
+    ? size >= 99.5 ? 'green' : size >= 50 ? 'amber' : 'red'
+    : size > 90 ? 'red' : size >= 75 ? 'amber' : color || 'green';
   return <div className="bar-bg" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(size)}>
-    <div className={'bar-fill ' + color} style={{ width: size + '%' }} />
+    <div className={'bar-fill ' + level} style={{ width: size + '%' }} />
   </div>;
+}
+
+export const lockTitle = '核心锁定中，先解除锁定才能操作';
+
+/** Low-key data freshness: 更新于 HH:MM:SS, amber once stale (>2 poll cycles). */
+export function Freshness({ at, error, staleAfter = 30_000 }: {
+  at?: string | number; error?: string; staleAfter?: number;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!at) return null;
+  const time = typeof at === 'number' ? at : Date.parse(at);
+  if (!Number.isFinite(time)) return null;
+  const stale = now - time > staleAfter;
+  const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(time);
+  return <span className={'freshness' + (stale || error ? ' stale' : '')} title={error ? '刷新失败 · ' + error : undefined}>
+    更新于 {clock}{error ? ' · 显示上次数据' : stale ? ' · 数据可能过期' : ''}
+  </span>;
 }
 
 export function useInstanceSummary(service: Service) {
@@ -132,10 +160,10 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
   </section>;
 }
 
-export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, enhanced }: {
+export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, paletteButton, enhanced }: {
   service?: Service; services: Service[]; choose: (id: string) => void; edit: (s: Service) => void;
   enhanced: ReturnType<typeof usePVETasks>;
-  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode;
+  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode; paletteButton?: React.ReactNode;
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
@@ -150,6 +178,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<number>();
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [transitions, setTransitions] = useState<Transitions>({});
@@ -203,6 +232,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
       if (request.current.id !== id) return;
       selectNode(next?.node ?? '');
       setSnapshot(next && data ? { node: next.node, data } : undefined);
+      if (data) setUpdatedAt(Date.now());
       setError('');
     } catch (e) {
       if (request.current.id === id) {
@@ -299,9 +329,9 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
         <Spinner />{sending ? '提交中…' : transition && powerNames[transition.action] + '中'}
       </button> : stopped && <button className="op-btn start" disabled={guest.locked} onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>}
       {running && (!busy || transition?.action === 'reboot') && <>
-        {!busy && <button className="op-btn warn" disabled={guest.locked} onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
-        <button className="op-btn" disabled={busy || guest.locked} onClick={() => setConfirm({ node: selected, guest, action: 'shutdown' })}>{guest.locked ? '关机（锁定）' : '关机'}</button>
-        <button className="op-btn danger" disabled={busy || guest.locked} onClick={() => setConfirm({ node: selected, guest, action: 'stop' })}>强停</button>
+        {!busy && <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
+        <button className="op-btn" disabled={busy || guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'shutdown' })}>{guest.locked ? '关机（锁定）' : '关机'}</button>
+        <button className="op-btn danger danger-sep" disabled={busy || guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'stop' })}>{guest.locked ? '强停（锁定）' : '强停'}</button>
       </>}
       <button className="op-btn" aria-pressed={guest.locked} disabled={sending} onClick={() => guest.locked ? setConfirm({ node: selected, guest, action: 'unlock' }) : void change(guest, 'lock')}>
         {guest.locked ? '解除锁定' : '核心锁定'}
@@ -316,14 +346,14 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
         {host && <span className="auth-chip">{service?.auth_mode === 'token' ? 'Token' : 'Ticket'} 已连接</span>}
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
-      {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}</p>}</div></div>
+      {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {themeButton}
-        {service && <><button className="btn" onClick={() => edit(service)}>编辑凭证</button>
+        {paletteButton}{themeButton}
+        {service && <><button className="btn" onClick={() => edit(service)}>配置</button>
           <button className="btn" aria-label="刷新状态" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
             {syncing ? <><Spinner />同步中…</> : '刷新状态'}
           </button></>}
-        <button className="btn primary" onClick={add}>＋ 添加服务</button>
+        <button className="btn" onClick={add}>＋ 添加服务</button>
       </div>
     </header>
     {syncing && <div className="progress-track" aria-hidden="true"><div className="progress-bar" /></div>}
@@ -337,7 +367,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
           {!nodes.length && <option value="">暂无节点</option>}{nodes.map(n => <option key={n.node} value={n.node}>{n.node}{n.status === 'offline' ? ' · 离线' : ''}</option>)}
         </select></label>
       </div>
-      {error && <p className="status-note error mb-3" role="alert">{error}</p>}
+      {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
       {note && <p className="status-note success mb-3" role="status">{note}</p>}
       {timedOut && <p className="status-note warning mb-3" role="status">部分实例的电源状态尚未确认，请查看 PVE 任务记录。</p>}
       <div className="stats">
