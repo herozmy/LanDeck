@@ -160,10 +160,10 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
   </section>;
 }
 
-export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, enhanced }: {
+export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, paletteButton, enhanced }: {
   service?: Service; services: Service[]; choose: (id: string) => void; edit: (s: Service) => void;
   enhanced: ReturnType<typeof usePVETasks>;
-  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode;
+  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode; paletteButton?: React.ReactNode;
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
@@ -301,7 +301,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
         setTimedOut(false);
         setNote('PVE 已受理' + powerNames[action] + '请求');
       } else {
-        const { locked } = await api<{ locked: boolean }>(endpoint + '/lock', 'PUT', { locked: action === 'lock' });
+        const { locked } = await api<{ locked: boolean }>(endpoint + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
         if (!mounted.current) return;
         setSnapshot(current => current && current.node === node ? {
           node, data: { ...current.data, guests: current.data.guests.map(item => guestKey(item) === key ? { ...item, locked } : item) },
@@ -327,7 +327,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
     return <div className="op-group">
       {busy ? <button className={'op-btn busy ' + (transition?.action === 'start' ? 'starting' : transition ? 'warn' : '')} disabled>
         <Spinner />{sending ? '提交中…' : transition && powerNames[transition.action] + '中'}
-      </button> : stopped && <button className="op-btn start" onClick={() => void change(guest, 'start')}>开机</button>}
+      </button> : stopped && <button className="op-btn start" disabled={guest.locked} onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>}
       {running && (!busy || transition?.action === 'reboot') && <>
         {!busy && <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
         <button className="op-btn" disabled={busy || guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'shutdown' })}>{guest.locked ? '关机（锁定）' : '关机'}</button>
@@ -348,7 +348,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {themeButton}
+        {paletteButton}{themeButton}
         {service && <><button className="btn" onClick={() => edit(service)}>配置</button>
           <button className="btn" aria-label="刷新状态" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
             {syncing ? <><Spinner />同步中…</> : '刷新状态'}
@@ -430,7 +430,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
       close={() => setConfirm(undefined)}>
       <div className="modal-body">
         <p>{confirm.guest.kind.toUpperCase()} {confirm.guest.vmid} · {confirm.guest.name || '未命名'}</p>
-        <p className="note-right">{confirm.action === 'unlock' ? '解除后可以对该实例执行关机或强停。' :
+        <p className="note-right">{confirm.action === 'unlock' ? '解除后可以对该实例执行电源、快照与备份变更操作。' :
           confirm.action === 'stop' ? '强停会立即中断实例，可能丢失尚未写入的数据。' :
           confirm.action === 'shutdown' ? 'PVE 将向实例发出优雅关机请求。' : '实例重启期间，其提供的服务会短暂中断。'}</p>
       </div>

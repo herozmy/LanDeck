@@ -105,7 +105,8 @@ function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS,
 const columnsKey = 'landeck-overview-columns';
 
 export function HomeServices({ mobile, services, layout, beginLayout, edit, remove, openPVE, openFNOS, openROS,
-  widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: {
+  widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit, children }: {
+  children?: ReactNode;
   mobile: boolean; services: Service[]; layout: boolean; beginLayout: () => void;
   edit: (service: Service) => void; remove: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
   widgetLayout: OverviewWidgets; saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
@@ -170,10 +171,10 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
     if (await commit(copy)) setDialog(undefined);
   }
 
-  const attention: { key: string; text: string; open: () => void }[] = [];
+  const attention: { key: string; text: string; open: () => void; locked?: boolean }[] = [];
   const seenAttention = new Set<string>();
-  const addAttention = (key: string, text: string, open: () => void) => {
-    if (!seenAttention.has(key)) { seenAttention.add(key); attention.push({ key, text, open }); }
+  const addAttention = (key: string, text: string, open: () => void, locked = false) => {
+    if (!seenAttention.has(key)) { seenAttention.add(key); attention.push({ key, text, open, locked }); }
   };
   for (const service of services) {
     if (service.probe_type !== 'none' && service.probe?.status === 'offline') {
@@ -195,7 +196,7 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
     if (feed.error) addAttention('feed:' + service.id, service.name + ' · ' + feed.error, open);
     if (feed.node && feed.node.status !== 'online') addAttention('node:' + service.id, service.name + ' 节点 ' + feed.node.node + ' 离线', open);
     const lockedGuests = feed.dashboard?.guests.filter(guest => guest.locked).length ?? 0;
-    if (lockedGuests) addAttention('locked-pve:' + service.id, service.name + ' 有 ' + lockedGuests + ' 个实例核心锁定', open);
+    if (lockedGuests) addAttention('locked-pve:' + service.id, service.name + ' 有 ' + lockedGuests + ' 个实例核心锁定', open, true);
     if (feed.nas) {
       const nas = feed.nas;
       const smartFailed = nas.disks.filter(disk => disk.smart === 'failed').length;
@@ -212,14 +213,57 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
         if (warning) addAttention('fnos-warn:' + service.id + ':' + key, service.name + ' · ' + warning, open);
       }
       const lockedContainers = nas.containers.filter(container => container.locked).length;
-      if (lockedContainers) addAttention('locked-fnos:' + service.id, service.name + ' 有 ' + lockedContainers + ' 个容器核心锁定', open);
+      if (lockedContainers) addAttention('locked-fnos:' + service.id, service.name + ' 有 ' + lockedContainers + ' 个容器核心锁定', open, true);
     }
     if (feed.router) {
       for (const warning of feed.router.warnings) addAttention('ros-warn:' + service.id + ':' + warning, service.name + ' · ' + warning, open);
       const lockedIfaces = feed.router.interfaces.filter(row => row.locked === 'true').length;
-      if (lockedIfaces) addAttention('locked-ros:' + service.id, service.name + ' 有 ' + lockedIfaces + ' 个接口核心锁定', open);
+      if (lockedIfaces) addAttention('locked-ros:' + service.id, service.name + ' 有 ' + lockedIfaces + ' 个接口核心锁定', open, true);
     }
   }
+
+  const alerts = attention.filter(item => !item.locked);
+  const lockedItems = attention.filter(item => item.locked);
+  const enabled = services.filter(service => service.probe_type !== 'none');
+  const online = enabled.filter(service => service.probe?.status === 'online');
+  const pending = enabled.filter(service => !service.probe).length;
+  const delay = online.length ? Math.round(online.reduce((sum, service) => sum + service.probe!.latency_ms, 0) / online.length) : undefined;
+  const healthBar = alerts.length === 0
+    ? <section className="health-bar ok" aria-label="健康状态">
+        <span className="health-ok-mark" aria-hidden="true">✓</span>
+        <strong>全部正常</strong>
+        <span>{enabled.length ? online.length + ' / ' + enabled.length + ' 服务在线' : '暂无探活服务'}
+          {pending > 0 && ' · ' + pending + ' 项待探活'}
+          {lockedItems.length > 0 && ' · ' + lockedItems.length + ' 处核心锁定'}</span>
+        {system && <span className="health-fresh"><Freshness at={system.collected_at} error={systemError || undefined} /></span>}
+      </section>
+    : <section className="health-bar" aria-label="健康状态">
+        <div className="health-seg alert">
+          <span className="health-num">{alerts.length}</span>
+          <div className="health-body"><h2>需要关注</h2>
+            <ul>{alerts.slice(0, 3).map(item => <li key={item.key}>
+              <button type="button" onClick={item.open}>{item.text}<span aria-hidden="true"> →</span></button>
+            </li>)}{alerts.length > 3 && <li className="health-more">等 {alerts.length} 项</li>}</ul>
+          </div>
+        </div>
+        <div className="health-seg pending">
+          <span className="health-num">{lockedItems.length || pending}</span>
+          <div className="health-body"><h2>{lockedItems.length || !pending ? '核心锁定' : '待探活'}</h2>
+            {lockedItems.length
+              ? <ul>{lockedItems.slice(0, 3).map(item => <li key={item.key}>
+                  <button type="button" onClick={item.open}>{item.text}<span aria-hidden="true"> →</span></button>
+                </li>)}</ul>
+              : <p>{pending ? pending + ' 项服务等待首次探活' : '无锁定对象，探活已完成'}</p>}
+          </div>
+        </div>
+        <div className="health-seg ok">
+          <span className="health-num">{online.length}</span>
+          <div className="health-body"><h2>其余正常</h2>
+            <p>{enabled.length ? online.length + ' / ' + enabled.length + ' 服务在线' : '暂无探活服务'}
+              {delay !== undefined && ' · 平均延迟 ' + delay + ' ms'}</p>
+          </div>
+        </div>
+      </section>;
 
   return <section className="home-shell" aria-label="首页展示" data-layout={layout || undefined}>
     {layout && <div className="layout-bar">
@@ -235,12 +279,8 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
       </div>}
     </div>}
     {widgetError && !dialog && <p className="status-note error mb-3" role="alert">{widgetError}</p>}
-    {!layout && attention.length > 0 && <section className="attention" aria-label="需要关注">
-      <h2>需要关注</h2>
-      <ul>{attention.map(item => <li key={item.key}>
-        <button type="button" onClick={item.open}>{item.text}<span aria-hidden="true"> →</span></button>
-      </li>)}</ul>
-    </section>}
+    {!layout && healthBar}
+    {children}
     {displayed.length ? <section ref={sort.container} className="service-grid" data-columns={columns} data-device={mobile ? 'mobile' : 'desktop'} aria-label="首页卡片">
       {displayed.map(widget => {
         const { id, title, span } = widget;

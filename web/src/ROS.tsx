@@ -72,10 +72,10 @@ function ROSTable({ title, rows, columns, searchable = false }: {
   </section>;
 }
 
-type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean } | { disabled: boolean }; comment?: string };
+type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean; confirmed?: boolean } | { disabled: boolean }; comment?: string };
 
-export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
-  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+export function ROS({ service, edit, remove, themeButton, sidebarButton, paletteButton }: {
+  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode; paletteButton?: ReactNode;
 }) {
   const [data, setData] = useState<ROSDashboard>();
   const [updatedAt, setUpdatedAt] = useState<number>();
@@ -180,7 +180,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
         disabled={pending || !!error || locked || row.dynamic === 'true'} title={locked ? lockTitle : undefined}
         onClick={() => setOperation({ title: disabled ? '启用' : '禁用', target: label, path: base + '/toggle', method: 'POST', body: { disabled: !disabled } })}>{disabled ? '启用' : '禁用'}</button>
       <button className="op-btn" disabled={pending || !!error} aria-pressed={locked}
-        onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target: label, path: base + '/lock', method: 'PUT', body: { locked: !locked } })}>{locked ? '解锁' : '锁定'}</button>
+        onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target: label, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button>
     </div>;
   }
 
@@ -212,7 +212,7 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
-        {themeButton}
+        {paletteButton}{themeButton}
         <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
         <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
@@ -259,17 +259,20 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton }: {
           </select></label>
         </div>
         <ROSTable title="DHCP 租约" rows={leases ?? []} columns={[
-          ['终端', row => <><strong className="mono">{row.address}</strong><p className="vm-sub">{row['host-name']} <span className="mono">{row['mac-address']}</span></p></>],
+          ['终端', row => <><strong className="mono">{row.address}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row['host-name']} <span className="mono">{row['mac-address']}</span></p></>],
           ['状态', row => (row.status === 'bound' ? '在线' : row.status || '未知') + ' · ' + (row.dynamic === 'true' ? '动态' : '静态')],
           ['到期时间', 'expires-after'], ['备注', 'comment'],
           ['操作', row => {
             const base = '/leases/' + encodeURIComponent(row['.id'] ?? '');
             const target = row.address || row['.id'] || '租约';
+            const locked = row.locked === 'true';
             return row['.id'] && <div className="op-group">
-              {row.dynamic === 'true' && <button className="op-btn" disabled={pending || !!error}
+              {row.dynamic === 'true' && <button className="op-btn" disabled={pending || !!error || locked}
                 onClick={() => setOperation({ title: '转为静态', target, path: base + '/static', method: 'POST' })}>转为静态</button>}
-              <button className="op-btn" disabled={pending || !!error}
+              <button className="op-btn" disabled={pending || !!error || locked}
                 onClick={() => setOperation({ title: '编辑备注', target, path: base + '/comment', method: 'PUT', comment: row.comment ?? '' })}>编辑备注</button>
+              <button className="op-btn" disabled={pending || !!error} aria-pressed={locked}
+                onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button>
             </div>;
           }],
         ]} />

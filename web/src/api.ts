@@ -64,17 +64,33 @@ export const formatTime = (time: string) => new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 }).format(new Date(time));
 
+const requestTimeoutMs = 30_000;
 export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
-    method, signal,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(payload?.error || '请求失败（HTTP ' + response.status + '）');
+  // Batch-A robustness: a hung request must not lock the UI forever.
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = window.setTimeout(() => { timedOut = true; controller.abort(); }, requestTimeoutMs);
+  const forwardAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', forwardAbort, { once: true });
+  try {
+    const response = await fetch(path, {
+      method, signal: controller.signal,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw new Error(payload?.error || '请求失败（HTTP ' + response.status + '）');
+    }
+    return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+  } catch (e) {
+    if (timedOut) throw new Error('请求超时（30 秒），请检查网络或服务状态后重试');
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', forwardAbort);
   }
-  return response.status === 204 ? undefined as T : response.json() as Promise<T>;
 }
 
 export interface PVESnapshot {

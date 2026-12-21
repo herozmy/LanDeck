@@ -46,6 +46,10 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
     };
   }, [showingMenu]);
 
+  const rail = !close;
+  const glyph = (service: Service) => service.adapter_type === 'pve' ? 'P'
+    : service.adapter_type === 'fnos' ? '飞' : service.adapter_type === 'ros' ? 'R'
+    : (service.name.trim()[0] ?? '·').toUpperCase();
   const content = <>
     <div className="sidebar-head">
       <div className="brand"><span className="brand-icon">LD</span><div><p className="brand-title">LanDeck</p><p className="brand-sub">家庭网络枢纽</p></div></div>
@@ -53,7 +57,9 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
     </div>
     <div className="sidebar-scroll">
       <nav className="nav-group" aria-label="服务导航">
-        <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined} onClick={() => { setMenuOpen(false); browse(); }}>总览</button>
+        <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined}
+          aria-label="总览" title="总览" onClick={() => { setMenuOpen(false); browse(); }}>
+          <span className="rail-icon" aria-hidden="true">▦</span><span className="nav-label">总览</span></button>
       </nav>
       {services.length > 0 && <section aria-label="服务列表" className="nav-group sidebar-services">
         {sorting && <p id={hint} className="sidebar-sort-hint" aria-live="polite">
@@ -65,6 +71,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
             const status = serviceStatus(service);
             const active = service.id === activeServiceID;
             const label = <>
+              <span className="rail-icon" aria-hidden="true">{glyph(service)}</span>
               <span className={'sidebar-status ' + status.className} role="img" aria-label={status.label}><span className="dot" /></span>
               <span className="sidebar-service-name" title={service.name}>{service.name}</span>
             </>;
@@ -75,6 +82,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
                 <button className="drag-handle" aria-describedby={hint} aria-label={'移动 ' + service.name}
                   {...sort.handle(service.id)}>⋮⋮</button>
               </> : <button className="sidebar-service" aria-current={active ? 'page' : undefined}
+                aria-label={service.name + '（' + status.label + '）'} title={service.name + ' · ' + status.label}
                 onClick={() => { setMenuOpen(false); open(service); }}>{label}</button>}
             </li>;
           })}
@@ -88,7 +96,10 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
           if (sorting) { sort.reset(); setEditing(false); }
           else if (services.length) setMenuOpen(open => !open);
           else add();
-        }}>{sorting ? '✓ 完成排序' : services.length ? '服务操作 ▴' : '＋ 增加服务'}</button>
+        }} aria-label={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}
+        title={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}>
+        <span className="rail-icon" aria-hidden="true">{sorting ? '✓' : services.length ? '⋯' : '＋'}</span>
+        <span className="nav-label">{sorting ? '✓ 完成排序' : services.length ? '服务操作 ▴' : '＋ 增加服务'}</span></button>
       {showingMenu && <div className="sidebar-menu" id={menuID}>
         <button className="nav-item" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); action.current?.focus(); add(); }}>＋ 增加服务</button>
         <button className="nav-item" disabled={saving} onClick={() => {
@@ -107,5 +118,5 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
     onClick={event => { if (event.target === event.currentTarget && !showingMenu) close(); }}>
     <div className="sidebar-panel">{content}</div>
   </dialog>;
-  return <aside id="service-sidebar" className="sidebar sidebar-panel" aria-label="侧边栏">{content}</aside>;
+  return <aside id="service-sidebar" className={'sidebar sidebar-panel' + (rail ? ' rail' : '') + (sorting ? ' sorting' : '')} aria-label="侧边栏">{content}</aside>;
 }
