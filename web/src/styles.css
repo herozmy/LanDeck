@@ -587,6 +587,17 @@ input::placeholder { color: var(--text-3); }
 .sidebar.rail.sorting .sidebar-status { position: static; }
 .sidebar.rail.sorting .sidebar-footer > .btn { width: 100%; }
 .sidebar.rail.sorting .sidebar-menu { left: 0; right: 0; width: auto; }
+/* Mobile drawer + sorting: show the same service glyph badges beside names */
+.sidebar-drawer .rail-icon, .sidebar.rail.sorting .rail-icon {
+  display: grid; place-items: center; width: 30px; height: 30px; flex: none;
+  border-radius: 9px; background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 13px; font-weight: 700; color: var(--text-2);
+}
+.sidebar-drawer .nav-item { gap: 10px; }
+.sidebar-drawer .nav-item.active .rail-icon, .sidebar-drawer .sidebar-row.active .rail-icon {
+  background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent);
+}
+.sidebar-drawer .sidebar-footer .rail-icon { background: transparent; border-color: transparent; }
 
 .home-shell { background: transparent; border: none; padding: 0; }
 .health-bar { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; margin-bottom: 16px; }
