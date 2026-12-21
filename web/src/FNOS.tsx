@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, fnosPath, formatLoadavg, formatTime, message, type Audit, type FNOSContainer, type FNOSDashboard,
+import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, type FNOSDashboard,
   type FNOSDisk, type FNOSPower, type Service, type Usage } from './api';
-import { AuditLog, Meter, percent, Spinner, uptime } from './PVE';
+import { AuditLog, Freshness, lockTitle, Meter, percent, Spinner, uptime } from './PVE';
 import { Modal } from './ServiceForm';
+import { ActionSheet, OverflowMenu, Toasts, useToasts } from './ui';
 
 const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
   start: '启动', restart: '重启', stop: '停止', lock: '锁定', unlock: '解锁',
 };
-const filters = [['all', '全部'], ['running', '运行中'], ['stopped', '已停止']] as const;
+const filters = [['all', '全部'], ['running', '运行中'], ['abnormal', '异常'], ['locked', '已锁定'], ['stopped', '已停止']] as const;
+export const abnormalContainer = (c: FNOSContainer) =>
+  /unhealthy/i.test(c.status || '') || ['dead', 'restarting', 'paused'].includes(c.state);
 const smartLabels = { passed: '通过', failed: '异常', unknown: '未知', standby: '待机' };
 const poolStatuses: Record<string, string> = {
   clean: '正常', active: '正常', online: '正常', degraded: '降级', inactive: '未运行',
@@ -54,8 +57,8 @@ function ContainerName({ container }: { container: FNOSContainer }) {
     <p className="vm-sub mono" title={container.id}>{container.id.slice(0, 12)}{container.project && ' · ' + container.project}</p></>;
 }
 
-export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
-  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+export function FNOS({ service, edit, remove, themeButton, sidebarButton, paletteButton }: {
+  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode; paletteButton?: ReactNode;
 }) {
   const [data, setData] = useState<FNOSDashboard>();
   const [entries, setEntries] = useState<Audit[]>([]);
@@ -67,8 +70,12 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
   const [tab, setTab] = useState<'storage' | 'docker'>('storage');
   const [filter, setFilter] = useState<(typeof filters)[number][0]>('all');
   const [search, setSearch] = useState('');
-  const [pending, setPending] = useState(false);
-  const [confirm, setConfirm] = useState<{ container: FNOSContainer; action: keyof typeof actions }>();
+  const [pendingRows, setPendingRows] = useState<Record<string, string>>({});
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [sheet, setSheet] = useState<FNOSContainer>();
+  const [confirm, setConfirm] = useState<{ containers: FNOSContainer[]; action: keyof typeof actions }>();
+  const { toasts, push: toast } = useToasts();
+  const pending = Object.keys(pendingRows).length > 0;
   const request = useRef<AbortController>(null);
   const auditRequest = useRef<AbortController>(null);
   const path = fnosPath(service.id);
@@ -108,23 +115,40 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
     return () => { window.clearInterval(timer); request.current?.abort(); auditRequest.current?.abort(); };
   }, [refresh, refreshAudit]);
 
-  async function change() {
-    if (!confirm || pending) return;
-    const { container, action } = confirm;
+  async function applyOne(container: FNOSContainer, action: keyof typeof actions) {
     const base = path + '/containers/' + encodeURIComponent(container.id);
-    const locking = action === 'lock' || action === 'unlock';
-    setPending(true); setOperationError(''); setNotice('');
+    setPendingRows(rows => ({ ...rows, [container.id]: actions[action] + '中…' }));
     try {
-      if (locking) await api(base + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
+      if (action === 'lock' || action === 'unlock')
+        await api(base + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
       else await api(base + '/power', 'POST', { action, confirmed: true });
-      setNotice(locking ? container.name + ' · 已' + actions[action] : '飞牛已受理' + actions[action] + ' · ' + container.name);
-    } catch (e) {
-      setOperationError(message(e));
     } finally {
-      setConfirm(undefined);
-      await Promise.all([refresh(), refreshAudit()]);
-      setPending(false);
+      setPendingRows(rows => { const next = { ...rows }; delete next[container.id]; return next; });
     }
+  }
+  async function change() {
+    if (!confirm) return;
+    const { containers: targets, action } = confirm;
+    setConfirm(undefined); setSheet(undefined); setOperationError(''); setNotice('');
+    const skipped = targets.filter(c => c.locked && action !== 'lock' && action !== 'unlock');
+    const runnable = targets.filter(c => !skipped.includes(c));
+    let ok = 0; const failed: string[] = [];
+    for (const container of runnable) {
+      try { await applyOne(container, action); ok++; }
+      catch (e) { failed.push(container.name + '：' + message(e)); }
+    }
+    const parts = [actions[action] + '完成 ' + ok + ' 个'];
+    if (skipped.length) parts.push('跳过核心锁定 ' + skipped.length + ' 个');
+    if (failed.length) parts.push('失败 ' + failed.length + ' 个');
+    const summary = targets.length === 1 && ok === 1
+      ? (action === 'lock' || action === 'unlock'
+        ? targets[0].name + ' · 已' + actions[action]
+        : '飞牛已受理' + actions[action] + ' · ' + targets[0].name)
+      : parts.join(' · ');
+    if (failed.length) { setOperationError(summary + '（' + failed.join('；') + '）'); toast(summary, 'error'); }
+    else { setNotice(summary); toast(summary); }
+    if (targets.length > 1) setSelected(new Set());
+    await Promise.all([refresh(), refreshAudit()]);
   }
 
   const host = data?.host;
@@ -133,24 +157,44 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
   const containers = data?.containers ?? [];
   const running = data ? runningContainers(data) : 0;
   const query = search.trim().toLowerCase();
-  const shown = containers.filter(c => (filter === 'all' || (c.state === 'running') === (filter === 'running')) &&
+  const filterCount = (key: (typeof filters)[number][0]) => containers.filter(c =>
+    key === 'all' ? true : key === 'running' ? c.state === 'running'
+    : key === 'abnormal' ? abnormalContainer(c) : key === 'locked' ? c.locked : c.state !== 'running').length;
+  const shown = containers.filter(c => (filter === 'all'
+      || (filter === 'running' && c.state === 'running')
+      || (filter === 'abnormal' && abnormalContainer(c))
+      || (filter === 'locked' && c.locked)
+      || (filter === 'stopped' && c.state !== 'running')) &&
     [c.id, c.name, c.image, c.project].some(value => value?.toLowerCase().includes(query)));
+  const selectedContainers = containers.filter(c => selected.has(c.id));
+  const toggleSelected = (id: string) => setSelected(prev => {
+    const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next;
+  });
   const warn = (value?: string) => value && <p className="status-note warning mb-3" role="status">{value}</p>;
   const operations = (container: FNOSContainer) => {
-    const running = container.state === 'running';
+    const isRunning = container.state === 'running';
+    const busy = pendingRows[container.id];
+    const lockedTitle = container.locked ? lockTitle : undefined;
     return <div className="op-group" role="group" aria-label={container.name + ' 容器操作'}>
-      {!running && <button className="op-btn start" disabled={pending || !!error || container.locked}
-        onClick={() => setConfirm({ container, action: 'start' })}>启动</button>}
-      {running && <>
-        <button className="op-btn warn" disabled={pending || !!error || container.locked}
-          onClick={() => setConfirm({ container, action: 'restart' })}>重启</button>
-        <button className="op-btn danger" disabled={pending || !!error || container.locked}
-          onClick={() => setConfirm({ container, action: 'stop' })}>停止</button>
-      </>}
-      <button className="op-btn" disabled={pending || !!error} aria-pressed={container.locked}
-        onClick={() => setConfirm({ container, action: container.locked ? 'unlock' : 'lock' })}>{container.locked ? '解锁' : '锁定'}</button>
+      {busy
+        ? <button className="op-btn busy" disabled><Spinner />{busy}</button>
+        : !isRunning
+          ? <button className="op-btn start" disabled={!!error || container.locked} title={lockedTitle}
+              onClick={() => setConfirm({ containers: [container], action: 'start' })}>{container.locked ? '启动（锁定）' : '启动'}</button>
+          : <button className="op-btn warn" disabled={!!error || container.locked} title={lockedTitle}
+              onClick={() => setConfirm({ containers: [container], action: 'restart' })}>{container.locked ? '重启（锁定）' : '重启'}</button>}
+      <OverflowMenu label={container.name + ' 更多操作'} items={[
+        ...(isRunning ? [{ label: container.locked ? '停止（锁定）' : '停止容器', danger: true,
+          disabled: !!busy || !!error || container.locked, title: lockedTitle,
+          run: () => setConfirm({ containers: [container], action: 'stop' as const }) }] : []),
+        { label: container.locked ? '解除核心锁定' : '核心锁定', disabled: !!busy || !!error,
+          run: () => setConfirm({ containers: [container], action: container.locked ? 'unlock' as const : 'lock' as const }) },
+      ]} />
     </div>;
   };
+  const selectBox = (container: FNOSContainer) =>
+    <input type="checkbox" className="row-check" aria-label={'选择 ' + container.name}
+      checked={selected.has(container.id)} onChange={() => toggleSelected(container.id)} />;
 
   return <div className="fnos-panel">
     <header className="topbar">
@@ -162,14 +206,14 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
           </span>
         </h1>
         <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
-        {data && <p className="page-sub">更新于 {formatTime(data.collected_at)}</p>}
+        {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
-        {themeButton}
+        {paletteButton}{themeButton}
         <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
-        <button className="btn" onClick={remove}>删除</button>
         <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+        <button className="btn danger-ghost" onClick={remove}>删除</button>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
@@ -178,7 +222,7 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
     <section className="stats" aria-label="NAS 概况">
       <NASStat label="CPU" value={host?.cpu_usage == null ? '—' : percent(host.cpu_usage)}>
         {host?.cpu_usage != null && <Meter value={host.cpu_usage} label="CPU 使用率" color="green" />}
-        <p className="stat-sub">{host?.cpu_cores ? host.cpu_cores + ' 核' : '—'} · {temperature(host?.cpu_temp)}</p>
+        <p className="stat-sub">{[host?.cpu_cores ? host.cpu_cores + ' 核' : undefined, host?.cpu_temp == null ? undefined : temperature(host.cpu_temp)].filter(Boolean).join(' · ') || '—'}</p>
         <p className="stat-sub">负载 {formatLoadavg(host?.loadavg)}</p>
         {host?.uptime_seconds != null && <p className="stat-sub">运行 {uptime(host.uptime_seconds)}</p>}
         {warnings.cpu && <p className="stat-sub">{warnings.cpu}</p>}
@@ -226,34 +270,71 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton }: {
         <div className="toolbar">
           <div className="tabs" role="group" aria-label="容器状态">{filters.map(([key, label]) =>
             <button className={'tab ' + (filter === key ? 'active' : '')} key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
-              {label} ({key === 'all' ? containers.length : key === 'running' ? running : containers.length - running})
+              {label} ({filterCount(key)})
             </button>)}</div>
           <input className="search" type="search" aria-label="搜索容器" placeholder="搜索名称、ID 或镜像" value={search} onChange={e => setSearch(e.target.value)} />
         </div>
+        {selectedContainers.length > 0 && <div className="batch-bar" role="region" aria-label="批量操作">
+          <strong>已选 {selectedContainers.length} 个</strong>
+          <span className="batch-names">{selectedContainers.map(c => c.name).join('、')}</span>
+          <button className="op-btn warn" disabled={!!error}
+            onClick={() => setConfirm({ containers: selectedContainers.filter(c => c.state === 'running'), action: 'restart' })}>批量重启</button>
+          <button className="op-btn danger" disabled={!!error}
+            onClick={() => setConfirm({ containers: selectedContainers.filter(c => c.state === 'running'), action: 'stop' })}>批量停止</button>
+          <button className="op-btn" onClick={() => setSelected(new Set())}>取消选择</button>
+        </div>}
         {warn(warnings.docker)}
         {shown.length ? <>
           <div className="table-wrap fnos-table fnos-docker"><table aria-label="Docker 容器">
-            <thead><tr><th>容器 / ID</th><th>镜像</th><th>状态</th><th>安全控制操作</th></tr></thead>
-            <tbody>{shown.map(c => <tr key={c.id}><td><ContainerName container={c} /></td><td className="fnos-image">{c.image || '—'}</td>
+            <thead><tr><th className="check-col"><input type="checkbox" className="row-check" aria-label="全选当前列表"
+              checked={shown.every(c => selected.has(c.id))}
+              onChange={e => setSelected(e.target.checked ? new Set(shown.map(c => c.id)) : new Set())} /></th>
+              <th>容器 / ID</th><th>镜像</th><th>状态</th><th>安全控制操作</th></tr></thead>
+            <tbody>{shown.map(c => <tr key={c.id} className={selected.has(c.id) ? 'row-selected' : undefined}>
+              <td className="check-col">{selectBox(c)}</td>
+              <td><ContainerName container={c} /></td><td className="fnos-image">{c.image || '—'}</td>
               <td><ContainerStatus container={c} /></td><td>{operations(c)}</td></tr>)}</tbody>
           </table></div>
           <div className="vm-cards">{shown.map(c => <article className="vm-card" key={c.id}>
-            <div className="vm-card-top"><div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
-            <p className="vm-sub mono fnos-image">{c.image}</p>{operations(c)}
+            <div className="vm-card-top">{selectBox(c)}<div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
+            <p className="vm-sub mono fnos-image">{c.image}</p>
+            <button type="button" className="btn sheet-open" aria-haspopup="dialog" onClick={() => setSheet(c)}>操作</button>
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}
     {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
     <AuditLog entries={entries} />
-    {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => { if (!pending) setConfirm(undefined); }}>
-      <div className="modal-body"><p>{confirm.container.name}</p>
+    {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => setConfirm(undefined)}>
+      <div className="modal-body">
+        <p>{confirm.containers.map(c => c.name).join('、') || '没有可执行的容器'}</p>
+        {confirm.action === 'stop' && <p className="note-right">停止后容器提供的服务将立即中断，直到手动启动。</p>}
+        {confirm.action === 'restart' && <p className="note-right">重启期间容器服务会短暂中断。</p>}
         {confirm.action === 'unlock' && <p className="note-right">解锁后可启动、停止或重启该容器。</p>}
+        {confirm.containers.some(c => c.locked) && confirm.action !== 'lock' && confirm.action !== 'unlock' &&
+          <p className="note-right">其中 {confirm.containers.filter(c => c.locked).length} 个已核心锁定，将自动跳过。</p>}
       </div>
       <div className="modal-foot justify-end">
-        <button className="btn" disabled={pending} onClick={() => setConfirm(undefined)}>取消</button>
-        <button className={'btn ' + (confirm.action === 'stop' ? 'danger' : 'primary')} disabled={pending}
-          onClick={() => void change()}>{pending ? '提交中…' : '确认操作'}</button>
+        <button className="btn" onClick={() => setConfirm(undefined)}>取消</button>
+        <button className={'btn ' + (confirm.action === 'stop' ? 'danger' : 'primary')}
+          disabled={!confirm.containers.length}
+          onClick={() => void change()}>确认操作</button>
       </div>
     </Modal>}
+    {sheet && <ActionSheet title={sheet.name}
+      subtitle={[sheet.image, sheet.state === 'running' ? '运行中' : '已停止', sheet.locked ? '核心锁定' : ''].filter(Boolean).join(' · ')}
+      close={() => setSheet(undefined)}>
+      {sheet.state !== 'running'
+        ? <button type="button" className="sheet-btn primary" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
+            onClick={() => setConfirm({ containers: [sheet], action: 'start' })}>{sheet.locked ? '启动（锁定）' : '启动容器'}</button>
+        : <button type="button" className="sheet-btn primary" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
+            onClick={() => setConfirm({ containers: [sheet], action: 'restart' })}>{sheet.locked ? '重启（锁定）' : '重启容器'}</button>}
+      <button type="button" className="sheet-btn" disabled={!!error || !!pendingRows[sheet.id]}
+        onClick={() => setConfirm({ containers: [sheet], action: sheet.locked ? 'unlock' : 'lock' })}>
+        {sheet.locked ? '解除核心锁定' : '核心锁定'}</button>
+      {sheet.state === 'running' &&
+        <button type="button" className="sheet-btn danger" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
+          onClick={() => setConfirm({ containers: [sheet], action: 'stop' })}>{sheet.locked ? '停止（锁定）' : '停止容器'}</button>}
+    </ActionSheet>}
+    <Toasts toasts={toasts} />
   </div>;
 }
