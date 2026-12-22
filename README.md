@@ -1,6 +1,6 @@
 # LanDeck
 
-**版本 v0.0.2**
+**版本 v0.0.3**
 
 轻量级家庭网络枢纽。单 Go 二进制内嵌 React 前端，提供内网服务导航、HTTP/TCP 精准探活、可自定义的 Bento 首页，以及 Proxmox VE、飞牛 NAS 和 RouterOS 控制面板。
 
