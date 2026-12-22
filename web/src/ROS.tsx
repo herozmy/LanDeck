@@ -74,8 +74,8 @@ function ROSTable({ title, rows, columns, searchable = false }: {
 
 type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean; confirmed?: boolean } | { disabled: boolean }; comment?: string };
 
-export function ROS({ service, edit, remove, themeButton, sidebarButton, paletteButton }: {
-  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode; paletteButton?: ReactNode;
+export function ROS({ service, edit, themeButton, sidebarButton }: {
+  service: Service; edit: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
 }) {
   const [data, setData] = useState<ROSDashboard>();
   const [updatedAt, setUpdatedAt] = useState<number>();
@@ -212,11 +212,10 @@ export function ROS({ service, edit, remove, themeButton, sidebarButton, palette
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
-        {paletteButton}{themeButton}
+        {themeButton}
         <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
         <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
-        <button className="btn danger-ghost" onClick={remove}>删除</button>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}

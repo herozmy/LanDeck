@@ -196,7 +196,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   const card = shell.querySelector('.service-card');
   assert.equal(card.querySelector('.service-card-status .badge').textContent, '待探活');
   assert.match(card.querySelector('.mono').textContent, /pve\.invalid/);
-  assert.deepEqual([...card.querySelectorAll('footer button')].map(node => node.textContent), ['编辑', '删除', 'PVE 控制']);
+  assert.deepEqual([...card.querySelectorAll('footer button')].map(node => node.textContent), ['编辑', 'PVE 控制']);
   assert.doesNotMatch(document.body.textContent, /已接入服务显示|固定到首页|已固定/);
   assert.ok(!document.querySelector('.audit-card'));
   assert.ok(!calls.some(call => call.url === '/api/audit'));
@@ -206,7 +206,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(!document.querySelector('.sidebar, .mobile-nav'));
 
   const toolbar = document.querySelector('.topbar .service-actions');
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['⌕搜索⌘K', '', '日志', '刷新服务', '调整布局']);
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '调整布局']);
   assert.doesNotMatch(document.body.textContent, /首页展示区|已选 \d+ 项/);
   const theme = button(toolbar, '切换为深色主题');
   assert.equal(theme.title, theme.getAttribute('aria-label'));
@@ -1102,6 +1102,7 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
   button(document, '增加服务').click();
   const dialog = () => document.querySelector('dialog[open]');
   await until(() => dialog()?.querySelector('select'), 'service form open');
+  assert.ok(!dialog().querySelector('.danger-zone'), 'new service form has no delete entry');
   const template = dialog().querySelector('select');
   const adapter = dialog().querySelector('select[aria-label="适配器类型"]');
   assert.equal(adapter.querySelector('[value=fnos]').textContent, '类型：飞牛 NAS (fnOS)');
@@ -1138,6 +1139,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
     } });
   await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'dashboard connected');
   const panel = document.querySelector('.fnos-panel');
+  assert.ok(![...panel.querySelectorAll('.topbar button')].some(node => node.textContent === '删除'), 'no delete button in fnOS header');
   assert.match(panel.querySelector('.page-sub').textContent, /nas.invalid:5666 · 1.2.1000 · nas.local/);
   assert.deepEqual([...panel.querySelectorAll('.stats .stat-v')].map(n => n.textContent), ['12.5%', '25.0%', '1 个', '1 / 2']);
   assert.match(panel.querySelector('.stats').textContent, /4 核 · 55 °C/);
@@ -1280,7 +1282,7 @@ test('Bento picker binds only fnOS services and renders all four NAS cards', asy
 });
 
 
-test('service modules save title, span and rebinding and keep the service delete entry', async t => {
+test('service modules save title, span and rebinding and delete via the edit form danger zone', async t => {
   const wiki = { ...testServices[0], id: 'wiki', name: 'Wiki', adapter_type: 'none', url: 'http://wiki.invalid',
     external_url: 'https://wiki.example', probe_type: 'http', has_credential: false };
   const { document, window, calls, widgetLayout } = fixture(t, '#/', {
@@ -1311,8 +1313,11 @@ test('service modules save title, span and rebinding and keep the service delete
   await until(() => card().querySelector('.service-card-edits'), 'service config actions are visible');
   assert.equal(card().dataset.span, 'full');
   assert.deepEqual([...card().querySelectorAll('a')].map(anchor => anchor.textContent), ['打开内网', '打开外网']);
-  button(card(), '删除').click();
-  await until(() => dialog()?.querySelector('h2')?.textContent === '删除服务', 'delete confirmation shown');
+  assert.ok(![...card().querySelectorAll('button')].some(node => node.textContent === '删除'), 'no delete button on service card');
+  button(card(), '编辑').click();
+  await until(() => dialog()?.querySelector('.danger-zone'), 'edit form shows unified delete entry');
+  button(dialog(), '删除服务').click();
+  await until(() => dialog()?.querySelector('h2')?.textContent === '删除服务' && dialog().textContent.includes('不可撤销'), 'delete confirmation shown');
   button(dialog(), '确认删除').click();
   await until(() => !card() && !document.querySelector('[data-service-id="wiki"]'), 'service and its module removed together');
   assert.ok(calls.some(call => call.url === '/api/services/wiki' && call.method === 'DELETE'));
@@ -1575,6 +1580,7 @@ test('RouterOS script preview and clipboard use the validated source and optiona
   let clipboard = '';
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
   await until(() => document.querySelector('.ros-panel'), 'RouterOS panel loaded');
+  assert.ok(![...document.querySelectorAll('.ros-panel .topbar button')].some(node => node.textContent === '删除'), 'no delete button in RouterOS header');
   button(document.querySelector('.ros-panel'), '配置').click();
   await until(() => document.querySelector('.ros-guide'), 'editable security guide loaded');
   const guide = document.querySelector('.ros-guide');
@@ -1852,7 +1858,8 @@ test('ROS overview widgets bind RouterOS only, poll once per router and link to 
 test('command palette searches services and containers and navigates with keyboard', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [testServices[0], nasService],
     extraFNOS: () => ({ data: nasDashboard }) });
-  await until(() => document.querySelector('.palette-btn'), 'palette entry in toolbar');
+  await until(() => document.querySelector('.topbar'), 'overview loaded');
+  assert.ok(!document.querySelector('.palette-btn'), 'no visible search button');
   await until(() => {
     if (!document.querySelector('.palette'))
       document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));

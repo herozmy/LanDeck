@@ -160,10 +160,10 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
   </section>;
 }
 
-export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, paletteButton, enhanced }: {
+export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, enhanced }: {
   service?: Service; services: Service[]; choose: (id: string) => void; edit: (s: Service) => void;
   enhanced: ReturnType<typeof usePVETasks>;
-  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode; paletteButton?: React.ReactNode;
+  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode;
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
@@ -348,7 +348,7 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {paletteButton}{themeButton}
+        {themeButton}
         {service && <><button className="btn" onClick={() => edit(service)}>配置</button>
           <button className="btn" aria-label="刷新状态" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
             {syncing ? <><Spinner />同步中…</> : '刷新状态'}

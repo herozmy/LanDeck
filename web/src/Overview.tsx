@@ -56,8 +56,8 @@ export function SystemOverview({ services, loaded, system, error }: {
   </section>;
 }
 
-function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS, openROS, nas, nasError, controls, sortProps }: {
-  widget: OverviewWidget; service: Service; mobile: boolean; edit: () => void; remove: () => void; openPVE: () => void; openFNOS: () => void; openROS: () => void; nas?: FNOSDashboard; nasError?: string;
+function ServiceCard({ widget, service, mobile, edit, openPVE, openFNOS, openROS, nas, nasError, controls, sortProps }: {
+  widget: OverviewWidget; service: Service; mobile: boolean; edit: () => void; openPVE: () => void; openFNOS: () => void; openROS: () => void; nas?: FNOSDashboard; nasError?: string;
   controls?: ReactNode; sortProps?: React.ComponentProps<'article'>;
 }) {
   const state = serviceStatus(service);
@@ -90,7 +90,7 @@ function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS,
     {service.description && <p className="description">{service.description}</p>}
     <footer className="service-card-footer">
       {!controls && <div className="service-card-edits">
-        <button className="op-btn" onClick={edit}>编辑</button><button className="op-btn danger-ghost" onClick={remove}>删除</button>
+        <button className="op-btn" onClick={edit}>编辑</button>
       </div>}
       <div className="service-card-links">
         {pve ? <button className="op-btn link-tone" onClick={openPVE}>PVE 控制</button> : fnos ? <button className="op-btn link-tone" onClick={openFNOS}>NAS 控制</button> : service.adapter_type === 'ros' ? <button className="op-btn link-tone" onClick={openROS}>RouterOS 控制</button> : <>
@@ -104,11 +104,11 @@ function ServiceCard({ widget, service, mobile, edit, remove, openPVE, openFNOS,
 
 const columnsKey = 'landeck-overview-columns';
 
-export function HomeServices({ mobile, services, layout, beginLayout, edit, remove, openPVE, openFNOS, openROS,
+export function HomeServices({ mobile, services, layout, beginLayout, edit, openPVE, openFNOS, openROS,
   widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit, children }: {
   children?: ReactNode;
   mobile: boolean; services: Service[]; layout: boolean; beginLayout: () => void;
-  edit: (service: Service) => void; remove: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
+  edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
   widgetLayout: OverviewWidgets; saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
 }) {
@@ -301,7 +301,7 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, remo
         if (widget.kind === 'service_card') {
           const service = byID.get(widget.service_id!)!;
           const nas = service.adapter_type === 'fnos' ? readNAS(service.id) : undefined;
-          return <ServiceCard key={JSON.stringify([id, service.id, service.adapter_type])} widget={widget} service={service} mobile={mobile} edit={() => edit(service)} remove={() => remove(service)}
+          return <ServiceCard key={JSON.stringify([id, service.id, service.adapter_type])} widget={widget} service={service} mobile={mobile} edit={() => edit(service)}
             openPVE={() => openPVE(service.id)} openFNOS={() => openFNOS(service.id)} openROS={() => openROS(service.id)}
             nas={nas?.nas} nasError={nas?.error} sortProps={sortProps} controls={tools} />;
         }
