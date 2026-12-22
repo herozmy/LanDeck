@@ -58,8 +58,8 @@ function ContainerName({ container }: { container: FNOSContainer }) {
     <p className="vm-sub mono" title={container.id}>{container.id.slice(0, 12)}{container.project && ' · ' + container.project}</p></>;
 }
 
-export function FNOS({ service, edit, remove, themeButton, sidebarButton, paletteButton }: {
-  service: Service; edit: () => void; remove: () => void; themeButton: ReactNode; sidebarButton: ReactNode; paletteButton?: ReactNode;
+export function FNOS({ service, edit, themeButton, sidebarButton }: {
+  service: Service; edit: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
 }) {
   const [data, setData] = useState<FNOSDashboard>();
   const [entries, setEntries] = useState<Audit[]>([]);
@@ -210,11 +210,10 @@ export function FNOS({ service, edit, remove, themeButton, sidebarButton, palett
         {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
-        {paletteButton}{themeButton}
+        {themeButton}
         <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
         <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
-        <button className="btn danger-ghost" onClick={remove}>删除</button>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}

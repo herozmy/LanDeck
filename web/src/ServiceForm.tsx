@@ -221,8 +221,9 @@ function ROSGuide({ expanded, url, password, fill }: {
   </details>;
 }
 
-export function ServiceForm({ initial, close, saved, auditChanged }: {
+export function ServiceForm({ initial, close, saved, auditChanged, remove }: {
   initial: Service | ServiceDraft; close: () => void; saved: (service: Service) => void; auditChanged: () => void;
+  remove?: (service: Service) => void;
 }) {
   const [value, setValue] = useState<ServiceDraft>(() => {
     if (!('has_credential' in initial)) return initial;
@@ -481,6 +482,14 @@ export function ServiceForm({ initial, close, saved, auditChanged }: {
             </>}
           </section>
         </fieldset>
+        {value.id && remove && 'has_credential' in initial && <section className="danger-zone" aria-labelledby="danger-heading">
+          <div>
+            <h3 id="danger-heading" className="sec-title">删除服务</h3>
+            <p>删除此服务的配置与已保存凭证，总览服务卡片会一并移除。此操作不可撤销。</p>
+          </div>
+          <button className="btn danger-ghost danger-zone-btn" type="button" disabled={!!pending}
+            onClick={() => remove(initial)}>删除服务</button>
+        </section>}
       </div>
       <div className="modal-foot">
         <div className="feedback" aria-live="polite">

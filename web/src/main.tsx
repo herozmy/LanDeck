@@ -352,10 +352,6 @@ function App() {
     services, overview, activeServiceID: view === 'pve' ? current?.id : router?.id ?? nas?.id,
     saving: ordering, error: orderError, browse, open: openService, add: () => add(), reorder,
   };
-  const paletteButton = <button type="button" className="btn palette-btn" aria-haspopup="dialog"
-    aria-label="打开命令面板" title="搜索服务、容器、虚拟机或命令（⌘K）" onClick={() => setPaletteOpen(true)}>
-    <span aria-hidden="true">⌕</span><span className="palette-btn-text">搜索</span><kbd className="palette-kbd">⌘K</kbd>
-  </button>;
   const paletteItems: PaletteItem[] = [
     ...services.map(service => ({ id: 'service-' + service.id, label: service.name,
       hint: service.adapter_type === 'pve' ? 'PVE 服务' : service.adapter_type === 'fnos' ? '飞牛 NAS'
@@ -385,7 +381,6 @@ function App() {
             </div>
           </div>
           <div className="actions service-actions">
-            {paletteButton}
             {themeButton}
             <button className="btn" aria-haspopup="dialog" onClick={openAudit}>日志</button>
             <button className="btn" aria-label="刷新服务" disabled={probing || !services.some(s => s.probe_type !== 'none')} onClick={() => void runProbes()}>{probing ? <><Spinner />正在探活…</> : '刷新服务'}</button>
@@ -400,19 +395,18 @@ function App() {
         {loaded && widgets && <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services} layout={layout} beginLayout={() => setLayout(true)}
           widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
-          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS}
-          remove={service => { setError(''); setDeleting(service); }}>
+          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS}>
           <SystemOverview services={services} loaded={loaded} system={system} error={systemError} />
         </HomeServices>}
       </> : view === 'ros' ? router ?
         <ROS key={router.id + '/' + panelVersion} service={router} edit={() => setForm(router)}
-          remove={() => { setError(''); setDeleting(router); }} themeButton={themeButton} sidebarButton={sidebarButton} paletteButton={paletteButton} />
+          themeButton={themeButton} sidebarButton={sidebarButton} />
         : <>
           <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">RouterOS 控制</h1></div>{themeButton}</header>
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? 'RouterOS 服务不存在' : '正在读取 RouterOS 服务…')}</p>
         </> : view === 'fnos' ? nas ?
         <FNOS key={nas.id + '/' + panelVersion} service={nas} edit={() => setForm(nas)}
-          remove={() => { setError(''); setDeleting(nas); }} themeButton={themeButton} sidebarButton={sidebarButton} paletteButton={paletteButton} />
+          themeButton={themeButton} sidebarButton={sidebarButton} />
         : <>
           <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">飞牛 NAS 控制</h1></div>{themeButton}</header>
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? '飞牛 NAS 服务不存在' : '正在读取飞牛 NAS 服务…')}</p>
@@ -421,7 +415,7 @@ function App() {
         <p className="empty compact" role={error ? 'alert' : 'status'}>{error || '正在读取 PVE 服务…'}</p>
       </> :
       <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} services={pve} choose={openPVE} edit={setForm}
-        add={() => add(true)} entries={entries} auditChanged={() => void loadAudit()} themeButton={themeButton} sidebarButton={sidebarButton} paletteButton={paletteButton} />}
+        add={() => add(true)} entries={entries} auditChanged={() => void loadAudit()} themeButton={themeButton} sidebarButton={sidebarButton} />}
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
     {drawer && <Sidebar {...sidebarProps} close={() => setDrawer(false)} />}
@@ -433,7 +427,8 @@ function App() {
         {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} embedded />}
       </div>
     </Modal>}
-    {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()} saved={service => {
+    {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
+      remove={service => { setForm(undefined); setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();
       if (view === 'pve' && service.adapter_type === 'pve') {
         openPVE(service.id); setPanelVersion(version => version + 1);
@@ -446,7 +441,7 @@ function App() {
       }
     }} />}
     {deleting && <Modal small title="删除服务" close={() => { if (!removing) setDeleting(undefined); }}>
-      <div className="modal-body"><p>删除「{deleting.name}」的服务配置？</p>{error && <p className="status-note error" role="alert">{error}</p>}</div>
+      <div className="modal-body"><p>删除「{deleting.name}」？服务配置与已保存凭证将被删除，总览服务卡片会一并移除，其他总览模块若关联此服务将显示不可用。此操作不可撤销。</p>{error && <p className="status-note error" role="alert">{error}</p>}</div>
       <div className="modal-foot justify-end"><button className="btn" disabled={removing} onClick={() => setDeleting(undefined)}>取消</button>
         <button className="btn danger" disabled={removing || savingWidgets} onClick={() => void remove()}>{removing ? '正在删除…' : '确认删除'}</button></div>
     </Modal>}
