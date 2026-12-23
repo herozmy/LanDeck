@@ -15,7 +15,7 @@ const testServices = [
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
 function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth = 1024, initialStorage = {},
-  extraPVE, extraFNOS, extraROS, extraCompose, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
+  extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
   t.after(() => window.close());
@@ -125,8 +125,6 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
         throw new window.Error('临时连接失败');
       }
       data = { host, guests };
-    } else if (extraCompose && url.includes('/compose/')) {
-      ({ data, status = 200 } = extraCompose({ url, method, payload }));
     } else if (extraFNOS && (url.includes('/fnos/') || url === '/api/fnos/test')) {
       ({ data, status = 200 } = extraFNOS({ url, method, payload }));
     } else if (extraROS && url.includes('/ros/')) {
@@ -324,7 +322,8 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   assert.equal(sidebar.querySelector('.brand-icon').textContent, 'LD');
   assert.equal(sidebar.querySelector('.brand-title').textContent, 'LanDeck');
   assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '增加服务']);
-  assert.ok(sidebar.classList.contains('rail'));
+  assert.ok(!sidebar.classList.contains('rail'));
+  assert.equal(button(sidebar, '总览').querySelector('.nav-label').textContent, '总览');
   assert.ok(!sidebar.querySelector('.pill, .empty, .sidebar-row'));
   assert.doesNotMatch(sidebar.textContent, /暂无已添加服务|PVE 虚拟化|基础设施|影音下载|AP 与网络|其他/);
   assert.equal(sidebar.lastElementChild.className, 'sidebar-footer');
@@ -1127,6 +1126,98 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
   assert.ok(!calls.some(call => call.url === '/api/pve/test'));
 });
 
+test('fnOS Compose edits, saves and confirms deployment while preserving tab drafts', async t => {
+  let source = 'services:\n  web:\n    image: nginx:alpine\n';
+  const project = { name: 'demo', config_files: 'vol1/1000/demo/docker-compose.yml', status: 'created', task: '', containers: { running: 0, total: 1 } };
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
+    extraFNOS: ({ url, payload, method }) => {
+      if (url.endsWith('/dashboard')) return { data: nasDashboard };
+      if (url.endsWith('/compose-task')) return { data: null };
+      if (url.endsWith('/compose')) return { data: [project] };
+      if (url.endsWith('/deploy')) { assert.equal(payload.confirmed, true); assert.equal(payload.revision, 'saved'); return { data: { status: 'accepted' }, status: 202 }; }
+      if (url.endsWith('/power')) { assert.equal(payload.action, 'start'); assert.equal(payload.confirmed, true); return { data: { status: 'accepted' }, status: 202 }; }
+      if (url.endsWith('/compose/demo') && method === 'PUT') { source = payload.content; return { data: { revision: 'saved' } }; }
+      if (url.endsWith('/compose/demo')) return { data: { content: source, revision: 'old' } };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  const panel = document.querySelector('.fnos-panel');
+  button(panel, 'Docker Compose').click();
+  await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
+  const select = document.querySelector('.fnos-compose select');
+  select.value = 'demo'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => document.querySelector('.compose-editor')?.value === source, 'source read');
+  const edit = document.querySelector('.compose-editor');
+  const updated = source + '# edited\n';
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(edit, updated);
+  edit.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await until(() => button(panel, '部署项目').disabled, 'dirty deploy disabled');
+  button(panel, 'Docker 容器').click(); button(panel, 'Docker Compose').click();
+  assert.equal(document.querySelector('.compose-editor').value, updated);
+  button(panel, '保存 Compose').click();
+  await until(() => panel.textContent.includes('Compose 已保存'), 'saved');
+  button(panel, '部署项目').click();
+  await until(() => document.querySelector('dialog'), 'deploy confirmation');
+  assert.equal(calls.filter(call => call.url.endsWith('/deploy')).length, 0);
+  button(document.querySelector('dialog'), '确认').click();
+  await until(() => calls.some(call => call.url.endsWith('/deploy')), 'deployment submitted');
+  const saveCall = calls.find(call => call.url.endsWith('/compose/demo') && call.method === 'PUT');
+  assert.equal(JSON.parse(saveCall.body).revision, 'old');
+});
+
+test('fnOS Compose controls the entire project with confirmation and async task logs', async t => {
+  const project = { name: 'demo', config_files: 'vol1/1000/demo/docker-compose.yml', status: 'created', task: '', containers: { running: 0, total: 2 } };
+  const { document, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
+    extraFNOS: ({ url, payload }) => {
+      if (url.endsWith('/dashboard')) return { data: nasDashboard };
+      if (url.endsWith('/compose-task')) return { data: null };
+      if (url.endsWith('/compose')) return { data: [project] };
+      if (url.endsWith('/power')) { assert.deepEqual(payload, { action: 'start', confirmed: true }); return { data: { status: 'accepted' }, status: 202 }; }
+      if (url.endsWith('/compose/demo')) return { data: { content: 'services:\n  web:\n    image: nginx:alpine\n', revision: 'rev' } };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('.fnos-panel'), 'Docker Compose').click();
+  await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
+  const select = document.querySelector('.fnos-compose select');
+  select.value = 'demo'; select.dispatchEvent(new document.defaultView.Event('change', { bubbles: true }));
+  await until(() => [...document.querySelectorAll('.fnos-compose button')].find(item => item.textContent.trim() === '启动项目' && !item.disabled), 'project controls ready');
+  const panel = document.querySelector('.fnos-compose');
+  button(panel, '启动项目').click();
+  await until(() => document.querySelector('dialog')?.textContent.includes('启动项目 demo'), 'project start confirmation');
+  assert.equal(calls.filter(call => call.url.endsWith('/power')).length, 0);
+  button(document.querySelector('dialog'), '确认').click();
+  await until(() => calls.some(call => call.url.endsWith('/power')), 'project start submitted');
+});
+
+test('fnOS Compose pulls unique project images from the saved revision', async t => {
+  const source = 'services:\n  web:\n    image: nginx:alpine\n  api:\n    image: localhost:5000/acme/api:v2\n';
+  const project = { name: 'demo', config_files: 'vol1/1000/demo/docker-compose.yml', status: 'created', task: '', containers: { running: 0, total: 2 } };
+  const { document, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
+    extraFNOS: ({ url, payload }) => {
+      if (url.endsWith('/dashboard')) return { data: nasDashboard };
+      if (url.endsWith('/compose-task')) return { data: null };
+      if (url.endsWith('/compose')) return { data: [project] };
+      if (url.endsWith('/pull')) { assert.deepEqual(payload, { confirmed: true, revision: 'current-revision', token: 'plan', stop_confirmed: false }); return { data: { status: 'accepted' }, status: 202 }; }
+      if (url.includes('/pull-preflight?')) return { data: { token: 'plan', blocked: false, requires_stop: false, images: [{ reference: 'nginx:alpine', action: 'imagePull', containers: [] }] } };
+      if (url.endsWith('/compose/demo')) return { data: { content: source, revision: 'current-revision' } };
+      assert.fail(url);
+    } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('.fnos-panel'), 'Docker Compose').click();
+  await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
+  const select = document.querySelector('.fnos-compose select');
+  select.value = 'demo'; select.dispatchEvent(new document.defaultView.Event('change', { bubbles: true }));
+  await until(() => document.querySelector('.compose-editor')?.value === source, 'source read');
+  button(document.querySelector('.fnos-compose'), '更新镜像').click();
+  await until(() => document.querySelector('dialog')?.textContent.includes('更新镜像 · 影响预检'), 'pull confirmation');
+  assert.equal(calls.filter(call => call.url.endsWith('/pull')).length, 0);
+  await until(() => !button(document.querySelector('dialog'), '确认更新').disabled, 'preflight complete');
+  button(document.querySelector('dialog'), '确认更新').click();
+  await until(() => calls.some(call => call.url.endsWith('/pull')), 'pull request submitted');
+  await until(() => document.querySelector('.compose-task')?.textContent.includes('正在更新镜像'), 'pull operation shown');
+});
+
 test('fnOS deep link renders NAS details and guards Docker actions in the mobile panel', async t => {
   const data = structuredClone(nasDashboard);
   data.containers[1].locked = true;
@@ -1166,6 +1257,8 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   await until(() => panel.querySelector('.vm-card')?.textContent.includes('WebNAS'), 'container cards rendered');
   button(row(), '解除核心锁定').click();
   await until(() => document.querySelector('dialog h2')?.textContent === '确认解锁', 'unlock confirmation');
+  assert.match(document.querySelector('dialog').textContent, /解锁后可启动、停止或重启该容器/);
+  assert.equal(calls.some(call => call.url.endsWith('/lock')), false);
   button(document.querySelector('dialog'), '确认操作').click();
   await until(() => [...row().querySelectorAll('button')].some(item => item.textContent === '重启' && !item.disabled), 'restart enabled after unlock');
   assert.deepEqual(JSON.parse(calls.find(call => call.url.endsWith('/lock')).body),
@@ -1367,6 +1460,25 @@ test('sidebar opens full adapter pages even when their cards are on the overview
   }
 });
 
+test('empty home keeps the picker open on the first click before mount effects flush', async t => {
+  for (const viewportWidth of [1024, 390]) {
+    const { document, window } = fixture(t, '#/', { viewportWidth, initialPins: [] });
+    const observer = new window.MutationObserver(() => {
+      const add = document.querySelector('button.home-empty:enabled, .mobile-home-empty button:enabled');
+      if (!add) return;
+      observer.disconnect();
+      add.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await until(() => document.querySelector('dialog[open] .service-options'), `first click opens picker at ${viewportWidth}px`);
+    button(document, '完成布局').click();
+    await until(() => !document.querySelector('.layout-bar'), 'left layout mode');
+    button(document, '调整布局').click();
+    await until(() => document.querySelector('.layout-bar'), 'layout reopened');
+    assert.equal(document.querySelector('dialog[open]'), null, 'leaving layout mode clears the picker');
+  }
+});
+
 test('viewport changes switch independent layouts, editors, ordering and sidebar targets', async t => {
   const initialServices = testServices.map((service, index) => ({
     ...service, id: 'generic-' + (index + 1), adapter_type: 'none', has_credential: false,
@@ -1400,7 +1512,7 @@ test('viewport changes switch independent layouts, editors, ordering and sidebar
     await until(() => !dialog() && grid().querySelector('h3')?.textContent === title, 'title saved');
   };
 
-  await until(() => document.querySelector('.home-empty'), 'desktop empty state');
+  await until(() => document.querySelector('.home-empty:not(:disabled)'), 'desktop empty state');
   document.querySelector('.home-empty').click();
   await addServices();
   assert.equal(grid().dataset.device, 'desktop');
@@ -1864,6 +1976,7 @@ test('ROS overview widgets bind RouterOS only, poll once per router and link to 
   await until(() => window.location.hash === '#/ros/edge' && document.querySelector('.ros-panel'), 'RouterOS widget opens dashboard');
 });
 
+
 test('command palette searches services and containers and navigates with keyboard', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [testServices[0], nasService],
     extraFNOS: () => ({ data: nasDashboard }) });
@@ -1917,6 +2030,7 @@ test('fnOS docker batch restart skips locked containers and reports via toast', 
   assert.equal(power.length, 1);
   assert.deepEqual(power[0], { action: 'restart', confirmed: true });
   assert.ok(calls.some(call => call.url.includes('/containers/' + 'c'.repeat(64) + '/power')));
+  await until(() => !panel.querySelector('.batch-bar'), 'selection clears after batch operation');
 });
 
 test('mobile container card opens bottom action sheet with large actions', async t => {
@@ -1940,103 +2054,256 @@ test('mobile container card opens bottom action sheet with large actions', async
   await until(() => !document.querySelector('.action-sheet'), 'sheet closes');
 });
 
-test('compose tab edits, saves with validation, pulls and deploys', async t => {
-  let content = 'services:\n  web:\n    image: nginx:alpine\n';
-  const project = { id: 'p1', name: 'myapp', path: '/appdata/myapp/docker-compose.yaml',
-    dir: '/appdata/myapp', services: ['web'], locked_containers: ['web-1'] };
-  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService],
-    extraFNOS: () => ({ data: nasDashboard }),
-    extraCompose: ({ url, method, payload }) => {
-      if (url.endsWith('/compose/projects')) return { data: { enabled: true, projects: [project] } };
-      if (url.includes('/compose/file') && method === 'GET') return { data: { project, content } };
-      if (url.endsWith('/compose/file') && method === 'PUT') { content = payload.content; return { data: { saved: true } }; }
-      if (url.endsWith('/compose/pull')) return { data: { ok: true, output: 'web Pulled' } };
-      if (url.endsWith('/compose/up')) return { data: { ok: true, output: 'Container web-1 Started' } };
-      assert.fail(url);
-    } });
-  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
-  button(document, 'Compose').click();
-  await until(() => document.querySelector('.compose-text')?.value.includes('nginx:alpine'), 'compose loaded');
-  const panel = document.querySelector('.compose-manager');
-  assert.match(panel.textContent, /核心锁定：web-1/);
-  assert.ok(button(panel, 'Pull 拉取镜像'));
-  setField(window, panel.querySelector('.compose-text'), content.replace('alpine', '1.27'));
-  await until(() => panel.textContent.includes('有未保存修改'), 'dirty note');
-  assert.ok(button(panel, 'Pull 拉取镜像').disabled);
-  button(panel, '保存（先校验） *').click();
-  await until(() => panel.textContent.includes('校验通过，已保存'), 'saved with validation');
-  button(panel, 'Pull 拉取镜像').click();
-  await until(() => document.querySelector('dialog h2')?.textContent === '确认Pull 拉取镜像', 'pull confirm');
-  assert.match(document.querySelector('dialog').textContent, /核心锁定容器（web-1）/);
-  button(document.querySelector('dialog'), '确认执行').click();
-  await until(() => panel.querySelector('.compose-output')?.textContent.includes('web Pulled'), 'pull output');
-  button(panel, '启动部署 up -d').click();
-  await until(() => document.querySelector('dialog h2')?.textContent === '确认启动部署', 'up confirm');
-  button(document.querySelector('dialog'), '确认执行').click();
-  await until(() => panel.querySelector('.compose-output')?.textContent.includes('Started'), 'up output');
-  assert.deepEqual(JSON.parse(calls.find(c => c.url.endsWith('/compose/up')).body),
-    { project: 'p1', confirmed: true });
+const dockerImageA = 'sha256:' + 'a'.repeat(64);
+const dockerImageB = 'sha256:' + 'b'.repeat(64);
+const sharedImageContainers = [
+  { id: 'a'.repeat(64), name: 'web', image: 'nginx:alpine', state: 'running', project: 'demo', locked: false },
+  { id: 'b'.repeat(64), name: 'shared-worker', image: 'alias:v1', state: 'running', project: 'other-project', locked: false },
+];
+const dockerImages = [
+  { id: dockerImageA, repo_tags: ['registry.example.test/team/nginx:alpine', 'alias:v1'], size: 2048, upgradable: true, container_count: 2, containers: sharedImageContainers },
+  { id: dockerImageB, repo_tags: ['unused:latest'], size: 1024, upgradable: false, container_count: 0, containers: [] },
+];
+const updatePlan = { token: 'plan', requires_stop: true, blocked: false, images: [
+  { reference: 'nginx:alpine', action: 'imageUpgrade', image_id: dockerImageA, containers: sharedImageContainers },
+  { reference: 'redis:7', action: 'imagePull', containers: [] },
+] };
+
+test('fnOS image management filters, searches, confirms stop and protects deletion', async t => {
+  let plan = structuredClone(updatePlan);
+  let reject = true;
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService], extraFNOS: ({ url, payload }) => {
+    if (url.endsWith('/dashboard')) return { data: nasDashboard };
+    if (url.endsWith('/compose-task')) return { data: null };
+    if (url.endsWith('/images')) return { data: dockerImages };
+    if (url.endsWith('/preflight')) return { data: plan };
+    if (url.endsWith('/upgrade')) {
+      assert.deepEqual(payload, { confirmed: true, token: 'plan', stop_confirmed: true });
+      if (reject) return { data: { error: '关联容器已变化，请重新预检' }, status: 409 };
+      return { data: { status: 'accepted' }, status: 202 };
+    }
+    assert.fail(url);
+  } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
+  const panel = () => document.querySelector('.fnos-images');
+  const rows = () => panel()?.querySelectorAll('tbody tr') ?? [];
+  await until(() => rows().length === 2, 'images loaded');
+  assert.ok(panel().querySelector('.image-cards .vm-card'));
+  assert.equal(button(rows()[0], '删除').disabled, true);
+  button(panel().querySelector('[aria-label="镜像筛选"]'), '未使用').click();
+  await until(() => rows().length === 1 && rows()[0].textContent.includes('unused'), 'unused filter');
+  button(panel().querySelector('[aria-label="镜像筛选"]'), '可升级').click();
+  await until(() => rows().length === 1 && rows()[0].textContent.includes('nginx'), 'upgradable filter');
+  button(panel().querySelector('[aria-label="镜像筛选"]'), '全部').click();
+  const search = panel().querySelector('[aria-label="搜索镜像"]');
+  for (const query of ['unused', 'latest', 'b'.repeat(20)]) {
+    setField(window, search, query); search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await until(() => rows().length === 1 && rows()[0].textContent.includes('unused'), 'search ' + query);
+  }
+  setField(window, search, ''); search.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await until(() => rows().length === 2, 'search reset');
+  button(rows()[0], '升级').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => dialog()?.textContent.includes('other-project'), 'all affected containers');
+  assert.match(dialog().textContent, /已有镜像升级（imageUpgrade）/);
+  assert.match(dialog().textContent, /首次拉取（imagePull）/);
+  assert.equal(button(dialog(), '确认更新').disabled, true);
+  dialog().querySelector('input[type=checkbox]').click();
+  await until(() => !button(dialog(), '确认更新').disabled, 'stop consent enables submit');
+  button(dialog(), '确认更新').click();
+  await until(() => dialog().textContent.includes('关联容器已变化'), '409 is visible');
+  assert.equal(button(dialog(), '确认更新').disabled, true);
+  reject = false;
+  button(dialog(), '重新预检').click();
+  await until(() => dialog().querySelector('input[type=checkbox]'), 'new preflight');
+  assert.equal(dialog().querySelector('input[type=checkbox]').checked, false);
+  dialog().querySelector('input[type=checkbox]').click();
+  await until(() => !button(dialog(), '确认更新').disabled, 'fresh consent');
+  button(dialog(), '确认更新').click();
+  await until(() => !dialog() && panel().textContent.includes('正在更新镜像'), 'task shown');
+  assert.equal(calls.filter(call => call.url.endsWith('/upgrade')).length, 2);
 });
 
-test('compose tab explains when manager is disabled', async t => {
-  const { document } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService],
-    extraFNOS: () => ({ data: nasDashboard }),
-    extraCompose: () => ({ data: { error: '尚未配置 SSH：请先在该飞牛服务的配置中填写 SSH 账号和密码' }, status: 403 }) });
-  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
-  button(document, 'Compose').click();
-  await until(() => document.querySelector('.compose-disabled')?.textContent.includes('尚未配置 SSH'), 'disabled note');
-  assert.match(document.querySelector('.compose-disabled').textContent, /加密存储/);
+test('fnOS lock set through one service blocks image and Compose upgrades through its peer', async t => {
+  const peer = { ...nasService, id: 'nas-peer', name: '同一台飞牛', url: nasService.url + '/' };
+  const containers = structuredClone(sharedImageContainers);
+  const worker = containers[1];
+  for (const container of containers) container.state = 'exited';
+  const source = 'services:\n  web:\n    image: nginx:alpine\n';
+  const project = { name: 'demo', config_files: 'vol1/1000/demo/docker-compose.yml', status: 'created', task: '', containers: { running: 0, total: 1 } };
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService, peer], extraFNOS: ({ url, method, payload }) => {
+    if (url.endsWith('/dashboard')) return { data: { ...nasDashboard, containers } };
+    if (method === 'PUT' && url === `/api/services/nas-1/fnos/containers/${worker.id}/lock`) {
+      assert.deepEqual(payload, { locked: true, confirmed: false });
+      worker.locked = payload.locked;
+      return { data: { locked: worker.locked } };
+    }
+    if (url.endsWith('/compose-task')) return { data: null };
+    if (url.endsWith('/images')) return { data: [{ ...dockerImages[0], containers }] };
+    if (url.endsWith('/preflight') || url.includes('/pull-preflight?')) {
+      return { data: { ...updatePlan, requires_stop: containers.some(c => c.state === 'running'), blocked: worker.locked, images: [{ ...updatePlan.images[0], containers }] } };
+    }
+    if (url.endsWith('/compose')) return { data: [project] };
+    if (url.endsWith('/compose/demo')) return { data: { content: source, revision: 'rev' } };
+    assert.fail(url);
+  } });
+  const dialog = () => document.querySelector('dialog[open]');
+  const openContainers = async () => {
+    await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+    button(document.querySelector('.fnos-panel'), 'Docker 容器').click();
+    await until(() => document.querySelector('.fnos-docker tbody tr'), 'containers loaded');
+    return row(document, worker.name);
+  };
+  await openContainers();
+  button(document.querySelectorAll('.vm-cards .vm-card')[1], '操作').click();
+  await until(() => document.querySelector('.sheet-backdrop'), 'container action sheet');
+  button(document.querySelector('.action-sheet'), '核心锁定').click();
+  await until(dialog, 'confirm lock');
+  button(dialog(), '确认操作').click();
+  await until(() => worker.locked && !dialog(), 'locked through first service');
+  window.location.hash = '#/fnos/nas-peer';
+  await until(() => document.querySelector('.fnos-panel h1')?.textContent.includes(peer.name), 'opened peer');
+  await openContainers();
+  button(document.querySelectorAll('.vm-cards .vm-card')[1], '操作').click();
+  await until(() => document.querySelector('.sheet-backdrop'), 'locked container action sheet');
+  assert.equal(button(document.querySelector('.action-sheet'), '启动（锁定）').disabled, true);
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
+  await until(() => document.querySelector('.image-table tbody tr'), 'images loaded');
+  assert.match(document.querySelector('.image-table .image-associations').textContent, /shared-worker.*核心锁定/);
+  assert.equal(button(document.querySelector('.image-table tbody tr'), '删除').disabled, true);
+  assert.equal(button(document.querySelector('.image-cards .vm-card'), '删除').disabled, true);
+  button(document.querySelector('.image-table tbody tr'), '升级').click();
+  await until(() => dialog()?.querySelector('[role=alert]')?.textContent.includes('核心锁定'), 'lock alert');
+  assert.equal(button(dialog(), '确认更新').disabled, true);
+  assert.equal(dialog().querySelector('input[type=checkbox]'), null);
+  button(dialog(), '取消').click();
+  // A different container starts before Compose requests a fresh preflight.
+  containers[0].state = 'running';
+  project.containers.running = 1;
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker Compose').click();
+  await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list');
+  const select = document.querySelector('.fnos-compose select'); select.value = 'demo'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => document.querySelector('.compose-editor')?.value === source, 'source');
+  button(document.querySelector('.fnos-compose'), '更新镜像').click();
+  await until(() => dialog()?.querySelector('[role=alert]')?.textContent.includes('核心锁定'), 'Compose lock alert');
+  assert.equal(button(dialog(), '确认更新').disabled, true);
+  assert.equal(dialog().querySelector('input[type=checkbox]').disabled, true);
+  const preflights = calls.filter(call => call.url.includes('preflight'));
+  assert.equal(preflights.length, 2);
+  assert.ok(preflights.every(call => call.url.startsWith('/api/services/nas-peer/fnos/')));
+  assert.equal(calls.some(call => call.method === 'POST'), false);
 });
 
-test('fnOS service form carries SSH config for compose management', async t => {
-  const service = { ...nasService, ssh_host: '10.0.0.2', ssh_port: 22, ssh_user: 'root',
-    ssh_compose_root: '/vol1/1000/appdata', has_ssh_password: true, ssh_host_key_sha256: 'SHA256:testfingerprint' };
-  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [service],
-    extraFNOS: () => ({ data: nasDashboard }) });
-  await until(() => document.querySelector('.fnos-panel'), 'fnOS panel');
-  button(document, '配置').click();
-  await until(() => document.querySelector('.ssh-box'), 'ssh box rendered');
-  const box = document.querySelector('.ssh-box');
-  assert.match(box.textContent, /SSH（可选，用于 Docker Compose 管理）/);
-  assert.match(box.textContent, /加密存储、不回显/);
-  const input = name => [...box.querySelectorAll('label')].find(l => l.textContent.startsWith(name)).querySelector('input');
-  assert.equal(input('SSH 主机').value, '10.0.0.2');
-  assert.equal(input('SSH 用户名').value, 'root');
-  assert.equal(input('SSH 密码').value, '');
-  assert.equal(input('SSH 密码').placeholder, '已保存，留空沿用');
-  assert.equal(input('Compose 根目录').value, '/vol1/1000/appdata');
-  assert.match(box.textContent, /已记录的主机指纹：SHA256:testfingerprint/);
-  const clearKey = [...box.querySelectorAll('label')]
-    .find(l => l.textContent.includes('清除已记录的主机指纹')).querySelector('input');
-  clearKey.click();
-  await until(() => box.textContent.includes('中间人攻击'), 'clear fingerprint warning');
-  setField(window, input('SSH 端口'), '2222');
-  button(document.querySelector('dialog'), '保存服务').click();
-  await until(() => calls.some(c => c.method === 'PUT' && c.url === '/api/services/nas-1'), 'service saved');
-  const payload = JSON.parse(calls.find(c => c.method === 'PUT').body);
-  assert.equal(payload.ssh_port, 2222);
-  assert.equal(payload.ssh_user, 'root');
-  assert.equal(payload.ssh_password, undefined);
-  assert.equal(payload.ssh_clear_host_key, true);
+test('fnOS image removal and prune require confirmation and refresh after success', async t => {
+  let images = structuredClone(dockerImages);
+  images[0].containers.forEach(c => { c.state = 'exited'; c.locked = true; });
+  const { document, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService], auditEntries: [{ ...nasAudit, action: 'image_prune', target: 'images/unused' }], extraFNOS: ({ url, payload }) => {
+    if (url.endsWith('/dashboard')) return { data: nasDashboard };
+    if (url.endsWith('/compose-task')) return { data: null };
+    if (url.endsWith('/images')) return { data: images };
+    if (url.endsWith('/remove')) { assert.deepEqual(payload, { confirmed: true }); images = images.slice(0, 1); return { data: { status: 'ok' } }; }
+    if (url.endsWith('/prune')) { assert.deepEqual(payload, { confirmed: true }); return { data: { status: 'ok' } }; }
+    assert.fail(url);
+  } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
+  assert.match(document.querySelector('.fnos-panel').textContent, /清理未使用镜像/);
+  const panel = () => document.querySelector('.fnos-images');
+  await until(() => panel()?.querySelectorAll('tbody tr').length === 2, 'images');
+  assert.equal(button(panel().querySelector('tbody tr'), '删除').disabled, true);
+  button(panel().querySelectorAll('tbody tr')[1], '删除').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(dialog, 'remove dialog');
+  assert.equal(calls.some(call => call.url.endsWith('/remove')), false);
+  button(dialog(), '取消').click();
+  await until(() => !dialog(), 'cancel removal');
+  button(panel().querySelectorAll('tbody tr')[1], '删除').click();
+  await until(dialog, 'remove dialog again'); button(dialog(), '确认删除').click();
+  await until(() => !dialog() && panel().querySelectorAll('tbody tr').length === 1, 'delete refresh');
+  button(panel(), '清理未使用镜像').click();
+  await until(dialog, 'prune confirmation');
+  assert.equal(calls.some(call => call.url.endsWith('/prune')), false);
+  button(dialog(), '确认删除').click();
+  await until(() => !dialog() && panel().textContent.includes('未使用镜像清理完成'), 'pruned');
 });
 
-test('compose editor and output scroll internally on mobile', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  assert.match(css, /\.compose-editor \{[^}]*height: min\(60dvh, 560px\)/);
-  assert.match(css, /\.compose-text \{[^}]*height: 100%[^}]*overflow: auto/);
-  assert.match(css, /\.compose-output \{[^}]*max-height: 320px; overflow: auto/);
-  const mobile = css.slice(css.indexOf('.compose-output { max-height: 40dvh'));
-  assert.match(css, /\.compose-editor \{ height: 50dvh; min-height: 280px; \}/);
-  assert.match(css, /\.compose-actions \{ display: grid; grid-template-columns: 1fr 1fr; \}/);
-  assert.ok(mobile.length > 0);
+test('fnOS image prune failure refreshes the list and shows the mapped Docker error', async t => {
+  let images = structuredClone(dockerImages);
+  let pruneFailed = false;
+  const { document, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService], extraFNOS: ({ url, method, payload }) => {
+    if (url.endsWith('/dashboard')) return { data: nasDashboard };
+    if (url.endsWith('/compose-task')) return { data: null };
+    if (url.endsWith('/images')) return { data: images };
+    if (url.endsWith('/prune')) {
+      assert.deepEqual(payload, { confirmed: true });
+      images = images.slice(0, 1);
+      pruneFailed = true;
+      return { data: { error: 'Docker处理异常，请确认服务是否正常' }, status: 502 };
+    }
+    assert.fail(url);
+  } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
+  const panel = () => document.querySelector('.fnos-images');
+  await until(() => panel()?.querySelectorAll('tbody tr').length === 2, 'initial images');
+  button(panel(), '清理未使用镜像').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(dialog, 'prune confirmation');
+  button(dialog(), '确认删除').click();
+  await until(() => pruneFailed && calls.filter(call => call.url.endsWith('/images')).length >= 2 && dialog()?.querySelector('[role="alert"]'), 'failed prune refresh');
+  assert.match(dialog().textContent, /Docker处理异常，请确认服务是否正常/);
+  assert.equal(panel().querySelectorAll('tbody tr').length, 1);
 });
 
-test('compose gutter and text share metrics so line numbers align on iOS', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
-  // One shared rule pins font-size/line-height/padding-top for both columns.
-  assert.match(css, /\.compose-gutter, \.compose-text \{[^}]*padding-top: 12px;[^}]*font-size: 13px; line-height: 20px;[^}]*-webkit-text-size-adjust: 100%/);
-  assert.match(css, /\.compose-text, \.compose-gutter \{ font-size: 13px; line-height: 20px; \}/);
-  // Select must not combine block padding with a fixed line-height (clipped text).
-  assert.match(css, /\.compose-project-picker select \{[^}]*padding: 0 30px 0 11px; line-height: normal;/);
-  assert.match(css, /\.compose-project-picker select \{ width: 100%; max-width: none; height: 48px; min-height: 48px;/);
+test('fnOS Compose directory picker browses, rejects existing Compose and creates a child', async t => {
+  const free = '/vol1/1000/new-app'; let created = false;
+  const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService], extraFNOS: ({ url, method, payload }) => {
+    if (url.endsWith('/dashboard')) return { data: nasDashboard };
+    if (url.endsWith('/compose-task')) return { data: null };
+    if (url.endsWith('/compose')) return { data: [] };
+    if (url.endsWith('/directories') && method === 'POST') {
+      assert.deepEqual(payload, { path: '/vol1/1000', name: 'new-app' }); created = true; return { data: { path: free }, status: 201 };
+    }
+    if (url.includes('/directories?')) {
+      const path = new URL(url, 'http://localhost').searchParams.get('path');
+      const dirs = path === '' ? [{ name: 'vol1', path: '/vol1' }] : path === '/vol1' ? [{ name: '1000', path: '/vol1/1000' }] : path === '/vol1/1000' ? [{ name: 'existing', path: '/vol1/1000/existing', reason: '已有 Compose · demo', selectable: false }] : [];
+      return { data: { path, current: path ? { path, selectable: path === free && created, reason: path.endsWith('existing') ? '已有 Compose · demo' : undefined } : undefined, directories: dirs } };
+    }
+    assert.fail(url);
+  } });
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker Compose').click();
+  await until(() => document.querySelector('.compose-directory-field'), 'new Compose');
+  button(document.querySelector('.fnos-compose'), '浏览目录…').click();
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => dialog()?.querySelector('[aria-label="打开目录 vol1"]'), 'volumes');
+  assert.equal(button(dialog(), '选择此目录').disabled, true);
+  button(dialog(), '打开目录 vol1').click();
+  await until(() => dialog().querySelector('[aria-label="打开目录 1000"]'), 'volume children');
+  button(dialog(), '打开目录 1000').click();
+  await until(() => dialog().textContent.includes('已有 Compose · demo'), 'existing Compose badge');
+  button(dialog(), '打开目录 existing').click();
+  await until(() => dialog().querySelector('.directory-selected').textContent.endsWith('/existing'), 'existing directory opened');
+  assert.equal(button(dialog(), '选择此目录').disabled, true);
+  button(dialog(), '返回上级').click();
+  await until(() => dialog().querySelector('.directory-selected').textContent === '/vol1/1000', 'back parent');
+  button(dialog(), '刷新目录').click();
+  await delay(0);
+  await until(() => !button(dialog(), '新建子目录').disabled, 'refreshed');
+  button(dialog(), '新建子目录').click();
+  await until(() => dialog().querySelector('.directory-create input'), 'create form');
+  const input = dialog().querySelector('.directory-create input');
+  setField(window, input, '../escape'); input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await until(() => button(dialog(), '创建目录').disabled, 'invalid child rejected');
+  setField(window, input, 'new-app'); input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  await until(() => !button(dialog(), '创建目录').disabled, 'valid name');
+  button(dialog(), '创建目录').click();
+  await until(() => !button(dialog(), '选择此目录').disabled, 'new child selectable');
+  assert.equal(dialog().querySelector('.directory-selected').textContent, free);
+  button(dialog(), '选择此目录').click();
+  await until(() => !dialog(), 'picker closed');
+  assert.equal(document.querySelector('.compose-directory-field input').value, free);
+  assert.equal(calls.filter(call => call.url.endsWith('/directories') && call.method === 'POST').length, 1);
+
 });

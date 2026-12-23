@@ -4,7 +4,8 @@ import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, 
 import { AuditLog, Freshness, lockTitle, Meter, percent, Spinner, uptime } from './PVE';
 import { Modal } from './ServiceForm';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from './ui';
-import { ComposeManager } from './Compose';
+import { FNOSCompose } from './FNOSCompose';
+import { FNOSImages } from './FNOSImages';
 
 const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
   start: '启动', restart: '重启', stop: '停止', lock: '锁定', unlock: '解锁',
@@ -68,7 +69,8 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
   const [operationError, setOperationError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'storage' | 'docker' | 'compose'>('storage');
+  const [tab, setTab] = useState<'storage' | 'docker' | 'compose' | 'images'>('storage');
+  const [composeOpened, setComposeOpened] = useState(false);
   const [filter, setFilter] = useState<(typeof filters)[number][0]>('all');
   const [search, setSearch] = useState('');
   const [pendingRows, setPendingRows] = useState<Record<string, string>>({});
@@ -116,13 +118,16 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
     return () => { window.clearInterval(timer); request.current?.abort(); auditRequest.current?.abort(); };
   }, [refresh, refreshAudit]);
 
-  async function applyOne(container: FNOSContainer, action: keyof typeof actions) {
+  async function applyOne(container: FNOSContainer, action: keyof typeof actions): Promise<boolean> {
     const base = path + '/containers/' + encodeURIComponent(container.id);
     setPendingRows(rows => ({ ...rows, [container.id]: actions[action] + '中…' }));
     try {
-      if (action === 'lock' || action === 'unlock')
+      if (action === 'lock' || action === 'unlock') {
         await api(base + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
-      else await api(base + '/power', 'POST', { action, confirmed: true });
+        return false;
+      }
+      const result = await api<{ status?: string }>(base + '/power', 'POST', { action, confirmed: true });
+      return result?.status === 'uncertain';
     } finally {
       setPendingRows(rows => { const next = { ...rows }; delete next[container.id]; return next; });
     }
@@ -133,22 +138,26 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
     setConfirm(undefined); setSheet(undefined); setOperationError(''); setNotice('');
     const skipped = targets.filter(c => c.locked && action !== 'lock' && action !== 'unlock');
     const runnable = targets.filter(c => !skipped.includes(c));
-    let ok = 0; const failed: string[] = [];
+    let ok = 0; let uncertain = 0; const failed: string[] = [];
     for (const container of runnable) {
-      try { await applyOne(container, action); ok++; }
+      try { if (await applyOne(container, action)) uncertain++; else ok++; }
       catch (e) { failed.push(container.name + '：' + message(e)); }
     }
     const parts = [actions[action] + '完成 ' + ok + ' 个'];
+    if (uncertain) parts.push('结果待核实 ' + uncertain + ' 个');
     if (skipped.length) parts.push('跳过核心锁定 ' + skipped.length + ' 个');
     if (failed.length) parts.push('失败 ' + failed.length + ' 个');
     const summary = targets.length === 1 && ok === 1
       ? (action === 'lock' || action === 'unlock'
         ? targets[0].name + ' · 已' + actions[action]
         : '飞牛已受理' + actions[action] + ' · ' + targets[0].name)
-      : parts.join(' · ');
+      : targets.length === 1 && uncertain === 1
+        ? '重启结果待核实 · 刷新容器状态后再判断'
+        : parts.join(' · ');
     if (failed.length) { setOperationError(summary + '（' + failed.join('；') + '）'); toast(summary, 'error'); }
+    else if (uncertain) { setOperationError(summary); toast(summary, 'error'); }
     else { setNotice(summary); toast(summary); }
-    if (targets.length > 1) setSelected(new Set());
+    setSelected(new Set());
     await Promise.all([refresh(), refreshAudit()]);
   }
 
@@ -241,11 +250,11 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
     <div className="tabs pve-view-tabs" role="group" aria-label="NAS 视图">
       <button className={'tab ' + (tab === 'storage' ? 'active' : '')} aria-pressed={tab === 'storage'} onClick={() => setTab('storage')}>存储池与磁盘</button>
       <button className={'tab ' + (tab === 'docker' ? 'active' : '')} aria-pressed={tab === 'docker'} onClick={() => setTab('docker')}>Docker 容器</button>
-      <button className={'tab ' + (tab === 'compose' ? 'active' : '')} aria-pressed={tab === 'compose'} onClick={() => setTab('compose')}>Compose</button>
+      <button className={'tab ' + (tab === 'images' ? 'active' : '')} aria-pressed={tab === 'images'} onClick={() => setTab('images')}>Docker 镜像</button>
+      <button className={'tab ' + (tab === 'compose' ? 'active' : '')} aria-pressed={tab === 'compose'} onClick={() => { setComposeOpened(true); setTab('compose'); }}>Docker Compose</button>
     </div>
-    {tab === 'compose' ? <ComposeManager service={service} toast={toast} refreshAudit={refreshAudit} /> :
-    !data ? <p className="empty compact" role="status">{error ? '暂时无法读取 NAS 状态' : '正在读取 NAS 状态…'}</p> :
-      tab === 'storage' ? <>
+    {!data ? <p className="empty compact" role="status">{error ? '暂时无法读取 NAS 状态' : '正在读取 NAS 状态…'}</p> :
+      tab === 'compose' || tab === 'images' ? null : tab === 'storage' ? <>
         <h2 className="fnos-section-title">存储池</h2>
         {warn(warnings.storage)}{warn(warnings.pool_state)}
         {data.pools.length ? <div className="fnos-pools">{data.pools.map(p => <article className="stat" key={p.id}>
@@ -304,6 +313,8 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}
+    {tab === 'images' && <FNOSImages key={service.id} service={service} changed={() => { void refresh(); void refreshAudit(); }} />}
+    {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} changed={() => { void refresh(); void refreshAudit(); }} /></div>}
     {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
     <AuditLog entries={entries} />
     {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => setConfirm(undefined)}>

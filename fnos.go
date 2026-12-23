@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,16 @@ type fnosRemoteError struct {
 }
 
 func (e *fnosRemoteError) Error() string {
+	if e.code == 52428822 {
+		return "镜像已存在，请重新预检并使用已有镜像升级"
+	}
+	if e.code == 52428800 {
+		return "Docker处理异常，请确认服务是否正常"
+	}
+	composeErrors := map[int]string{52429056: "Compose 命令执行失败", 52429057: "Compose 执行结果异常，请检查部署日志", 52429058: "Compose 配置文件不存在", 52429059: "Compose 项目不存在", 52429060: "Compose 项目名称已存在", 52429061: "目录已被 Compose 项目使用", 52429062: "NAS 项目目录不存在，请先创建目录", 52429063: "父级目录已存在 Compose 项目，请选择其范围外的独立目录"}
+	if detail, ok := composeErrors[e.code]; ok {
+		return detail
+	}
 	if e.code == 4352 || e.code == 52429312 {
 		return "飞牛拒绝访问，请检查账号的管理员权限"
 	}
@@ -86,10 +97,12 @@ func fnosHasPayload(method string, body []byte) bool {
 		fields = []string{"token"}
 	case fnosHostMethod, "appcgi.resmon.cpu", "appcgi.resmon.mem", "appcgi.sysinfo.getUptime":
 		fields = []string{"data"}
-	case "appcgi.dockermgr.containerList":
+	case "appcgi.dockermgr.containerList", "appcgi.dockermgr.composeList":
 		fields = []string{"rsp"}
 	case "stor.general":
 		fields = []string{"array"}
+	case "file.ls":
+		fields = []string{"files"}
 	case "stor.state":
 		fields = []string{"state"}
 	case "stor.listDisk":
@@ -109,7 +122,81 @@ func fnosHasPayload(method string, body []byte) bool {
 	return false
 }
 
-func (r *fnosRPC) checkReply(method string, body []byte, reply fnosReply) error {
+func fnosJSONType(raw json.RawMessage) string {
+	value := bytes.TrimSpace(raw)
+	if len(value) == 0 {
+		return "missing"
+	}
+	if !json.Valid(value) {
+		return "invalid"
+	}
+	switch value[0] {
+	case '{':
+		return "object"
+	case '[':
+		return "array"
+	case '"':
+		return "string"
+	case 't', 'f':
+		return "boolean"
+	case 'n':
+		return "null"
+	default:
+		return "number"
+	}
+}
+
+func (r *fnosRPC) fileListResponseShape(body []byte, reply fnosReply, expectedID string) string {
+	if expectedID == "" {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return "diagnostic[file.ls:invalid-json]"
+	}
+	// Only expose known protocol field names. Unknown keys are counted rather
+	// than reflected because an upstream key could itself contain a secret.
+	knownFields := []string{"reqid", "result", "errno", "msg", "errmsg", "err", "files", "uver", "data", "rsp", "status", "success", "code"}
+	known := make(map[string]json.RawMessage, len(knownFields))
+	otherKeys := 0
+	fieldNames := make([]string, 0, len(fields))
+	for name := range fields {
+		fieldNames = append(fieldNames, name)
+	}
+	sort.Strings(fieldNames)
+	for _, name := range fieldNames {
+		value := fields[name]
+		matched := false
+		for _, field := range knownFields {
+			if strings.EqualFold(name, field) {
+				// Prefer the canonical spelling; otherwise sorted fieldNames
+				// makes case variants deterministic.
+				if _, exists := known[field]; !exists || name == field {
+					known[field] = value
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			otherKeys++
+		}
+	}
+	keys := make([]string, 0, len(known))
+	for key := range known {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	files, hasFiles := known["files"]
+	filesType := fnosJSONType(files)
+	if !hasFiles {
+		filesType = "missing"
+	}
+	return fmt.Sprintf("diagnostic[file.ls:keys=[%s],other_keys=%d,result=%s,errno=%s,files=%s,reqid_match=%t]",
+		strings.Join(keys, ","), otherKeys, fnosJSONType(known["result"]), fnosJSONType(known["errno"]), filesType, reply.ID == expectedID)
+}
+
+func (r *fnosRPC) checkReply(method, expectedID string, body []byte, reply fnosReply) error {
 	errno := strings.TrimSpace(string(reply.Errno))
 	hasCode := errno != "" && errno != "null"
 	if hasCode {
@@ -147,6 +234,11 @@ func (r *fnosRPC) checkReply(method string, body []byte, reply fnosReply) error 
 			break
 		}
 	}
+	if method == "file.ls" {
+		if shape := r.fileListResponseShape(body, reply, expectedID); shape != "" {
+			detail += " · " + shape
+		}
+	}
 	return &fnosRemoteError{method: method, detail: detail}
 }
 
@@ -168,7 +260,11 @@ func newFNOSClient(rec record, creds credential, dial fnosDial) *fnosClient {
 }
 
 func (c *fnosClient) run(ctx context.Context, operation func(context.Context, *fnosRPC) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	return c.runTimeout(ctx, 25*time.Second, operation)
+}
+
+func (c *fnosClient) runTimeout(ctx context.Context, timeout time.Duration, operation func(context.Context, *fnosRPC) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	select {
 	case c.gate <- struct{}{}:
@@ -191,6 +287,10 @@ func (c *fnosClient) run(ctx context.Context, operation func(context.Context, *f
 }
 
 func (r *fnosRPC) exchange(ctx context.Context, method, id string, wire []byte, out any) error {
+	return r.exchangeStream(ctx, method, id, wire, out, nil)
+}
+
+func (r *fnosRPC) exchangeStream(ctx context.Context, method, id string, wire []byte, out any, progress func([]string)) error {
 	if r.disconnected != nil {
 		return r.disconnected
 	}
@@ -198,9 +298,14 @@ func (r *fnosRPC) exchange(ctx context.Context, method, id string, wire []byte, 
 		return err
 	}
 	timeout := 7 * time.Second
+	if progress != nil {
+		timeout = 90 * time.Second
+	}
 	switch method {
 	case "appcgi.dockermgr.containerStart", "appcgi.dockermgr.containerStop", "appcgi.dockermgr.containerRestart":
 		timeout = 20 * time.Second
+	case "appcgi.dockermgr.imageUpgrade", "appcgi.dockermgr.imageRemove", "appcgi.dockermgr.imagePrune":
+		timeout = 10 * time.Minute
 	}
 	deadline, _ := ctx.Deadline()
 	if err := r.socket.SetDeadline(minTime(deadline, time.Now().Add(timeout))); err != nil {
@@ -211,7 +316,13 @@ func (r *fnosRPC) exchange(ctx context.Context, method, id string, wire []byte, 
 		r.disconnected = fmt.Errorf("发送飞牛请求 %s 失败: %w", method, err)
 		return r.disconnected
 	}
+	listStream := method == "appcgi.dockermgr.imageList" || method == "appcgi.dockermgr.containerList"
+	var rows []json.RawMessage
+	listBytes := 0
 	for {
+		if progress != nil || listStream {
+			_ = r.socket.SetReadDeadline(minTime(deadline, time.Now().Add(timeout)))
+		}
 		body, err := r.socket.readMessage()
 		if err != nil {
 			r.disconnected = fmt.Errorf("读取飞牛请求 %s 失败: %w", method, err)
@@ -225,8 +336,42 @@ func (r *fnosRPC) exchange(ctx context.Context, method, id string, wire []byte, 
 		if decodeErr != nil {
 			return fmt.Errorf("飞牛请求 %s 的响应格式无效", method)
 		}
-		if err := r.checkReply(method, body, reply); err != nil {
+		if listStream {
+			var page struct{ Rsp []json.RawMessage }
+			if json.Unmarshal(body, &page) != nil {
+				return fmt.Errorf("飞牛列表 %s 格式无效", method)
+			}
+			listBytes += len(body)
+			if listBytes > 32<<20 {
+				return errors.New("飞牛列表响应过大")
+			}
+			rows = append(rows, page.Rsp...)
+			if (reply.Errno == "" || reply.Errno == "0") && len(reply.Err) == 0 && (reply.Result == "" || reply.Result == "pending" || reply.Result == "doing") {
+				continue
+			}
+		}
+		if progress != nil {
+			var update struct {
+				Rsp []string `json:"rsp"`
+			}
+			if json.Unmarshal(body, &update) != nil {
+				return errors.New("飞牛部署日志格式无效")
+			}
+			progress(update.Rsp)
+			if (reply.Errno == "" || reply.Errno == "0") && len(reply.Err) == 0 && (reply.Result == "" || reply.Result == "pending" || reply.Result == "doing") {
+				continue
+			}
+		}
+		if err := r.checkReply(method, id, body, reply); err != nil {
 			return err
+		}
+		if listStream {
+			var envelope map[string]json.RawMessage
+			if err := json.Unmarshal(body, &envelope); err != nil {
+				return err
+			}
+			envelope["rsp"], _ = json.Marshal(rows)
+			body, _ = json.Marshal(envelope)
 		}
 		if out != nil && json.Unmarshal(body, out) != nil {
 			return fmt.Errorf("飞牛请求 %s 的响应格式无效", method)

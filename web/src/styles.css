@@ -525,6 +525,7 @@ input::placeholder { color: var(--text-3); }
 .ros-cert-guide { border: 1px solid var(--border); border-radius: 9px; padding: 10px; }
 .ros-cert-guide > :not(summary), .ros-cert-step .actions { margin-top: 8px; }
 
+
 /* UI optimization pass */
 .bar-fill.red { background: var(--red); }
 .btn.danger-ghost, .op-btn.danger-ghost { background: transparent; border-color: transparent; color: var(--red-ink); }
@@ -712,51 +713,51 @@ input::placeholder { color: var(--text-3); }
 .fnos-docker th:nth-child(5) { width: 220px; }
 
 /* Compose manager */
-.compose-manager { display: grid; gap: 12px; min-width: 0; }
-.compose-toolbar { align-items: center; flex-wrap: wrap; min-width: 0; }
-.compose-project-picker { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); min-width: 0; }
-.compose-project-picker select { max-width: min(520px, 80vw); min-width: 0; height: 44px; min-height: 44px;
-  /* No block padding: global select line-height + block padding clipped text on iOS. */
-  padding: 0 30px 0 11px; line-height: normal; font-size: 14px;
-  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
-  border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); }
-.compose-meta { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
-/* Fixed-height editor: long files scroll inside instead of stretching the page.
-   The gutter must not size the box (it holds every line number). */
-.compose-editor { display: flex; border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
-  background: var(--surface-2); height: min(60dvh, 560px); min-height: 320px; min-width: 0; }
-/* Gutter and textarea MUST share font-size, line-height and padding-top exactly.
-   iOS Safari text autosizing inflates textarea text but not the gutter <pre>,
-   which shifted content ~1 line against the numbers; pin text-size-adjust. */
-.compose-gutter, .compose-text {
-  margin: 0; padding-top: 12px; padding-bottom: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px; line-height: 20px; letter-spacing: 0;
-  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+.fnos-compose { min-width: 0; display: grid; gap: 16px; }
+.compose-fields { display: grid; gap: 12px; }
+.compose-source { display: grid; gap: 8px; }
+.compose-editor { width: 100%; min-height: 340px; resize: vertical; tab-size: 2; line-height: 1.6; font-size: 14px; }
+.compose-logs { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.compose-task { min-width: 0; }
+.compose-task > p { overflow-wrap: anywhere; }
+
+.fnos-images { min-width: 0; display: grid; gap: 16px; }
+.image-toolbar { flex-wrap: wrap; }
+.image-toolbar .search { min-width: 0; flex: 1 1 190px; }
+.image-table table { table-layout: fixed; width: 100%; }
+.image-table th:first-child { width: 30%; }
+.image-table th:nth-child(2) { width: 10%; }
+.image-table th:nth-child(3) { width: 28%; }
+.image-table th:nth-child(4) { width: 15%; }
+.image-table td, .image-impact, .image-break, .image-cards .mono { overflow-wrap: anywhere; word-break: break-word; }
+.image-associations { display: grid; gap: 9px; min-width: 0; }
+.image-associations li { min-width: 0; overflow-wrap: anywhere; }
+.image-associations .vm-sub { display: block; }
+.image-impact { padding: 14px; border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 8px; background: var(--surface-2); }
+.image-preflight .image-stop-confirm { align-items: flex-start; font-size: 13px; color: var(--text); line-height: 1.6; }
+.image-stop-confirm input { flex: none; margin-top: 4px; }
+.compose-directory-field { display: flex; align-items: flex-end; gap: 10px; min-width: 0; }
+.compose-directory-field label { flex: 1; min-width: 0; }
+.directory-breadcrumb { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.directory-breadcrumb .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.directory-list { display: grid; gap: 8px; }
+.directory-list li { border: 1px solid var(--border); border-radius: 9px; padding: 8px 12px; min-width: 0; }
+.directory-open { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; text-align: left; }
+.directory-open span { min-width: 0; overflow-wrap: anywhere; }
+.directory-create { display: flex; align-items: flex-end; gap: 10px; }
+.directory-create label { flex: 1; min-width: 0; }
+.directory-selected { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
+@media (max-width: 760px) {
+  .image-table { display: none; }
+  .image-cards { display: grid; gap: 12px; }
+  .image-toolbar { align-items: stretch; flex-direction: row; }
+  .image-toolbar > .tabs { flex-basis: 100%; }
+  .image-toolbar > .btn { flex: 1 1 auto; }
+  .image-toolbar .search { width: 100%; flex-basis: 100%; }
+  .image-cards .op-btn { min-height: 44px; flex: 1; }
+  .compose-directory-field { flex-wrap: wrap; }
+  .compose-directory-field label { flex-basis: 100%; }
+  .image-preflight.service-modal, .directory-picker.service-modal { width: calc(100% - 24px); height: auto; max-height: calc(100dvh - 24px); border: 1px solid var(--border); border-radius: 14px; }
+  .image-preflight .modal-foot, .directory-picker .modal-foot { flex-direction: row; }
+  .image-preflight .btn, .directory-picker .btn { min-height: 44px; }
 }
-.compose-gutter { padding-left: 8px; padding-right: 8px; text-align: right; color: var(--text-2); opacity: .65;
-  overflow: hidden; user-select: none; border-right: 1px solid var(--border); flex: none; }
-.compose-text { flex: 1; min-width: 0; height: 100%; padding-left: 12px; padding-right: 12px;
-  border: none; border-radius: 0; resize: none; overflow: auto; -webkit-appearance: none; appearance: none;
-  background: transparent; color: var(--text); outline: none; white-space: pre; }
-.compose-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.compose-actions .btn { min-height: 44px; }
-.compose-output { margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface-2); color: var(--text); max-height: 320px; overflow: auto; overscroll-behavior: contain;
-  font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 767px) {
-  .compose-toolbar { display: grid; gap: 8px; }
-  .compose-project-picker { display: grid; gap: 6px; }
-  .compose-project-picker select { width: 100%; max-width: none; height: 48px; min-height: 48px; font-size: 15px; }
-  .compose-editor { height: 50dvh; min-height: 280px; }
-  /* 13px/20px on mobile too: gutter and text stay in lockstep. iOS may zoom
-     on focus (<16px); accepted over a misaligned gutter or disabled zoom. */
-  .compose-text, .compose-gutter { font-size: 13px; line-height: 20px; }
-  .compose-actions { display: grid; grid-template-columns: 1fr 1fr; }
-  .compose-actions .btn { width: 100%; justify-content: center; }
-  .compose-actions .note-right { grid-column: 1 / -1; }
-  .compose-output { max-height: 40dvh; }
-}
-.compose-disabled { display: grid; gap: 8px; }
-.ssh-box { margin-top: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
-.ssh-box h4 { margin: 0 0 10px; font-size: 13px; }

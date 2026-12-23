@@ -108,9 +108,11 @@ func mockFNOSHandshake(r *bufio.Reader, conn net.Conn, valid bool) (*http.Reques
 }
 
 type mockFNOS struct {
-	key  *rsa.PrivateKey
-	mu   sync.Mutex
-	seen []string
+	key   *rsa.PrivateKey
+	mu    sync.Mutex
+	seen  []string
+	pulls []string
+	rpc   func(string, map[string]any) []map[string]any
 }
 
 func (m *mockFNOS) serve(conn net.Conn) error {
@@ -175,6 +177,21 @@ func (m *mockFNOS) serve(conn net.Conn) error {
 		m.mu.Lock()
 		m.seen = append(m.seen, method)
 		m.mu.Unlock()
+		if m.rpc != nil {
+			if responses := m.rpc(method, args); responses != nil {
+				for _, response := range responses {
+					response["reqid"] = id
+					body, err := json.Marshal(response)
+					if err != nil {
+						return err
+					}
+					if err := mockServerFrame(conn, 0x81, body); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
 		var fields string
 		status := `,"result":"succ"`
 		switch method {
@@ -256,6 +273,35 @@ func (m *mockFNOS) serve(conn net.Conn) error {
 			default:
 				return fmt.Errorf("missing disk name")
 			}
+		case "appcgi.dockermgr.composeList":
+			fields = `"rsp":[{"Name":"test","ConfigFiles":"vol1/1000/test/docker-compose.yml","Status":"created","Containers":{"running":0,"total":1}}]`
+		case "file.download":
+			fields = `"download":[{"uri":"/compose-source"}]`
+		case "file.checkUpload":
+			if args["overwrite"] != float64(1) {
+				return fmt.Errorf("expected replacement")
+			}
+		case "appcgi.dockermgr.composeBuild", "appcgi.dockermgr.composeStart", "appcgi.dockermgr.composeStop", "appcgi.dockermgr.composeRestart":
+			if args["project_name"] != "test" {
+				return fmt.Errorf("unexpected project")
+			}
+			if err := mockServerFrame(conn, 0x81, fmt.Appendf(nil, `{"reqid":%q,"rsp":["pulling image"]}`, id)); err != nil {
+				return err
+			}
+			if method == "appcgi.dockermgr.composeBuild" {
+				fields = `"rsp":["container started"]`
+			} else {
+				fields = `"rsp":["project operation complete"]`
+			}
+		case "appcgi.dockermgr.imageList", "appcgi.dockermgr.imageDownloadList":
+			fields = `"rsp":[]`
+		case "appcgi.dockermgr.imagePull":
+			if args["retry"] != false || args["fromImage"] == nil || args["tag"] == nil {
+				return fmt.Errorf("unexpected image pull arguments: %#v", args)
+			}
+			m.mu.Lock()
+			m.pulls = append(m.pulls, fmt.Sprint(args["fromImage"])+":"+fmt.Sprint(args["tag"]))
+			m.mu.Unlock()
 		case "appcgi.dockermgr.containerList":
 			if args["all"] != true {
 				return fmt.Errorf("expected all containers")
@@ -519,6 +565,13 @@ func TestFNOSReplyStatus(t *testing.T) {
 		{"empty disk list with numeric zero", "stor.listDisk", `{"errno":0,"disk":[]}`, ""},
 		{"disk list with string zero", "stor.listDisk", `{"errno":"0","disk":[],"err":false}`, ""},
 		{"disk list missing payload", "stor.listDisk", `{"reqid":"abc"}`, "缺少成功状态或有效响应数据"},
+		{"directory list without result", "file.ls", `{"files":[{"name":"1000","dir":1}],"uver":117741847445509}`, ""},
+		{"empty directory list without result", "file.ls", `{"files":[],"uver":117741847445509}`, ""},
+		{"directory list missing payload", "file.ls", `{"reqid":"abc"}`, "缺少成功状态或有效响应数据"},
+		{"directory list null payload", "file.ls", `{"files":null}`, "缺少成功状态或有效响应数据"},
+		{"directory list failure with data", "file.ls", `{"result":"fail","files":[]}`, `result="fail"`},
+		{"directory list denied with data", "file.ls", `{"errno":4352,"files":[]}`, "请检查账号的管理员权限"},
+		{"mkdir still requires acknowledgement", "file.mkdir", `{"files":[]}`, "缺少成功状态或有效响应数据"},
 		{"HOST data", fnosHostMethod, `{"data":{"hostName":"nas"}}`, ""},
 		{"memory data", "appcgi.resmon.mem", `{"data":{"mem":{"total":4096,"used":1024}}}`, ""},
 		{"uptime data", "appcgi.sysinfo.getUptime", `{"data":{"uptime":42}}`, ""},
@@ -537,6 +590,7 @@ func TestFNOSReplyStatus(t *testing.T) {
 		{"reported failure without message", "stor.listDisk", `{"result":"fail"}`, `result="fail"`},
 		{"admin role required", "stor.listDisk", `{"errno":"4352","disk":[]}`, "请检查账号的管理员权限"},
 		{"nonzero overrides succ", "stor.listDisk", `{"result":"succ","errno":1234}`, "错误码 1234"},
+		{"Docker image prune exception", "appcgi.dockermgr.imagePrune", `{"result":"fail","errno":52428800}`, "Docker处理异常，请确认服务是否正常"},
 		{"negative errno", "stor.listDisk", `{"errno":-1,"disk":[]}`, "错误码 -1"},
 		{"invalid errno", "stor.listDisk", `{"errno":"broken","disk":[]}`, "errno 格式无效"},
 		{"redacted status details", "user.login", `{"result":"fail","msg":"mock-token rejected\nsecond line"}`, "*** rejected"},
@@ -549,7 +603,7 @@ func TestFNOSReplyStatus(t *testing.T) {
 			if err := json.Unmarshal(raw, &reply); err != nil {
 				t.Fatal(err)
 			}
-			err := rpc.checkReply(tt.method, raw, reply)
+			err := rpc.checkReply(tt.method, "abc", raw, reply)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -559,8 +613,113 @@ func TestFNOSReplyStatus(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want %q", err, tt.want)
 			}
+			if tt.method != "file.ls" && strings.Contains(err.Error(), "diagnostic[file.ls:") {
+				t.Fatalf("unrelated method received file.ls diagnostics: %v", err)
+			}
 			if strings.Contains(err.Error(), "mock-token") || strings.Contains(err.Error(), "second line") {
 				t.Fatal("error leaked sensitive or multiline details")
+			}
+		})
+	}
+}
+
+func TestFNOSFileListFailureShapeDiagnostics(t *testing.T) {
+	tests := []struct {
+		name, expectedID, body, want string
+	}{
+		{"unexpected envelope and secret fields", "expected", "{\"reqid\":\"expected\",\"result\":\"fail\",\"errno\":0,\"files\":null,\"data\":{\"token\":\"secret-value\"},\"secret-key\":\"secret-value\"}", "keys=[data,errno,files,reqid,result],other_keys=1,result=string,errno=number,files=null,reqid_match=true"},
+		{"case-variant field names", "expected", "{\"reqid\":\"expected\",\"Result\":\"fail\",\"Errno\":\"0\",\"Files\":[]}", "keys=[errno,files,reqid,result],other_keys=0,result=string,errno=string,files=array,reqid_match=true"},
+		{"canonical spelling wins over aliases", "expected", `{"reqid":"expected","Files":[],"files":null,"Result":"fail","result":""}`, "keys=[files,reqid,result],other_keys=0,result=string,errno=missing,files=null,reqid_match=true"},
+		{"request id mismatch", "expected", "{\"reqid\":\"other\",\"files\":null}", "keys=[files,reqid],other_keys=0,result=missing,errno=missing,files=null,reqid_match=false"},
+	}
+	rpc := &fnosRPC{sensitive: []string{"secret-value"}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var reply fnosReply
+			if err := json.Unmarshal([]byte(tt.body), &reply); err != nil {
+				t.Fatal(err)
+			}
+			err := rpc.checkReply("file.ls", tt.expectedID, []byte(tt.body), reply)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want diagnostic %q", err, tt.want)
+			}
+			for _, forbidden := range []string{"secret-value", "secret-key", "\"token\"", "/vol1/"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Fatalf("diagnostic leaked %q: %v", forbidden, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFNOSFileListDiagnosticsRPC(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, body, want string
+	}{
+		{"missing payload", `{}`, "keys=[reqid],other_keys=0,result=missing,errno=missing,files=missing,reqid_match=true"},
+		{"null payload", `{"files":null}`, "files=null,reqid_match=true"},
+		{"nested payload and unknown secret key", `{"data":{"files":[],"token":"secret-value"},"secret-key":"secret-value"}`, "keys=[data,reqid],other_keys=1,result=missing,errno=missing,files=missing,reqid_match=true"},
+		{"uppercase payload stays rejected", `{"Files":[]}`, "files=array,reqid_match=true"},
+		{"upstream credentials are redacted", `{"result":"fail","msg":"nas-password +&= short-token rejected\nsecond line"}`, "*** *** rejected"},
+		{"permission denial stays authoritative", `{"errno":4352,"files":[]}`, "请检查账号的管理员权限"},
+		{"empty directory succeeds without status", `{"files":[],"uver":117741847445509}`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			mock := &mockFNOS{key: key, rpc: func(method string, args map[string]any) []map[string]any {
+				if method != "file.ls" {
+					return nil
+				}
+				if args["path"] != "vol1/1000/test" {
+					t.Errorf("unexpected file.ls path: %v", args["path"])
+				}
+				calls++
+				if calls > 1 {
+					return []map[string]any{{"files": []any{map[string]any{"name": "recovered", "dir": 1}}}}
+				}
+				var response map[string]any
+				if err := json.Unmarshal([]byte(tt.body), &response); err != nil {
+					t.Error(err)
+				}
+				return []map[string]any{response}
+			}}
+			address, dial := mockFNOSDial(t, mock)
+			client := newFNOSClient(record{Service: Service{URL: address}}, credential{
+				Identity: "nas-admin", Secret: "nas-password +&=", OTP: "012345",
+			}, dial)
+			err := client.run(context.Background(), func(ctx context.Context, rpc *fnosRPC) error {
+				files, err := rpc.directoryFiles(ctx, "/vol1/1000/test")
+				if tt.want == "" {
+					if err != nil || len(files) != 0 {
+						t.Fatalf("empty directory = %v, error = %v", files, err)
+					}
+				} else {
+					if err == nil || !strings.Contains(err.Error(), tt.want) {
+						t.Fatalf("got %v, want %q", err, tt.want)
+					}
+					if tt.name != "permission denial stays authoritative" && !strings.Contains(err.Error(), "diagnostic[file.ls:") {
+						t.Fatalf("RPC failure lost its diagnostic: %v", err)
+					}
+					for _, forbidden := range []string{"secret-value", "secret-key", "nas-admin", "nas-password", "short-token", "second line", "/vol1/"} {
+						if strings.Contains(err.Error(), forbidden) {
+							t.Fatalf("RPC diagnostic leaked %q: %v", forbidden, err)
+						}
+					}
+				}
+				// A rejected response must still allow a refresh on the same socket.
+				files, err = rpc.directoryFiles(ctx, "/vol1/1000/test")
+				if err != nil || len(files) != 1 || files[0].Name != "recovered" || !files[0].directory() {
+					t.Fatalf("refresh = %v, error = %v", files, err)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

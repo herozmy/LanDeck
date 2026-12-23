@@ -44,18 +44,18 @@ type app struct {
 	testedFNOSUntil  time.Time
 	rosMu            sync.Mutex
 	rosCounters      map[string]map[string]rosCounterSample
-	sshRun           sshRunFunc
+	composeTasks     map[string]*fnosComposeTask
 }
 
 func newApp(s *store) *app {
 	a := &app{
 		store: s, secure: upstreamClient(false), insecure: upstreamClient(true),
-		dialTCP:     (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
-		pve:         map[string]cachedPVE{},
-		fnos:        map[string]cachedFNOS{},
-		rosCounters: map[string]map[string]rosCounterSample{},
+		dialTCP:      (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		pve:          map[string]cachedPVE{},
+		fnos:         map[string]cachedFNOS{},
+		rosCounters:  map[string]map[string]rosCounterSample{},
+		composeTasks: map[string]*fnosComposeTask{},
 	}
-	a.sshRun = a.runSSH
 	return a
 }
 
@@ -86,6 +86,21 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("GET /api/services/{id}/fnos/dashboard", a.dashboardFNOS)
 	api.HandleFunc("POST /api/services/{id}/fnos/containers/{container}/power", a.powerFNOS)
 	api.HandleFunc("PUT /api/services/{id}/fnos/containers/{container}/lock", a.lockFNOS)
+	api.HandleFunc("GET /api/services/{id}/fnos/compose", a.listFNOSCompose)
+	api.HandleFunc("GET /api/services/{id}/fnos/compose/{project}", a.readFNOSCompose)
+	api.HandleFunc("PUT /api/services/{id}/fnos/compose/{project}", a.saveFNOSCompose)
+	api.HandleFunc("POST /api/services/{id}/fnos/compose/{project}/deploy", a.deployFNOSCompose)
+	api.HandleFunc("POST /api/services/{id}/fnos/compose/{project}/power", a.powerFNOSCompose)
+	api.HandleFunc("POST /api/services/{id}/fnos/compose/{project}/pull", a.pullFNOSCompose)
+	api.HandleFunc("GET /api/services/{id}/fnos/compose-task", a.taskFNOSCompose)
+	api.HandleFunc("GET /api/services/{id}/fnos/compose/{project}/pull-preflight", a.preflightFNOSCompose)
+	api.HandleFunc("GET /api/services/{id}/fnos/images", a.listFNOSImages)
+	api.HandleFunc("GET /api/services/{id}/fnos/images/{image}/preflight", a.preflightFNOSImage)
+	api.HandleFunc("POST /api/services/{id}/fnos/images/{image}/upgrade", a.upgradeFNOSImage)
+	api.HandleFunc("POST /api/services/{id}/fnos/images/{image}/remove", a.removeFNOSImage)
+	api.HandleFunc("POST /api/services/{id}/fnos/images/prune", a.pruneFNOSImages)
+	api.HandleFunc("GET /api/services/{id}/fnos/directories", a.browseFNOSDirectories)
+	api.HandleFunc("POST /api/services/{id}/fnos/directories", a.mkdirFNOSDirectory)
 	api.HandleFunc("POST /api/ros/test", a.testROS)
 	api.HandleFunc("GET /api/services/{id}/ros/dashboard", a.dashboardROS)
 	api.HandleFunc("GET /api/services/{id}/ros/traffic", a.trafficROS)
@@ -113,12 +128,6 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("PUT "+nodeAPI+"/backups/protect", a.changeBackup)
 	api.HandleFunc("DELETE "+nodeAPI+"/backups", a.changeBackup)
 	api.HandleFunc("GET "+nodeAPI+"/tasks/{upid}", a.readTask)
-	api.HandleFunc("GET /api/services/{id}/compose/projects", a.listComposeProjects)
-	api.HandleFunc("GET /api/services/{id}/compose/file", a.readComposeFile)
-	api.HandleFunc("PUT /api/services/{id}/compose/file", a.saveComposeFile)
-	api.HandleFunc("POST /api/services/{id}/compose/pull", a.runCompose("pull", 10*time.Minute, "pull"))
-	api.HandleFunc("POST /api/services/{id}/compose/up", a.runCompose("up", 5*time.Minute, "up", "-d"))
-	api.HandleFunc("GET /api/services/{id}/compose/ps", a.composePS)
 	api.HandleFunc("GET /api/audit", a.listAudit)
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
 	api.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "接口不存在") })
@@ -232,20 +241,12 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		s.Probe = old.Probe
 	}
 	out := record{Service: s, Revision: randomID()}
-	if s.Adapter != "fnos" {
-		out.SSHHost, out.SSHPort, out.SSHUser = "", 0, ""
-		out.SSHComposeRoot, out.HasSSHPassword, out.SSHHostKeySHA256 = "", false, ""
-	}
 	if s.Adapter == "none" {
 		out.AuthMode = ""
 		return out, nil
 	}
 	if s.Adapter == "fnos" {
-		prepared, err := a.prepareFNOS(in, out, old)
-		if err != nil {
-			return record{}, err
-		}
-		return a.prepareSSH(in, prepared, old)
+		return a.prepareFNOS(in, out, old)
 	}
 	if s.Adapter == "ros" {
 		return a.prepareROS(in, out, old)
@@ -547,11 +548,6 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 	}); err != nil {
 		internal(w, err)
 		return
-	}
-	if in.serviceInput.SSHClearHostKey && old.SSHHostKeySHA256 != "" && next.SSHHostKeySHA256 == "" {
-		_ = a.store.addAudit(Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: id,
-			ServiceName: next.Name, Action: "ssh-clear-host-key", Target: "ssh/" + next.SSHHost,
-			Result: "已清除已记录的 SSH 主机指纹，下次连接将重新记录"})
 	}
 	if old.Adapter != next.Adapter || !sameCredential(old, next) {
 		a.forgetPVE(id)

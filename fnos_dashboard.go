@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -47,6 +48,7 @@ type fnosContainer struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Image   string `json:"image"`
+	ImageID string `json:"image_id,omitempty"`
 	State   string `json:"state"`
 	Status  string `json:"status"`
 	Project string `json:"project,omitempty"`
@@ -194,8 +196,8 @@ func (d *fnosDashboard) readHost(ctx context.Context, r *fnosRPC) {
 func (d *fnosDashboard) readContainers(ctx context.Context, r *fnosRPC) {
 	var res struct {
 		Rsp []struct {
-			ID, Image, State, Status, Project string
-			Names                             []string
+			ID, Image, ImageID, State, Status, Project string
+			Names                                      []string
 		}
 	}
 	if !d.read(ctx, r, "docker", "appcgi.dockermgr.containerList", map[string]any{"all": true}, &res) {
@@ -203,13 +205,14 @@ func (d *fnosDashboard) readContainers(ctx context.Context, r *fnosRPC) {
 	}
 	for _, c := range res.Rsp {
 		if !fnosContainerID.MatchString(c.ID) {
+			d.warn("docker", errors.New("飞牛返回无效的容器完整 ID，无法安全读取全部关联容器"))
 			continue
 		}
 		name := c.ID
 		if len(c.Names) > 0 && strings.Trim(c.Names[0], "/") != "" {
 			name = strings.TrimLeft(c.Names[0], "/")
 		}
-		d.Containers = append(d.Containers, fnosContainer{ID: c.ID, Name: name, Image: c.Image,
+		d.Containers = append(d.Containers, fnosContainer{ID: c.ID, Name: name, Image: c.Image, ImageID: c.ImageID,
 			State: strings.ToLower(c.State), Status: c.Status, Project: c.Project})
 	}
 }

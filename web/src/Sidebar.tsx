@@ -46,7 +46,6 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
     };
   }, [showingMenu]);
 
-  const rail = !close;
   const glyph = (service: Service) => service.adapter_type === 'pve' ? 'P'
     : service.adapter_type === 'fnos' ? '飞' : service.adapter_type === 'ros' ? 'R'
     : (service.name.trim()[0] ?? '·').toUpperCase();
@@ -118,5 +117,5 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
     onClick={event => { if (event.target === event.currentTarget && !showingMenu) close(); }}>
     <div className="sidebar-panel">{content}</div>
   </dialog>;
-  return <aside id="service-sidebar" className={'sidebar sidebar-panel' + (rail ? ' rail' : '') + (sorting ? ' sorting' : '')} aria-label="侧边栏">{content}</aside>;
+  return <aside id="service-sidebar" className={'sidebar sidebar-panel' + (sorting ? ' sorting' : '')} aria-label="侧边栏">{content}</aside>;
 }

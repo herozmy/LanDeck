@@ -15,18 +15,9 @@ export interface ServiceDraft {
   username?: string;
   password?: string;
   otp?: string;
-  ssh_host?: string;
-  ssh_port?: number;
-  ssh_user?: string;
-  ssh_compose_root?: string;
-  ssh_password?: string;
-  ssh_clear_password?: boolean;
-  ssh_clear_host_key?: boolean;
-  has_ssh_password?: boolean;
-  ssh_host_key_sha256?: string;
 }
 
-export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp' | 'ssh_password' | 'ssh_clear_password' | 'ssh_clear_host_key'> {
+export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp'> {
   id: string;
   has_credential: boolean;
   probe?: { status: 'online' | 'offline'; http_status?: number; latency_ms: number; checked_at: string };
@@ -161,7 +152,7 @@ export interface FNOSDisk {
   smart: 'passed' | 'failed' | 'unknown' | 'standby'; power_hours?: number;
 }
 export interface FNOSContainer {
-  id: string; name: string; image: string; state: string; status: string; project?: string; locked: boolean;
+  id: string; name: string; image: string; image_id?: string; state: string; status: string; project?: string; locked: boolean;
 }
 export interface FNOSDashboard {
   host: FNOSHost; pools: FNOSPool[]; disks: FNOSDisk[]; containers: FNOSContainer[];

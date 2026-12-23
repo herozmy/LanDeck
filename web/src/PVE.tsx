@@ -14,6 +14,8 @@ const auditActionNames: Record<string, string> = {
   snapshot_create: '创建快照', snapshot_rollback: '回滚快照', snapshot_delete: '删除快照',
   restart: '重启', toggle: '切换启停', static: '转为静态租约', comment: '编辑租约备注', ping: 'Ping 诊断',
   backup_create: '创建备份', backup_protect: '更改备份保护', backup_delete: '删除备份',
+  compose_save: '保存 Compose', compose_deploy: '部署 Compose', compose_pull: '更新 Compose 镜像',
+  image_upgrade: '升级 Docker 镜像', image_remove: '删除 Docker 镜像', image_prune: '清理未使用镜像', compose_mkdir: '新建 NAS 子目录',
 };
 export function auditActionLabel(entry: Audit) {
   if (entry.target?.startsWith('docker/')) {

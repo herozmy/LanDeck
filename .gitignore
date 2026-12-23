@@ -4,3 +4,4 @@
 /web/dist/*
 !/web/dist/.gitkeep
 AGENTS.md
+CHANGELOG.md
