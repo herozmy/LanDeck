@@ -1316,10 +1316,19 @@ test('service modules save title, span and rebinding and delete via the edit for
   assert.ok(![...card().querySelectorAll('button')].some(node => node.textContent === '删除'), 'no delete button on service card');
   button(card(), '编辑').click();
   await until(() => dialog()?.querySelector('.danger-zone'), 'edit form shows unified delete entry');
+  const nameField = [...dialog().querySelectorAll('label')].find(label => label.textContent.startsWith('服务名称')).querySelector('input');
+  setField(window, nameField, 'Wiki 未保存改名');
+  const confirmDialog = () => document.querySelector('dialog.small-modal[open]');
   button(dialog(), '删除服务').click();
-  await until(() => dialog()?.querySelector('h2')?.textContent === '删除服务' && dialog().textContent.includes('不可撤销'), 'delete confirmation shown');
-  button(dialog(), '确认删除').click();
-  await until(() => !card() && !document.querySelector('[data-service-id="wiki"]'), 'service and its module removed together');
+  await until(() => confirmDialog()?.querySelector('h2')?.textContent === '删除服务' && confirmDialog().textContent.includes('不可撤销'), 'delete confirmation shown');
+  button(confirmDialog(), '取消').click();
+  await until(() => !confirmDialog() && dialog()?.querySelector('.danger-zone'), 'cancelling delete returns to the edit form');
+  assert.equal([...dialog().querySelectorAll('label')].find(label => label.textContent.startsWith('服务名称')).querySelector('input').value,
+    'Wiki 未保存改名', 'unsaved form edits survive cancelling delete');
+  button(dialog(), '删除服务').click();
+  await until(() => confirmDialog(), 'delete confirmation shown again');
+  button(confirmDialog(), '确认删除').click();
+  await until(() => !card() && !document.querySelector('[data-service-id="wiki"]') && !dialog(), 'service and its module removed together');
   assert.ok(calls.some(call => call.url === '/api/services/wiki' && call.method === 'DELETE'));
   assert.deepEqual(widgetLayout().widgets.map(widget => widget.service_id), ['pve-2']);
 });
