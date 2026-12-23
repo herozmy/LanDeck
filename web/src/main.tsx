@@ -327,7 +327,7 @@ function App() {
       });
       void loadWidgets();
       if ((view === 'fnos' || view === 'ros') && deleting.id === selectedID) browse();
-      setDeleting(undefined); setNotice('服务已删除');
+      setDeleting(undefined); setForm(current => current?.id === deleting.id ? undefined : current); setNotice('服务已删除');
     } catch (e) { setError(message(e)); }
     finally { setRemoving(false); }
   }
@@ -428,7 +428,7 @@ function App() {
       </div>
     </Modal>}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
-      remove={service => { setForm(undefined); setError(''); setDeleting(service); }} saved={service => {
+      remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();
       if (view === 'pve' && service.adapter_type === 'pve') {
         openPVE(service.id); setPanelVersion(version => version + 1);

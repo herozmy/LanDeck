@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, message, servicePath, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from './api';
 
 export const blank: ServiceDraft = {
@@ -23,11 +23,12 @@ export function Modal({ title, subtitle, close, children, small = false, classNa
   title: string; subtitle?: string; close: () => void; children: ReactNode; small?: boolean; className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleID = useId();
   useEffect(() => { ref.current?.showModal(); }, []);
   return <dialog ref={ref} className={'modal ' + (small ? 'small-modal' : 'service-modal') + (className ? ' ' + className : '')}
-    aria-labelledby="modal-title" onCancel={e => { e.preventDefault(); close(); }}>
+    aria-labelledby={titleID} onCancel={e => { e.preventDefault(); close(); }}>
     <div className="modal-head">
-      <div><h2 id="modal-title">{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      <div><h2 id={titleID}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
       <button type="button" className="close-btn" onClick={close} aria-label="关闭">×</button>
     </div>
     {children}
