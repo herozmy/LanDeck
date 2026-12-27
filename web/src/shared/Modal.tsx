@@ -1,0 +1,17 @@
+import { useEffect, useId, useRef, type ReactNode } from 'react';
+
+export function Modal({ title, subtitle, close, children, small = false, className = '' }: {
+  title: string; subtitle?: string; close: () => void; children: ReactNode; small?: boolean; className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleID = useId();
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} className={'modal ' + (small ? 'small-modal' : 'service-modal') + (className ? ' ' + className : '')}
+    aria-labelledby={titleID} onCancel={e => { e.preventDefault(); close(); }}>
+    <div className="modal-head">
+      <div><h2 id={titleID}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      <button type="button" className="close-btn" onClick={close} aria-label="关闭">×</button>
+    </div>
+    {children}
+  </dialog>;
+}
