@@ -98,7 +98,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
         }} aria-label={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}
         title={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}>
         <span className="rail-icon" aria-hidden="true">{sorting ? '✓' : services.length ? '⋯' : '＋'}</span>
-        <span className="nav-label">{sorting ? '✓ 完成排序' : services.length ? '服务操作 ▴' : '＋ 增加服务'}</span></button>
+        <span className="nav-label">{sorting ? '完成排序' : services.length ? '服务操作 ▴' : '增加服务'}</span></button>
       {showingMenu && <div className="sidebar-menu" id={menuID}>
         <button className="nav-item" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); action.current?.focus(); add(); }}>＋ 增加服务</button>
         <button className="nav-item" disabled={saving} onClick={() => {

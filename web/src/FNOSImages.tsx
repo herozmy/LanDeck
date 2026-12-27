@@ -76,7 +76,9 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
   const [images, setImages] = useState<DockerImage[]>([]);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState('');
+  const [listError, setListError] = useState('');
+  const [taskError, setTaskError] = useState('');
+  const [modalError, setModalError] = useState('');
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -87,25 +89,29 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
   const refresh = useCallback(async () => {
     request.current?.abort(); const controller = new AbortController(); request.current = controller;
     setLoading(true);
-    try { const value = await api<DockerImage[]>(base + '/images', 'GET', undefined, controller.signal); if (!controller.signal.aborted) { setImages(value); setError(''); } }
-    catch (e) { if (!controller.signal.aborted) setError(message(e)); }
+    try { const value = await api<DockerImage[]>(base + '/images', 'GET', undefined, controller.signal); if (!controller.signal.aborted) { setImages(value); setListError(''); } }
+    catch (e) { if (!controller.signal.aborted) setListError(message(e)); }
     finally { if (!controller.signal.aborted) { setLoading(false); request.current = null; } }
   }, [base]);
   useEffect(() => {
     void refresh();
     const controller = new AbortController(); let polling = false;
     const poll = async () => {
-      if (polling) return; polling = true;
+      if (document.hidden || polling) return; polling = true;
       try {
         const result = await api<typeof task>(base + '/compose-task', 'GET', undefined, controller.signal);
-        if (!controller.signal.aborted) setTask(result);
-      } catch (e) { if (!controller.signal.aborted) setError(message(e)); }
+        if (!controller.signal.aborted) { setTask(result); setTaskError(''); }
+      } catch (e) { if (!controller.signal.aborted) setTaskError(message(e)); }
       finally { polling = false; }
     };
     void poll();
-    const timer = window.setInterval(() => { if (!document.hidden) void poll(); }, 2_000);
+    const timer = window.setInterval(poll, 2_000);
+    document.addEventListener('visibilitychange', poll);
     const listTimer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 10_000);
-    return () => { controller.abort(); request.current?.abort(); window.clearInterval(timer); window.clearInterval(listTimer); };
+    return () => {
+      controller.abort(); request.current?.abort(); window.clearInterval(timer); window.clearInterval(listTimer);
+      document.removeEventListener('visibilitychange', poll);
+    };
   }, [base, refresh]);
   const busy = pending || !!task && !task.done;
   const query = search.trim().toLowerCase();
@@ -114,18 +120,22 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
   const name = (image: DockerImage) => image.repo_tags?.join(', ') || image.id;
   const blockedDelete = (image: DockerImage) => image.busy || image.container_count > image.containers.length || image.containers.some(c => c.locked || active(c));
   const operations = (image: DockerImage) => <div className="op-group" role="group" aria-label={name(image) + ' 镜像操作'}>
-    <button className="op-btn warn" disabled={busy || loading || !!error || image.busy} onClick={() => setUpgrade(image)}>升级</button>
-    <button className="op-btn danger" disabled={busy || loading || !!error || blockedDelete(image)} title={blockedDelete(image) ? '存在运行中、核心锁定容器或镜像任务' : undefined} onClick={() => setRemove(image)}>删除</button>
+    <button className="op-btn warn" disabled={busy || loading || !!listError || image.busy} onClick={() => setUpgrade(image)}>升级</button>
+    <button className="op-btn danger" disabled={busy || loading || !!listError || blockedDelete(image)} title={blockedDelete(image) ? '存在运行中、核心锁定容器或镜像任务' : undefined} onClick={() => showRemoval(image)}>删除</button>
   </div>;
+  function showRemoval(target: DockerImage | 'prune' | undefined) {
+    setModalError('');
+    setRemove(target);
+  }
   async function deleteImages() {
-    if (!remove || pending) return; setPending(true); setError(''); setNotice('');
+    if (!remove || pending) return; setPending(true); setModalError(''); setNotice('');
     try {
       await api(base + (remove === 'prune' ? '/images/prune' : '/images/' + encodeURIComponent(remove.id) + '/remove'), 'POST', { confirmed: true });
-      setNotice(remove === 'prune' ? '未使用镜像清理完成' : '镜像已删除'); setRemove(undefined); changed(); await refresh();
+      setNotice(remove === 'prune' ? '未使用镜像清理完成' : '镜像已删除'); showRemoval(undefined); changed(); await refresh();
     } catch (e) {
       const failure = message(e);
       if (remove === 'prune') await refresh();
-      setError(failure);
+      setModalError(failure);
     }
     finally { setPending(false); }
   }
@@ -135,10 +145,11 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
         <button key={key} className={'tab ' + (filter === key ? 'active' : '')} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}</div>
       <input className="search" type="search" aria-label="搜索镜像" placeholder="搜索名称、Tag 或 ID" value={search} onChange={e => setSearch(e.target.value)} />
       <button className="btn" disabled={loading || busy} onClick={() => void refresh()}>刷新镜像</button>
-      <button className="btn danger" disabled={loading || busy || !!error || images.some(image => image.busy)} onClick={() => setRemove('prune')}>清理未使用镜像</button>
+      <button className="btn danger" disabled={loading || busy || !!listError || images.some(image => image.busy)} onClick={() => showRemoval('prune')}>清理未使用镜像</button>
     </div>
     {loading && <p role="status">正在读取 Docker 镜像…</p>}
-    {error && <p className="status-note error" role="alert">{error}</p>}
+    {listError && <p className="status-note error" role="alert">{listError}</p>}
+    {taskError && <p className="status-note warning" role="status">任务状态读取失败 · {taskError}</p>}
     {notice && <p className="status-note success" role="status">{notice}</p>}
     {!!shown.length && <>
       <div className="table-wrap image-table"><table aria-label="Docker 镜像"><thead><tr><th>镜像 / Tag / ID</th><th>体积</th><th>关联容器</th><th>更新状态</th><th>操作</th></tr></thead>
@@ -154,10 +165,10 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
     {task?.action === 'pull' && <section className="compose-task" aria-label="镜像更新日志"><p role="status">{task.done ? task.error ? '更新异常' : '更新请求已提交' : '正在更新镜像…'}</p>
       <p className="vm-sub">镜像实际下载和重建由飞牛后台执行，刷新列表查看进度。</p>{task.error && <p className="status-note error" role="alert">{task.error}</p>}<pre className="compose-logs" tabIndex={0}>{task.logs.join('\n') || '等待镜像更新日志…'}</pre></section>}
     {upgrade && <ImageUpdateModal endpoint={base + '/images/' + encodeURIComponent(upgrade.id) + '/upgrade'} close={() => setUpgrade(undefined)} accepted={() => { setNotice('镜像更新已提交'); setTask({ project: upgrade.id, action: 'pull', done: false, logs: [] }); changed(); }} />}
-    {remove && <Modal small title={remove === 'prune' ? '确认清理未使用镜像' : '确认删除镜像'} close={() => { if (!pending) setRemove(undefined); }}>
+    {remove && <Modal small title={remove === 'prune' ? '确认清理未使用镜像' : '确认删除镜像'} close={() => { if (!pending) showRemoval(undefined); }}>
       <div className="modal-body"><p className="image-break">{remove === 'prune' ? '由飞牛清理未被容器使用的镜像。删除后需要重新下载，是否继续？' : name(remove) + '：删除后需要重新下载；关联的已停止容器可能无法再次启动。'}</p>
-        {error && <p className="status-note error" role="alert">{error}</p>}</div>
-      <div className="modal-foot justify-end"><button className="btn" disabled={pending} onClick={() => setRemove(undefined)}>取消</button><button className="btn danger" disabled={pending} onClick={() => void deleteImages()}>{pending ? '提交中…' : '确认删除'}</button></div>
+        {modalError && <p className="status-note error" role="alert">{modalError}</p>}</div>
+      <div className="modal-foot justify-end"><button className="btn" disabled={pending} onClick={() => showRemoval(undefined)}>取消</button><button className="btn danger" disabled={pending} onClick={() => void deleteImages()}>{pending ? '提交中…' : '确认删除'}</button></div>
     </Modal>}
   </section>;
 }

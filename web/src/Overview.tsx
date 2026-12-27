@@ -254,6 +254,7 @@ export function HomeServices({ mobile, services, layout, beginLayout, edit, open
                   <button type="button" onClick={item.open}>{item.text}<span aria-hidden="true"> →</span></button>
                 </li>)}</ul>
               : <p>{pending ? pending + ' 项服务等待首次探活' : '无锁定对象，探活已完成'}</p>}
+            {lockedItems.length > 0 && pending > 0 && <p>另 {pending} 项服务待探活</p>}
           </div>
         </div>
         <div className="health-seg ok">

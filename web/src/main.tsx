@@ -53,6 +53,8 @@ function App() {
   const [orderError, setOrderError] = useState('');
   const [entries, setEntries] = useState<Audit[]>([]);
   const [hash, setHash] = useState(() => window.location.hash);
+  const composeDirty = useRef(false);
+  const onComposeDirtyChange = useCallback((dirty: boolean) => { composeDirty.current = dirty; }, []);
   const { view, selectedID, canonical } = readRoute(hash);
   const overview = view === 'services';
   const [panelVersion, setPanelVersion] = useState(0);
@@ -254,23 +256,24 @@ function App() {
   }, [paletteOpen, services]);
 
   function navigate(next: string) {
-    if (window.location.hash !== next) window.location.hash = next;
+    if (next !== window.location.hash) {
+      if (composeDirty.current && !window.confirm('Compose YAML 有未保存的修改，确定离开并丢弃修改？')) return false;
+      window.location.hash = next;
+    }
+    setDrawer(false);
     setHash(next);
+    return true;
   }
   function browse() {
-    setDrawer(false);
-    navigate('#/');
+    return navigate('#/');
   }
   function openPVE(id: string) {
-    setDrawer(false);
     navigate(pveHash(id));
   }
   function openFNOS(id: string) {
-    setDrawer(false);
     navigate(fnosHash(id));
   }
   function openROS(id: string) {
-    setDrawer(false);
     navigate('#/ros/' + encodeURIComponent(id));
   }
   function openService(service: Service) {
@@ -279,8 +282,7 @@ function App() {
     if (service.adapter_type === 'ros') return openROS(service.id);
     const current = mobile ? widgets?.mobile_widgets : widgets?.widgets;
     if (current?.some(widget => widget.kind === 'service_card' && widget.service_id === service.id)) {
-      browse();
-      setFocusService({ id: service.id });
+      if (browse()) setFocusService({ id: service.id });
     } else {
       setDrawer(false);
       setForm(service);
@@ -363,7 +365,7 @@ function App() {
     { id: 'cmd-add', label: '添加服务', hint: '命令', group: '命令', run: () => add() },
     { id: 'cmd-theme', label: themeLabel, hint: '命令', group: '命令', run: () => setThemeChoice(dark ? 'light' : 'dark') },
     { id: 'cmd-layout', label: layout ? '完成布局' : '调整总览布局', hint: '命令', group: '命令',
-      run: () => { browse(); setLayout(active => !active); } },
+      run: () => { if (browse()) setLayout(active => !active); } },
     { id: 'cmd-audit', label: '查看操作日志', hint: '命令', group: '命令', run: openAudit },
   ];
   return <div className="app">
@@ -406,7 +408,7 @@ function App() {
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? 'RouterOS 服务不存在' : '正在读取 RouterOS 服务…')}</p>
         </> : view === 'fnos' ? nas ?
         <FNOS key={nas.id + '/' + panelVersion} service={nas} edit={() => setForm(nas)}
-          themeButton={themeButton} sidebarButton={sidebarButton} />
+          onDirtyChange={onComposeDirtyChange} themeButton={themeButton} sidebarButton={sidebarButton} />
         : <>
           <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">飞牛 NAS 控制</h1></div>{themeButton}</header>
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? '飞牛 NAS 服务不存在' : '正在读取飞牛 NAS 服务…')}</p>

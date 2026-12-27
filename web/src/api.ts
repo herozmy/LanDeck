@@ -176,9 +176,3 @@ export interface ROSDashboard extends ROSTraffic {
   routes: ROSRow[]; leases: ROSRow[]; peers: ROSRow[];
   firewall: Record<'filter' | 'nat' | 'mangle', ROSRow[]>; logs: ROSRow[];
 }
-
-export interface ComposeProject {
-  id: string; name: string; path: string; dir: string;
-  services: string[]; locked_containers?: string[];
-}
-export interface ComposeRunResult { ok: boolean; output: string; error?: string }

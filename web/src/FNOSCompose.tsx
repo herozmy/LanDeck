@@ -12,7 +12,9 @@ const projectActionNames: Record<string, string> = {
 };
 const example = ['services:', '  web:', '    image: nginx:alpine', '    ports:', '      - "8088:80"', '    restart: unless-stopped', ''].join('\n');
 
-export function FNOSCompose({ service, changed }: { service: Service; changed: () => void }) {
+export function FNOSCompose({ service, changed, active, onDirtyChange }: {
+  service: Service; changed: () => void; active: boolean; onDirtyChange?: (dirty: boolean) => void;
+}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useState('');
   const [name, setName] = useState('');
@@ -46,9 +48,15 @@ export function FNOSCompose({ service, changed }: { service: Service; changed: (
     const controller = new AbortController();
     void refresh(controller.signal).catch(e => { if (!controller.signal.aborted) setError(message(e)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); loadID.current++; };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
     let polling = false;
     const poll = async () => {
-      if (polling) return;
+      if (document.hidden || polling) return;
       polling = true;
       try {
         const result = await api<ComposeTask | null>(base + '/compose-task', 'GET', undefined, controller.signal);
@@ -62,17 +70,25 @@ export function FNOSCompose({ service, changed }: { service: Service; changed: (
       finally { polling = false; }
     };
     void poll();
-    const timer = window.setInterval(() => { void poll(); }, 2_000);
-    return () => { controller.abort(); window.clearInterval(timer); loadID.current++; };
-  }, [base, refresh]);
+    const timer = window.setInterval(poll, 2_000);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      controller.abort(); window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [active, base, refresh]);
 
   useEffect(() => { if (logs.current) logs.current.scrollTop = logs.current.scrollHeight; }, [task?.logs.length]);
   useEffect(() => {
     if (!dirty) return;
+    onDirtyChange?.(true);
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
     window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+    return () => {
+      onDirtyChange?.(false);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty, onDirtyChange]);
 
   async function select(project: string) {
     const id = ++loadID.current;
@@ -170,7 +186,7 @@ export function FNOSCompose({ service, changed }: { service: Service; changed: (
       <div className="modal-body"><p>{confirm === 'deploy' ? '部署 ' + selected + '，飞牛将拉取镜像并创建或重建项目容器。' : confirm === 'discard' ? '切换后将丢弃当前编辑内容。' : confirm === 'stop' ? '停止项目 ' + selected + ' 中的全部容器。' : confirm === 'restart' ? '重启项目 ' + selected + ' 中的全部容器。' : '启动项目 ' + selected + ' 中尚未运行的容器。'}</p></div>
       <div className="modal-foot justify-end">
         <button className="btn" disabled={pending} onClick={() => setConfirm(undefined)}>取消</button>
-        <button className="btn primary" disabled={pending} onClick={() => { if (confirm === 'deploy') void deploy(); else if (confirm === 'discard') { setConfirm(undefined); void select(nextProject); } else void power(confirm); }}>{pending ? '提交中…' : '确认'}</button>
+        <button className={confirm === 'stop' || confirm === 'discard' ? 'btn danger' : 'btn primary'} disabled={pending} onClick={() => { if (confirm === 'deploy') void deploy(); else if (confirm === 'discard') { setConfirm(undefined); void select(nextProject); } else void power(confirm); }}>{pending ? '提交中…' : '确认'}</button>
       </div>
     </Modal>}
   </section>;

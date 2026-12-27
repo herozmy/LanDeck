@@ -352,7 +352,7 @@ export function ServiceForm({ initial, close, saved, auditChanged, remove }: {
                   const template = templates.find(item => item.name === e.target.value);
                   if (template) {
                     selectAdapter(template.adapter_type);
-                    setValue(current => ({ ...current, ...template, insecure_skip_verify: template.adapter_type === 'ros' || current.insecure_skip_verify }));
+                    setValue(current => ({ ...current, ...template }));
                     setResult(undefined); setError('');
                   }
                 }}>

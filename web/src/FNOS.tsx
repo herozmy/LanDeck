@@ -59,8 +59,9 @@ function ContainerName({ container }: { container: FNOSContainer }) {
     <p className="vm-sub mono" title={container.id}>{container.id.slice(0, 12)}{container.project && ' · ' + container.project}</p></>;
 }
 
-export function FNOS({ service, edit, themeButton, sidebarButton }: {
+export function FNOS({ service, edit, themeButton, sidebarButton, onDirtyChange }: {
   service: Service; edit: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<FNOSDashboard>();
   const [entries, setEntries] = useState<Audit[]>([]);
@@ -177,6 +178,19 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
       || (filter === 'stopped' && c.state !== 'running')) &&
     [c.id, c.name, c.image, c.project].some(value => value?.toLowerCase().includes(query)));
   const selectedContainers = containers.filter(c => selected.has(c.id));
+  const selectedRunning = selectedContainers.filter(c => c.state === 'running');
+  const selectedStopped = selectedContainers.filter(c => c.state !== 'running');
+  const disableRunning = pending || !!error || selectedRunning.length === 0 || selectedRunning.every(c => c.locked);
+  const allShownSelected = shown.length > 0 && shown.every(c => selected.has(c.id));
+  function selectShown(checked: boolean) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      for (const { id } of shown) {
+        if (checked) next.add(id); else next.delete(id);
+      }
+      return next;
+    });
+  }
   const toggleSelected = (id: string) => setSelected(prev => {
     const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next;
   });
@@ -204,7 +218,12 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
   };
   const selectBox = (container: FNOSContainer) =>
     <input type="checkbox" className="row-check" aria-label={'选择 ' + container.name}
-      checked={selected.has(container.id)} onChange={() => toggleSelected(container.id)} />;
+      disabled={pending} checked={selected.has(container.id)} onChange={() => toggleSelected(container.id)} />;
+  function confirmSheet(action: keyof typeof actions) {
+    if (!sheet) return;
+    setSheet(undefined);
+    setConfirm({ containers: [sheet], action });
+  }
 
   return <div className="fnos-panel">
     <header className="topbar">
@@ -288,18 +307,20 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
         {selectedContainers.length > 0 && <div className="batch-bar" role="region" aria-label="批量操作">
           <strong>已选 {selectedContainers.length} 个</strong>
           <span className="batch-names">{selectedContainers.map(c => c.name).join('、')}</span>
-          <button className="op-btn warn" disabled={!!error}
-            onClick={() => setConfirm({ containers: selectedContainers.filter(c => c.state === 'running'), action: 'restart' })}>批量重启</button>
-          <button className="op-btn danger" disabled={!!error}
-            onClick={() => setConfirm({ containers: selectedContainers.filter(c => c.state === 'running'), action: 'stop' })}>批量停止</button>
+          {selectedStopped.length > 0 && <button className="op-btn start" disabled={pending || !!error || selectedStopped.every(c => c.locked)}
+            onClick={() => setConfirm({ containers: selectedStopped, action: 'start' })}>批量启动</button>}
+          <button className="op-btn warn" disabled={disableRunning}
+            onClick={() => setConfirm({ containers: selectedRunning, action: 'restart' })}>批量重启</button>
+          <button className="op-btn danger" disabled={disableRunning}
+            onClick={() => setConfirm({ containers: selectedRunning, action: 'stop' })}>批量停止</button>
           <button className="op-btn" onClick={() => setSelected(new Set())}>取消选择</button>
         </div>}
         {warn(warnings.docker)}
         {shown.length ? <>
           <div className="table-wrap fnos-table fnos-docker"><table aria-label="Docker 容器">
             <thead><tr><th className="check-col"><input type="checkbox" className="row-check" aria-label="全选当前列表"
-              checked={shown.every(c => selected.has(c.id))}
-              onChange={e => setSelected(e.target.checked ? new Set(shown.map(c => c.id)) : new Set())} /></th>
+              ref={box => { if (box) box.indeterminate = !allShownSelected && shown.some(c => selected.has(c.id)); }}
+              disabled={pending} checked={allShownSelected} onChange={e => selectShown(e.target.checked)} /></th>
               <th>容器 / ID</th><th>镜像</th><th>状态</th><th>安全控制操作</th></tr></thead>
             <tbody>{shown.map(c => <tr key={c.id} className={selected.has(c.id) ? 'row-selected' : undefined}>
               <td className="check-col">{selectBox(c)}</td>
@@ -307,14 +328,15 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
               <td><ContainerStatus container={c} /></td><td>{operations(c)}</td></tr>)}</tbody>
           </table></div>
           <div className="vm-cards">{shown.map(c => <article className="vm-card" key={c.id}>
-            <div className="vm-card-top">{selectBox(c)}<div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
+            <div className="vm-card-top"><label className="card-select">{selectBox(c)}</label><div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
             <p className="vm-sub mono fnos-image">{c.image}</p>
             <button type="button" className="btn sheet-open" aria-haspopup="dialog" onClick={() => setSheet(c)}>操作</button>
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}
     {tab === 'images' && <FNOSImages key={service.id} service={service} changed={() => { void refresh(); void refreshAudit(); }} />}
-    {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} changed={() => { void refresh(); void refreshAudit(); }} /></div>}
+    {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} active={tab === 'compose'}
+      onDirtyChange={onDirtyChange} changed={() => { void refresh(); void refreshAudit(); }} /></div>}
     {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
     <AuditLog entries={entries} />
     {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => setConfirm(undefined)}>
@@ -338,15 +360,15 @@ export function FNOS({ service, edit, themeButton, sidebarButton }: {
       close={() => setSheet(undefined)}>
       {sheet.state !== 'running'
         ? <button type="button" className="sheet-btn primary" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
-            onClick={() => setConfirm({ containers: [sheet], action: 'start' })}>{sheet.locked ? '启动（锁定）' : '启动容器'}</button>
+            onClick={() => confirmSheet('start')}>{sheet.locked ? '启动（锁定）' : '启动容器'}</button>
         : <button type="button" className="sheet-btn primary" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
-            onClick={() => setConfirm({ containers: [sheet], action: 'restart' })}>{sheet.locked ? '重启（锁定）' : '重启容器'}</button>}
+            onClick={() => confirmSheet('restart')}>{sheet.locked ? '重启（锁定）' : '重启容器'}</button>}
       <button type="button" className="sheet-btn" disabled={!!error || !!pendingRows[sheet.id]}
-        onClick={() => setConfirm({ containers: [sheet], action: sheet.locked ? 'unlock' : 'lock' })}>
+        onClick={() => confirmSheet(sheet.locked ? 'unlock' : 'lock')}>
         {sheet.locked ? '解除核心锁定' : '核心锁定'}</button>
       {sheet.state === 'running' &&
         <button type="button" className="sheet-btn danger" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
-          onClick={() => setConfirm({ containers: [sheet], action: 'stop' })}>{sheet.locked ? '停止（锁定）' : '停止容器'}</button>}
+          onClick={() => confirmSheet('stop')}>{sheet.locked ? '停止（锁定）' : '停止容器'}</button>}
     </ActionSheet>}
     <Toasts toasts={toasts} />
   </div>;
