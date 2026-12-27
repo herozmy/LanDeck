@@ -1,0 +1,10 @@
+.git
+dist
+data
+web/node_modules
+web/dist
+AGENTS.md
+CHANGELOG.md
+.local-backups
+.playwright-cli
+*.log
