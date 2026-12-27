@@ -20,6 +20,7 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
   t.after(() => window.close());
   const { document } = window;
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   const intervals = new Map();
   const deadlines = new Map();
   let timerID = 0;
@@ -2558,4 +2559,23 @@ test('fnOS Compose directory picker browses, rejects existing Compose and create
   assert.equal(document.querySelector('.compose-directory-field input').value, free);
   assert.equal(calls.filter(call => call.url.endsWith('/directories') && call.method === 'POST').length, 1);
 
+});
+
+test('overview polling pauses while hidden and reloads widgets only on visibility return', async t => {
+  const { document, intervals, calls } = fixture(t, '#/');
+  await until(() => calls.some(call => call.url === '/api/system') && calls.some(call => call.url === '/api/overview/widgets'), 'initial overview loaded');
+  const polls = [...intervals.values()].filter(item => item.ms === 15_000);
+  const count = url => calls.filter(call => call.url === url).length;
+  const initial = { services: count('/api/services'), widgets: count('/api/overview/widgets'), system: count('/api/system') };
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  polls.forEach(poll => poll.callback());
+  await delay(20);
+  assert.deepEqual({ services: count('/api/services'), widgets: count('/api/overview/widgets'), system: count('/api/system') }, initial);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  document.dispatchEvent(new document.defaultView.Event('visibilitychange'));
+  await until(() => count('/api/services') > initial.services && count('/api/overview/widgets') > initial.widgets && count('/api/system') > initial.system, 'visibility return refreshed overview');
+  const visible = { services: count('/api/services'), widgets: count('/api/overview/widgets'), system: count('/api/system') };
+  polls.forEach(poll => poll.callback());
+  await until(() => count('/api/services') > visible.services && count('/api/system') > visible.system, 'visible polling refreshed services and system');
+  assert.equal(count('/api/overview/widgets'), visible.widgets);
 });

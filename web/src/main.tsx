@@ -90,22 +90,22 @@ function App() {
   const nas = services.find(s => s.adapter_type === 'fnos' && s.id === selectedID);
   const resolvedHash = view === 'pve' && loaded && selectedID && current?.id !== selectedID ? pveHash() : canonical;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (orderPending.current) return;
     const request = ++servicesRequest.current;
     try {
-      const items = await api<Service[]>('/api/services');
+      const items = await api<Service[]>('/api/services', 'GET', undefined, signal);
       if (request === servicesRequest.current) { setServices(items); setError(''); setLoaded(true); }
-    } catch (e) { if (request === servicesRequest.current) setError(message(e)); }
+    } catch (e) { if (request === servicesRequest.current && !signal?.aborted) setError(message(e)); }
   }, []);
-  const loadWidgets = useCallback(async () => {
+  const loadWidgets = useCallback(async (signal?: AbortSignal) => {
     if (widgetsPending.current) return;
     const request = ++widgetsRequest.current;
     try {
-      const data = await api<OverviewWidgets>(overviewWidgetsPath);
+      const data = await api<OverviewWidgets>(overviewWidgetsPath, 'GET', undefined, signal);
       if (request === widgetsRequest.current) { setWidgets(data); setWidgetLoadError(''); }
     } catch (e) {
-      if (request === widgetsRequest.current) setWidgetLoadError(message(e));
+      if (request === widgetsRequest.current && !signal?.aborted) setWidgetLoadError(message(e));
     }
   }, []);
   async function saveWidgets(value: OverviewWidgetUpdate) {
@@ -170,23 +170,35 @@ function App() {
     drawerWasOpen.current = drawer;
   }, [drawer, focusService]);
   useEffect(() => {
-    let pending: AbortController | undefined;
-    function refresh() {
-      void load();
-      void loadWidgets();
-      if (!overview || pending) return;
+    const controllers = new Set<AbortController>();
+    function refresh(includeWidgets = false) {
       const controller = new AbortController();
-      pending = controller;
-      api<SystemInfo>('/api/system', 'GET', undefined, controller.signal)
-        .then(data => {
-          if (!controller.signal.aborted) { setSystem(data); setSystemError(''); }
-        })
-        .catch(e => { if (!controller.signal.aborted) setSystemError(message(e)); })
-        .finally(() => { pending = undefined; });
+      controllers.add(controller);
+      const requests: Promise<unknown>[] = [load(controller.signal)];
+      if (includeWidgets) requests.push(loadWidgets(controller.signal));
+      if (overview) {
+        requests.push(api<SystemInfo>('/api/system', 'GET', undefined, controller.signal)
+          .then(data => {
+            if (!controller.signal.aborted) { setSystem(data); setSystemError(''); }
+          })
+          .catch(e => { if (!controller.signal.aborted) setSystemError(message(e)); }));
+      }
+      void Promise.all(requests).finally(() => controllers.delete(controller));
     }
-    refresh();
-    const id = window.setInterval(refresh, refreshInterval);
-    return () => { pending?.abort(); window.clearInterval(id); };
+    let wasHidden = document.hidden;
+    function visibilityChanged() {
+      const visibleAgain = wasHidden && !document.hidden;
+      wasHidden = document.hidden;
+      if (visibleAgain) refresh(true);
+    }
+    refresh(true);
+    document.addEventListener('visibilitychange', visibilityChanged);
+    const id = window.setInterval(() => { if (document.hidden) wasHidden = true; else refresh(); }, refreshInterval);
+    return () => {
+      document.removeEventListener('visibilitychange', visibilityChanged);
+      window.clearInterval(id);
+      controllers.forEach(controller => controller.abort());
+    };
   }, [load, loadWidgets, overview]);
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
