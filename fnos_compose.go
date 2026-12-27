@@ -548,9 +548,9 @@ func (a *app) deployFNOSCompose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task := a.startComposeTask(rec, name, "deploy")
-	go func() {
+	a.trackTask(func() {
 		var exitError error
-		err := deployClient.runTimeout(context.Background(), 30*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
+		err := deployClient.runTimeout(a.ctx, 30*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
 			id, body := fnosRequest("appcgi.dockermgr.composeBuild", map[string]any{"project_name": name})
 			mac := hmac.New(sha256.New, rpc.key)
 			mac.Write(body)
@@ -576,7 +576,9 @@ func (a *app) deployFNOSCompose(w http.ResponseWriter, r *http.Request) {
 			err = exitError
 		}
 		result := "Compose 部署完成"
-		if err != nil {
+		if a.taskInterrupted(err) {
+			result = "进程退出已中断，请刷新飞牛状态确认结果"
+		} else if err != nil {
 			result = "部署连接结束，请刷新飞牛状态确认结果 · " + err.Error()
 		}
 		auditErr := a.store.completeAudit(entry.ID, result)
@@ -589,7 +591,7 @@ func (a *app) deployFNOSCompose(w http.ResponseWriter, r *http.Request) {
 		if auditErr != nil {
 			task.Error += " · 审计结果保存失败"
 		}
-	}()
+	})
 	send(w, 202, map[string]string{"status": "accepted"})
 }
 
@@ -657,9 +659,9 @@ func (a *app) powerFNOSCompose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	task := a.startComposeTask(rec, name, in.Action)
-	go func() {
+	a.trackTask(func() {
 		var exitError error
-		err := taskClient.runTimeout(context.Background(), 30*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
+		err := taskClient.runTimeout(a.ctx, 30*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
 			id, body := fnosRequest(method, map[string]any{"project_name": name})
 			mac := hmac.New(sha256.New, rpc.key)
 			_, _ = mac.Write(body)
@@ -685,7 +687,9 @@ func (a *app) powerFNOSCompose(w http.ResponseWriter, r *http.Request) {
 			err = exitError
 		}
 		result := "Compose 项目" + map[string]string{"start": "已启动", "restart": "已重启", "stop": "已停止"}[in.Action]
-		if err != nil {
+		if a.taskInterrupted(err) {
+			result = "进程退出已中断，请刷新飞牛状态确认结果"
+		} else if err != nil {
 			result = "项目操作结束，请刷新飞牛状态确认结果 · " + err.Error()
 		}
 		auditErr := a.store.completeAudit(entry.ID, result)
@@ -698,6 +702,6 @@ func (a *app) powerFNOSCompose(w http.ResponseWriter, r *http.Request) {
 		if auditErr != nil {
 			task.Error += " · 审计结果保存失败"
 		}
-	}()
+	})
 	send(w, 202, map[string]string{"status": "accepted"})
 }

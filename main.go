@@ -100,16 +100,22 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer store.close()
+	listenFailed := false
+	defer func() {
+		if !listenFailed {
+			store.close()
+		}
+	}()
 	addr := listenAddress()
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		store.close()
 		log.Fatal(err)
 	}
-	app := newApp(store)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	app := newApp(store)
+	app.ctx = ctx
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
@@ -130,11 +136,11 @@ func main() {
 	select {
 	case err = <-result:
 		if !errors.Is(err, http.ErrServerClosed) {
+			listenFailed = true
 			log.Print(err)
 			stop()
 			<-watchDone
-			store.close()
-			os.Exit(1)
+			// The shared shutdown path below waits for background tasks before closing the store.
 		}
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -143,5 +149,16 @@ func main() {
 			_ = server.Close()
 		}
 		<-watchDone
+	}
+	tasksDone := make(chan struct{})
+	go func() { app.tasks.Wait(); close(tasksDone) }()
+	select {
+	case <-tasksDone:
+	case <-time.After(5 * time.Second):
+		log.Print("后台飞牛任务仍在退出，继续关闭")
+	}
+	if listenFailed {
+		store.close()
+		os.Exit(1)
 	}
 }

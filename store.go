@@ -178,11 +178,19 @@ func (s *store) load(dir string) error {
 		}
 		migrated[id] = sealed
 	}
+	staleAudits := false
+	for i := range s.state.Audit {
+		switch s.state.Audit[i].Result {
+		case "部署中", "操作中", "正在更新镜像":
+			s.state.Audit[i].Result = "上次进程异常退出，请刷新飞牛状态确认结果"
+			staleAudits = true
+		}
+	}
 	locksMigrated := s.state.migrateLocks()
 	pins := len(s.state.PinnedIDs) > 0 && !slices.ContainsFunc(s.state.OverviewWidgets.Widgets, func(widget OverviewWidget) bool {
 		return widget.Kind == "service_card"
 	})
-	if len(migrated) > 0 || pins || locksMigrated {
+	if len(migrated) > 0 || pins || locksMigrated || staleAudits {
 		return s.update(func(st *state) error {
 			for id, sealed := range migrated {
 				rec := st.Services[id]

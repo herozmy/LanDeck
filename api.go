@@ -33,6 +33,8 @@ type cachedPVE struct {
 
 type app struct {
 	store            *store
+	ctx              context.Context
+	tasks            sync.WaitGroup
 	secure, insecure *http.Client
 	dialTCP          func(context.Context, string, string) (net.Conn, error)
 	probeMu          sync.Mutex
@@ -49,7 +51,7 @@ type app struct {
 
 func newApp(s *store) *app {
 	a := &app{
-		store: s, secure: upstreamClient(false), insecure: upstreamClient(true),
+		store: s, ctx: context.Background(), secure: upstreamClient(false), insecure: upstreamClient(true),
 		dialTCP:      (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
 		pve:          map[string]cachedPVE{},
 		fnos:         map[string]cachedFNOS{},
@@ -57,6 +59,18 @@ func newApp(s *store) *app {
 		composeTasks: map[string]*fnosComposeTask{},
 	}
 	return a
+}
+
+func (a *app) trackTask(run func()) {
+	a.tasks.Add(1)
+	go func() {
+		defer a.tasks.Done()
+		run()
+	}()
+}
+
+func (a *app) taskInterrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || a.ctx.Err() == context.Canceled
 }
 
 func (a *app) routes(static http.Handler) http.Handler {

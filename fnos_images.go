@@ -348,7 +348,7 @@ func (a *app) updateFNOSImages(w http.ResponseWriter, r *http.Request, compose b
 		return
 	}
 	task := a.startComposeTask(rec, cmp.Or(project, id), "pull")
-	go func() {
+	a.trackTask(func() {
 		// composeBusy blocks local container and lock changes until this task completes.
 		log := func(line string) {
 			a.cacheMu.Lock()
@@ -358,7 +358,7 @@ func (a *app) updateFNOSImages(w http.ResponseWriter, r *http.Request, compose b
 				task.Logs = task.Logs[len(task.Logs)-500:]
 			}
 		}
-		err := taskClient.runTimeout(context.Background(), 10*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
+		err := taskClient.runTimeout(a.ctx, 10*time.Minute, func(ctx context.Context, rpc *fnosRPC) error {
 			fresh, err := a.imagePlan(ctx, rec, rpc, project, in.Revision, id)
 			if err != nil {
 				return err
@@ -426,7 +426,9 @@ func (a *app) updateFNOSImages(w http.ResponseWriter, r *http.Request, compose b
 			return nil
 		})
 		result := "镜像更新请求已提交；请刷新 Docker 镜像页查看飞牛后台进度"
-		if err != nil {
+		if a.taskInterrupted(err) {
+			result = "进程退出已中断，请刷新飞牛状态确认结果"
+		} else if err != nil {
 			result = err.Error()
 		}
 		log(result)
@@ -440,7 +442,7 @@ func (a *app) updateFNOSImages(w http.ResponseWriter, r *http.Request, compose b
 		if auditErr != nil {
 			task.Error += " · 审计结果保存失败"
 		}
-	}()
+	})
 	send(w, 202, map[string]string{"status": "accepted"})
 }
 func refsTag(ref string) string { return ref[strings.LastIndex(ref, ":")+1:] }
