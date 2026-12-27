@@ -234,7 +234,7 @@ function App() {
             label: row.name || row['default-name'] || '接口 ' + (i + 1),
             hint: '接口 · ' + service.name, group: '网络接口', run: () => openROS(service.id) }));
         }
-        const base = servicePath(service.id) + '/nodes';
+        const base = servicePath(service.id) + '/pve/nodes';
         const nodes = await api<Node[]>(base);
         const dashboards = await Promise.all(nodes.map(node =>
           api<DashboardData>(base + '/' + encodeURIComponent(node.node)).catch(() => undefined)));

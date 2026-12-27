@@ -284,7 +284,7 @@ func (a *app) lockFNOS(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(st.Locks, key)
 		}
-		st.Audit = append(st.Audit, entry)
+		st.appendAudit(entry)
 		return nil
 	}); err != nil {
 		internal(w, err)

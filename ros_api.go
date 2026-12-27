@@ -264,7 +264,7 @@ func (a *app) changeROS(action string) http.HandlerFunc {
 					delete(st.Locks, key)
 					entry.Action, entry.Result = "unlock", "已解除核心锁定"
 				}
-				st.Audit = append(st.Audit, entry)
+				st.appendAudit(entry)
 				return nil
 			}); err != nil {
 				internal(w, err)

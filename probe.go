@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -49,6 +50,7 @@ func (a *app) probe(ctx context.Context, s Service) *ProbeResult {
 		if err == nil {
 			res, err := a.upstream(s.Insecure).Do(req)
 			if err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 				res.Body.Close()
 				out.HTTPStatus = res.StatusCode
 				if res.StatusCode >= 200 && res.StatusCode < 500 {
@@ -106,15 +108,8 @@ func (a *app) probeAll(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return a.store.update(func(st *state) error {
-		for i, previous := range services {
-			if current, ok := st.Services[previous.ID]; ok && current.Revision == previous.Revision {
-				current.Probe = results[i]
-				st.Services[current.ID] = current
-			}
-		}
-		return nil
-	})
+	a.store.saveProbeResults(services, results)
+	return nil
 }
 
 func (a *app) watch(ctx context.Context) {

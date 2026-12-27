@@ -1940,6 +1940,56 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   assert.equal(dialog().querySelector('.ros-guide').open, false);
 });
 
+test('RouterOS cards mirror searchable tables, preserve lock safety, and confirm card actions', async t => {
+  const data = structuredClone(rosDashboard);
+  data.interfaces[0].locked = 'true';
+  data.leases[0].locked = 'true';
+  const { document, window } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService], extraROS: ({ url }) => {
+    if (url.endsWith('/dashboard')) return { data };
+    if (url.endsWith('/interfaces/ether1/lock')) return { data: {} };
+    assert.fail('unexpected ROS request ' + url);
+  } });
+  const panel = () => document.querySelector('.ros-panel');
+  const dialog = () => document.querySelector('dialog[open]');
+  await until(() => panel()?.querySelector('.ros-table'), 'interface table loaded');
+  const card = () => panel().querySelector('.ros-cards');
+  assert.equal(card().getAttribute('aria-label'), '网络接口 卡片');
+  assert.equal(card().querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
+  assert.equal([...card().querySelectorAll('button')].find(b => b.textContent === '禁用').disabled, true);
+  setField(window, panel().querySelector('input[type=search]'), 'ether1');
+  await until(() => card().querySelectorAll('.ros-card').length === 1, 'filtered interface card');
+  assert.equal(card().querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
+  setField(window, panel().querySelector('input[type=search]'), 'not-present');
+  await until(() => panel().querySelector('.note-right')?.textContent === '0 / 1 条', 'interface search count');
+  assert.equal(panel().querySelector('.ros-cards')?.querySelectorAll('.ros-card').length ?? 0, panel().querySelectorAll('.ros-table tbody tr').length);
+  setField(window, panel().querySelector('input[type=search]'), '');
+  await until(() => card().querySelectorAll('.ros-card').length === 1, 'interface restored');
+  [...card().querySelectorAll('button')].find(b => b.textContent === '解锁').click();
+  await until(() => dialog()?.textContent.includes('确认解锁'), 'card action opens existing confirmation');
+  button(dialog(), '取消').click();
+
+  button(panel(), 'DHCP 终端').click();
+  await until(() => panel().querySelector('.ros-cards[aria-label="DHCP 租约 卡片"]'), 'lease cards shown');
+  const leaseCard = panel().querySelector('.ros-cards');
+  assert.equal(leaseCard.querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
+  assert.equal([...leaseCard.querySelectorAll('button')].find(b => b.textContent === '转为静态').disabled, true);
+  assert.equal([...leaseCard.querySelectorAll('button')].find(b => b.textContent === '编辑备注').disabled, true);
+
+  button(panel(), '路由与策略').click();
+  await until(() => panel().querySelector('.ros-cards[aria-label="IP 地址 卡片"]'), 'route cards shown');
+  button(panel(), '诊断与日志').click();
+  await until(() => panel().querySelector('.ros-cards[aria-label="RouterOS 日志 卡片"]'), 'log cards shown');
+  const logSection = [...panel().querySelectorAll('.ros-section')].find(section => section.querySelector('h2')?.textContent === 'RouterOS 日志');
+  assert.equal(logSection.querySelector('.ros-cards').querySelectorAll('.ros-card').length, logSection.querySelectorAll('.ros-table tbody tr').length);
+  assert.match(logSection.querySelector('.ros-card-log').textContent, /router started/);
+  button(panel(), '路由与策略').click();
+  await until(() => panel().querySelector('.ros-cards[aria-label="防火墙规则 卡片"]'), 'firewall cards shown');
+  const ruleSection = [...panel().querySelectorAll('.ros-section')].find(section => section.querySelector('h2')?.textContent === '防火墙规则');
+  const ruleCard = ruleSection.querySelector('.ros-cards');
+  assert.equal(ruleCard.querySelectorAll('.ros-card').length, ruleSection.querySelectorAll('.ros-table tbody tr').length);
+  assert.equal([...ruleCard.querySelectorAll('button')].find(b => b.textContent === '禁用').disabled, true);
+});
+
 test('RouterOS console polls traffic without overlap or remounting interface and lease tables', async t => {
   let release;
   let hold = new Promise(resolve => { release = resolve; });
@@ -2065,6 +2115,21 @@ test('ROS overview widgets bind RouterOS only, poll once per router and link to 
   await until(() => window.location.hash === '#/ros/edge' && document.querySelector('.ros-panel'), 'RouterOS widget opens dashboard');
 });
 
+
+test('command palette loads PVE guests from the PVE API routes', async t => {
+  const pve = testServices[0];
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [pve] });
+  await until(() => document.querySelector('.topbar'), 'overview loaded');
+  await until(() => {
+    if (!document.querySelector('.palette')) document.body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+    return document.querySelector('.palette');
+  }, 'palette opens with Ctrl+K');
+  await until(() => calls.some(call => call.url === `/api/services/${pve.id}/pve/nodes/pve`), 'PVE dashboard requested');
+  await until(() => [...document.querySelectorAll('.palette-item')].some(item => item.textContent.includes('Router')), 'PVE guest appears');
+  assert.ok(calls.some(call => call.url === `/api/services/${pve.id}/pve/nodes`));
+  assert.ok(calls.some(call => call.url === `/api/services/${pve.id}/pve/nodes/pve`));
+  assert.ok([...document.querySelectorAll('.palette-item')].some(item => item.textContent.includes('Media')));
+});
 
 test('command palette searches services and containers and navigates with keyboard', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [testServices[0], nasService],

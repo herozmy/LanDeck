@@ -37,17 +37,17 @@ type Service struct {
 
 type serviceInput struct {
 	Service
-	TokenID         string `json:"token_id"`
-	TokenSecret     string `json:"token_secret"`
-	Username        string `json:"username"`
-	Password        string `json:"password"`
-	OTP             string `json:"otp"`
+	TokenID     string `json:"token_id"`
+	TokenSecret string `json:"token_secret"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	OTP         string `json:"otp"`
 }
 
 type record struct {
 	Service
-	Credential  []byte `json:"credential,omitempty"`
-	Revision    string `json:"revision"`
+	Credential []byte `json:"credential,omitempty"`
+	Revision   string `json:"revision"`
 }
 
 type credential struct {
@@ -75,8 +75,12 @@ type state struct {
 	OverviewWidgets overviewWidgets   `json:"overview_widgets,omitzero"`
 }
 
+const maxAuditEntries = 500
+
 type store struct {
 	mu       sync.RWMutex
+	probeMu  sync.RWMutex
+	probes   map[string]*ProbeResult
 	path     string
 	state    state
 	aead     cipher.AEAD
@@ -95,7 +99,7 @@ func openStore(dir string) (*store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("数据目录已在使用: %w", err)
 	}
-	s := &store{path: filepath.Join(dir, "state.json"), lockFile: lock}
+	s := &store{path: filepath.Join(dir, "state.json"), lockFile: lock, probes: map[string]*ProbeResult{}}
 	if err := s.load(dir); err != nil {
 		s.close()
 		return nil, err
@@ -114,6 +118,13 @@ func (s *store) load(dir string) error {
 		}
 		if s.state.Services == nil || s.state.Locks == nil {
 			return errors.New("数据文件结构无效")
+		}
+		for id, rec := range s.state.Services {
+			if rec.Probe != nil {
+				s.probes[id] = rec.Probe
+				rec.Probe = nil
+				s.state.Services[id] = rec
+			}
 		}
 		if s.state.Groups == nil {
 			s.state.Groups = []string{}
@@ -221,6 +232,10 @@ func (s *store) update(change func(*state) error) error {
 	if err := change(&next); err != nil {
 		return err
 	}
+	for id, rec := range next.Services {
+		rec.Probe = nil
+		next.Services[id] = rec
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -228,6 +243,14 @@ func (s *store) update(change func(*state) error) error {
 	if err := writeAtomic(s.path, data); err != nil {
 		return err
 	}
+	s.probeMu.Lock()
+	for id, previous := range s.state.Services {
+		current, ok := next.Services[id]
+		if !ok || previous.URL != current.URL || previous.ProbeType != current.ProbeType || previous.Insecure != current.Insecure {
+			delete(s.probes, id)
+		}
+	}
+	s.probeMu.Unlock()
 	s.state = next
 	return nil
 }
@@ -248,13 +271,24 @@ func (s *store) get(id string) (record, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	r, ok := s.state.Services[id]
+	if ok {
+		s.probeMu.RLock()
+		r.Probe = s.probes[id]
+		s.probeMu.RUnlock()
+	}
 	return r, ok
 }
 
 func (s *store) list() []record {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return sortedRecords(s.state.Services)
+	out := sortedRecords(s.state.Services)
+	s.probeMu.RLock()
+	for i := range out {
+		out[i].Probe = s.probes[out[i].ID]
+	}
+	s.probeMu.RUnlock()
+	return out
 }
 
 func (s *store) groups() []string {
@@ -346,9 +380,28 @@ func (s *store) locked(key string) bool {
 	return s.state.Locks[key]
 }
 
+func (st *state) appendAudit(a Audit) {
+	st.Audit = append(st.Audit, a)
+	if len(st.Audit) > maxAuditEntries {
+		st.Audit = slices.Clone(st.Audit[len(st.Audit)-maxAuditEntries:])
+	}
+}
+
+func (s *store) saveProbeResults(previous []record, results []*ProbeResult) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	for i, rec := range previous {
+		if current, ok := s.state.Services[rec.ID]; ok && current.Revision == rec.Revision {
+			s.probes[rec.ID] = results[i]
+		}
+	}
+}
+
 func (s *store) addAudit(a Audit) error {
 	return s.update(func(st *state) error {
-		st.Audit = append(st.Audit, a)
+		st.appendAudit(a)
 		return nil
 	})
 }

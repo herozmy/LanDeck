@@ -866,3 +866,134 @@ func TestAllowedHostsEnv(t *testing.T) {
 	check(h, "nas.local:8080", 403)
 	check(h, "localhost:8080", 200)
 }
+
+func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
+	a, dir := testApp(t)
+	a.dialTCP = func(context.Context, string, string) (net.Conn, error) {
+		conn, peer := net.Pipe()
+		peer.Close()
+		return conn, nil
+	}
+	h := a.routes(nil)
+	in := sample("probe", "tcp://host.invalid:80")
+	in.ProbeType = "tcp"
+	created := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	path := filepath.Join(dir, "state.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.probeAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	updated := readJSON[[]Service](t, request(t, h, "GET", "/api/services", nil, 200))
+	if updated[0].Probe == nil || updated[0].Probe.Status != "online" {
+		t.Fatalf("probe missing from API: %+v", updated)
+	}
+	if got := readJSON[Service](t, request(t, h, "GET", "/api/services/"+created.ID, nil, 200)); got.Probe == nil {
+		t.Fatal("single-service API omitted probe")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) || !info.ModTime().Equal(afterInfo.ModTime()) {
+		t.Fatal("probeAll rewrote state.json")
+	}
+
+	for _, field := range []string{"url", "probe_type", "insecure_skip_verify"} {
+		rec, _ := a.store.get(created.ID)
+		probe := &ProbeResult{Status: "online", CheckedAt: time.Now()}
+		a.store.probeMu.Lock()
+		a.store.probes[created.ID] = probe
+		a.store.probeMu.Unlock()
+		if err := a.store.update(func(st *state) error {
+			r := st.Services[created.ID]
+			switch field {
+			case "url":
+				r.URL = "tcp://other.invalid:81"
+			case "probe_type":
+				r.ProbeType = "none"
+			case "insecure_skip_verify":
+				r.Insecure = !r.Insecure
+			}
+			st.Services[created.ID] = r
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if current, _ := a.store.get(created.ID); current.Probe != nil {
+			t.Fatalf("probe remained after %s change (prior revision %s)", field, rec.Revision)
+		}
+	}
+	probe := &ProbeResult{Status: "online"}
+	a.store.probeMu.Lock()
+	a.store.probes[created.ID] = probe
+	a.store.probeMu.Unlock()
+	stale := record{Service: Service{ID: created.ID}, Revision: "stale"}
+	a.store.saveProbeResults([]record{stale}, []*ProbeResult{{Status: "offline"}})
+	if current, _ := a.store.get(created.ID); current.Probe != probe {
+		t.Fatal("stale revision replaced cached probe")
+	}
+	if err := a.store.update(func(st *state) error { delete(st.Services, created.ID); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.store.get(created.ID); ok {
+		t.Fatal("service remains after delete")
+	}
+}
+
+func TestAppendAuditCapsAndCompletes(t *testing.T) {
+	st := state{}
+	for i := range maxAuditEntries + 2 {
+		st.appendAudit(Audit{ID: fmt.Sprint(i), Result: "pending"})
+	}
+	if len(st.Audit) != maxAuditEntries || st.Audit[0].ID != "2" || st.Audit[len(st.Audit)-1].ID != fmt.Sprint(maxAuditEntries+1) {
+		t.Fatalf("audit cap/order: %d, %q..%q", len(st.Audit), st.Audit[0].ID, st.Audit[len(st.Audit)-1].ID)
+	}
+	a, _ := testApp(t)
+	if err := a.store.addAudit(Audit{ID: "target", Result: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.completeAudit("target", "done"); err != nil {
+		t.Fatal(err)
+	}
+	a.store.mu.RLock()
+	got := a.store.state.Audit[0].Result
+	a.store.mu.RUnlock()
+	if got != "done" {
+		t.Fatalf("completeAudit result = %q", got)
+	}
+}
+
+func TestLoadLegacyPersistedProbeIntoMemory(t *testing.T) {
+	dir := t.TempDir()
+	checked := time.Now().UTC().Truncate(time.Second)
+	legacy := fmt.Sprintf(`{"services":{"id":{"id":"id","name":"legacy","group":"","url":"http://example.invalid","probe_type":"http","adapter_type":"none","revision":"rev","probe":{"status":"online","checked_at":%q}}},"groups":[],"locks":{}}`, checked.Format(time.RFC3339))
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "master.key"), make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	rec, ok := s.get("id")
+	if !ok || rec.Probe == nil || rec.Probe.Status != "online" {
+		t.Fatalf("legacy probe not loaded: %+v", rec)
+	}
+	if s.state.Services["id"].Probe != nil {
+		t.Fatal("legacy probe remained in persisted state")
+	}
+}

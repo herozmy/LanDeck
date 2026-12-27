@@ -549,6 +549,9 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	if saved, ok := a.store.get(id); ok {
+		next = saved
+	}
 	if old.Adapter != next.Adapter || !sameCredential(old, next) {
 		a.forgetPVE(id)
 		a.forgetFNOS(id)
@@ -802,7 +805,7 @@ func (a *app) lockGuest(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(st.Locks, key)
 		}
-		st.Audit = append(st.Audit, entry)
+		st.appendAudit(entry)
 		return nil
 	}); err != nil {
 		internal(w, err)
