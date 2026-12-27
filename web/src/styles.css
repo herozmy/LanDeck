@@ -281,6 +281,8 @@ input::placeholder { color: var(--text-3); }
 }
 @media (max-width: 1100px) {
   .table-wrap { display: none; }
+  .ros-panel .ros-table { display: none; }
+  .ros-cards { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .vm-cards { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
   .image-table { display: none; }
   .image-cards { display: grid; gap: 12px; }
@@ -509,6 +511,7 @@ input::placeholder { color: var(--text-3); }
 .ros-panel .stat-sub { overflow-wrap: anywhere; }
 .ros-panel .pve-view-tabs { flex-wrap: wrap; }
 .ros-section { margin-bottom: 16px; }
+.ros-cards { display: none; }
 .ros-panel .ros-table { display: block; max-height: clamp(260px, 52vh, 460px); overflow: auto; }
 .ros-table table { table-layout: auto; }
 .ros-table thead th { position: sticky; top: 0; z-index: 1; width: auto; background: var(--surface-2); }
@@ -516,6 +519,17 @@ input::placeholder { color: var(--text-3); }
 .ros-table td .mono { white-space: nowrap; }
 [data-kind="ros_ifaces"] .widget-running-metric { max-width: 48%; white-space: normal; }
 .widget-running .dot.stopped { background: var(--text-3); }
+.ros-card { gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.ros-card-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 0; min-width: 0; }
+.ros-card-kv > div { min-width: 0; }
+.ros-card-kv dt { color: var(--text-3); font-size: 11px; }
+.ros-card-kv dd { margin: 2px 0 0; color: var(--text); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.ros-card-match { min-width: 0; padding: 7px 9px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); overflow-wrap: anywhere; }
+.ros-card-log { margin: 0; color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.ros-log-meta { display: flex; justify-content: space-between; gap: 8px; min-width: 0; color: var(--text-3); font-size: 11px; }
+.ros-log-meta > * { min-width: 0; overflow-wrap: anywhere; }
+.ros-card .op-group { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.ros-card .op-btn { min-height: 44px; flex: 1 1 auto; }
 .ros-table .lock-tag { margin-inline-start: 6px; }
 .ros-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .ros-toolbar label { min-width: 0; }

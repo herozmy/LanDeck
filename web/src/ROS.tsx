@@ -44,8 +44,15 @@ export function withROSTraffic(data: ROSDashboard, traffic: ROSTraffic): ROSDash
 
 type Column = [label: string, field: string | ((row: ROSRow) => ReactNode)];
 
-function ROSTable({ title, rows, columns, searchable = false }: {
+function defaultCard(row: ROSRow, columns: Column[]) {
+  return <dl className="ros-card-kv">{columns.map(([label, field]) => <div key={label}>
+    <dt>{label}</dt><dd>{typeof field === 'function' ? field(row) : row[field] || '—'}</dd>
+  </div>)}</dl>;
+}
+
+function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
   title: string; rows: ROSRow[]; columns: Column[]; searchable?: boolean;
+  renderCard?: (row: ROSRow, index: number) => ReactNode;
 }) {
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
@@ -61,14 +68,21 @@ function ROSTable({ title, rows, columns, searchable = false }: {
         <span className="note-right" role="status">{shown.length} / {rows.length} 条</span>
       </span>}
     </div>
-    {shown.length ? <div className="table-wrap ros-table" tabIndex={0} role="region" aria-label={title}>
-      <table aria-label={title}>
-        <thead><tr>{columns.map(([label]) => <th key={label} scope="col">{label}</th>)}</tr></thead>
-        <tbody>{shown.map((row, i) => <tr key={row['.id'] ?? i}>
-          {columns.map(([label, field]) => <td key={label}>{typeof field === 'function' ? field(row) : row[field] || '—'}</td>)}
-        </tr>)}</tbody>
-      </table>
-    </div> : <p className="empty compact">{rows.length ? '没有匹配的记录' : '暂无记录'}</p>}
+    {shown.length ? <>
+      <div className="table-wrap ros-table" tabIndex={0} role="region" aria-label={title}>
+        <table aria-label={title}>
+          <thead><tr>{columns.map(([label]) => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <tbody>{shown.map((row, i) => <tr key={row['.id'] ?? i}>
+            {columns.map(([label, field]) => <td key={label}>{typeof field === 'function' ? field(row) : row[field] || '—'}</td>)}
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <div className="ros-cards" role="region" aria-label={title + ' 卡片'}>
+        {shown.map((row, i) => <article className="vm-card ros-card" key={row['.id'] ?? i}>
+          {renderCard ? renderCard(row, i) : defaultCard(row, columns)}
+        </article>)}
+      </div>
+    </> : <p className="empty compact">{rows.length ? '没有匹配的记录' : '暂无记录'}</p>}
   </section>;
 }
 
@@ -245,7 +259,7 @@ export function ROS({ service, edit, themeButton, sidebarButton }: {
           ['实时 RX / TX', row => <span className="mono">{rosRate(row['rx-bits-per-second'])} / {rosRate(row['tx-bits-per-second'])}</span>],
           ['累计 RX / TX', row => <span className="mono">{rosBytes(row['rx-byte'])} / {rosBytes(row['tx-byte'])}</span>], ['备注', 'comment'],
           ['操作', row => row.name && toggleControls(row, '/interfaces/' + encodeURIComponent(row.name), row.name)],
-        ]} />
+        ]} renderCard={row => <><div className="vm-card-top"><div><strong>{row.name}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row.type, row.comment].filter(Boolean).join(' · ') || '—'}</p></div>{badge(row.disabled === 'true' ? '已禁用' : row.running === 'true' ? '运行中' : '未运行', row.running === 'true' && row.disabled !== 'true')}</div><dl className="ros-card-kv"><div><dt>实时 RX / TX</dt><dd>↓ {rosRate(row['rx-bits-per-second'])} · ↑ {rosRate(row['tx-bits-per-second'])}</dd></div><div><dt>累计 RX / TX</dt><dd>{rosBytes(row['rx-byte'])} / {rosBytes(row['tx-byte'])}</dd></div></dl>{row.name && toggleControls(row, '/interfaces/' + encodeURIComponent(row.name), row.name)}</>} />
         {!!data.peers.length && <ROSTable title="WireGuard 对端" rows={data.peers} columns={[
           ['接口', 'interface'], ['允许地址', 'allowed-address'], ['对端地址', 'current-endpoint-address'], ['最近握手', 'last-handshake'],
           ['累计 RX / TX', row => rosBytes(row.rx) + ' / ' + rosBytes(row.tx)], ['备注', 'comment'],
@@ -274,7 +288,12 @@ export function ROS({ service, edit, themeButton, sidebarButton }: {
                 onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button>
             </div>;
           }],
-        ]} />
+        ]} renderCard={row => {
+          const base = '/leases/' + encodeURIComponent(row['.id'] ?? '');
+          const target = row.address || row['.id'] || '租约';
+          const locked = row.locked === 'true';
+          return <><div className="vm-card-top"><div><strong className="mono">{row.address || '—'}</strong>{locked && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row['host-name'], row['mac-address']].filter(Boolean).join(' · ') || '—'}</p></div>{badge((row.status === 'bound' ? '在线' : row.status || '未知') + ' · ' + (row.dynamic === 'true' ? '动态' : '静态'), row.status === 'bound')}</div><dl className="ros-card-kv"><div><dt>到期时间</dt><dd>{row['expires-after'] || '—'}</dd></div><div><dt>备注</dt><dd>{row.comment || '—'}</dd></div></dl>{row['.id'] && <div className="op-group" role="group" aria-label={target + ' 操作'}>{row.dynamic === 'true' && <button className="op-btn" disabled={pending || !!error || locked} onClick={() => setOperation({ title: '转为静态', target, path: base + '/static', method: 'POST' })}>转为静态</button>}<button className="op-btn" disabled={pending || !!error || locked} onClick={() => setOperation({ title: '编辑备注', target, path: base + '/comment', method: 'PUT', comment: row.comment ?? '' })}>编辑备注</button><button className="op-btn" disabled={pending || !!error} aria-pressed={locked} onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button></div>}</>;
+        }} />
       </> : tab === '路由与策略' ? <>
         <ROSTable title="IP 地址" rows={data.addresses} columns={[[ '地址', 'address'], ['接口', 'interface'], ['网络', 'network']]} />
         <ROSTable title="DHCP 客户端" rows={data.dhcp_clients} columns={[[ '接口', 'interface'], ['地址', 'address'], ['网关', 'gateway'], ['状态', 'status']]} />
@@ -288,7 +307,7 @@ export function ROS({ service, edit, themeButton, sidebarButton }: {
           ['匹配', row => [row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'],
           ['状态', row => badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')],
           ['操作', row => row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])],
-        ]} />
+        ]} renderCard={row => <><div className="vm-card-top"><div><strong>{row.chain} · {row.action}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row.comment || '—'}</p></div>{badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')}</div><div className="ros-card-match mono">{[row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'}</div>{row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])}</>} />
       </> : <>
         <section className="sec-box ros-section">
           <h2 className="fnos-section-title">快速 Ping</h2>
@@ -301,7 +320,7 @@ export function ROS({ service, edit, themeButton, sidebarButton }: {
             ['序号', 'seq'], ['主机', 'host'], ['耗时', 'time'], ['状态', 'status'], ['接收 / 发送', row => [row.received, row.sent].filter(Boolean).join(' / ') || '—'],
           ]} />}
         </section>
-        <ROSTable searchable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} />
+        <ROSTable searchable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} renderCard={row => <><div className="ros-log-meta"><span className="mono">{row.time || '—'}</span><span>{row.topics || '—'}</span></div><p className="ros-card-log">{row.message || '—'}</p></>} />
         <section className="audit-card">
           <h2 className="fnos-section-title">LanDeck 操作审计</h2>
           {auditError && <p role="alert" className="status-note error">{auditError}</p>}
