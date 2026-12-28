@@ -210,9 +210,7 @@ export function HomeServices({ mobile, services, layout, setLayout, probing, run
     else edit(service);
   }
   for (const service of services) {
-    if (service.probe_type !== 'none' && !service.probe) {
-      addAttention('pending:' + service.id, service.name + ' · 待探活', () => openDevice(service));
-    } else if (service.probe_type !== 'none' && service.probe?.status === 'offline') {
+    if (service.probe_type !== 'none' && service.probe?.status === 'offline') {
       addAttention('offline:' + service.id, service.name + ' 离线', () => openDevice(service));
     }
   }

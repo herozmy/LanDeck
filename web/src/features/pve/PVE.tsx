@@ -3,6 +3,8 @@ import { api, formatLoadavg, message, powerNames, servicePath, type Audit, type 
 import { Modal } from '../../shared/Modal';
 import { AuditLog } from '../../shared/audit';
 import { Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
+import { OverflowMenu, Toasts, useToasts } from '../../shared/ui';
+import { serviceLinks } from '../../shared/links';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
 
 type Filter = 'all' | 'running' | 'stopped';
@@ -76,9 +78,8 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
   const [loading, setLoading] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<number>();
   const [error, setError] = useState('');
-  const [note, setNote] = useState('');
   const [transitions, setTransitions] = useState<Transitions>({});
-  const [timedOut, setTimedOut] = useState(false);
+  const { toasts, push: toast } = useToasts();
   const pending = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState<ReadonlySet<string>>(() => new Set());
   const mounted = useRef(false);
@@ -86,6 +87,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
   const request = useRef<{ id: number; controller?: AbortController; foreground?: boolean }>({ id: 0 });
   const base = service ? servicePath(service.id) + '/pve/nodes' : '';
   const selectedNode = nodes.find(n => n.node === selected);
+  const web = service ? serviceLinks(service).primary : undefined;
   const data = snapshot?.node === selected ? snapshot.data : undefined;
   const host = data?.host;
   const guests = data?.guests ?? [];
@@ -175,10 +177,10 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     const timer = window.setTimeout(() => {
       const now = Math.max(Date.now(), deadline);
       setTransitions(current => Object.fromEntries(Object.entries(current).filter(([, item]) => item.started + transitionLimit > now)));
-      setTimedOut(true);
+      toast('部分实例的电源状态尚未确认，请查看 PVE 任务记录。', 'error');
     }, Math.max(0, deadline - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [transitions]);
+  }, [transitions, toast]);
 
   async function change(guest: Guest, action: Power | 'lock' | 'unlock', node = selected) {
     const key = guestKey(guest);
@@ -186,7 +188,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     if (pending.current.has(key) || (power && transitions[key])) return;
     pending.current.add(key);
     setSubmitting(new Set(pending.current));
-    setConfirm(undefined); setError(''); setNote('');
+    setConfirm(undefined); setError('');
     const endpoint = base + '/' + encodeURIComponent(node) + '/' + guest.kind + '/' + guest.vmid;
     try {
       if (power) {
@@ -194,18 +196,17 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
         if (!mounted.current) return;
         const transition = { action, node, status: guest.status, started: Date.now(), uptime: guest.uptime };
         setTransitions(current => ({ ...current, [key]: transition }));
-        setTimedOut(false);
-        setNote('PVE 已受理' + powerNames[action] + '请求');
+        toast('PVE 已受理' + powerNames[action] + '请求');
       } else {
         const { locked } = await api<{ locked: boolean }>(endpoint + '/lock', 'PUT', { locked: action === 'lock', confirmed: action === 'unlock' });
         if (!mounted.current) return;
         setSnapshot(current => current && current.node === node ? {
           node, data: { ...current.data, guests: current.data.guests.map(item => guestKey(item) === key ? { ...item, locked } : item) },
         } : current);
-        setNote((guest.name || guest.vmid) + (locked ? ' 已开启核心锁定' : ' 已解除核心锁定'));
+        toast((guest.name || guest.vmid) + (locked ? ' 已开启核心锁定' : ' 已解除核心锁定'));
         void refresh(selectedRef.current, !request.current.foreground);
       }
-    } catch (e) { if (mounted.current) setError(message(e)); }
+    } catch (e) { if (mounted.current) toast(message(e), 'error'); }
     finally {
       pending.current.delete(key);
       if (mounted.current) setSubmitting(new Set(pending.current));
@@ -220,34 +221,42 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     const transition = transitions[key];
     const sending = submitting.has(key);
     const busy = !!transition || sending;
+    const lockAction = guest.locked ? () => setConfirm({ node: selected, guest, action: 'unlock' }) : () => void change(guest, 'lock');
     return <div className="op-group">
       {busy ? <button className={'op-btn busy ' + (transition?.action === 'start' ? 'starting' : transition ? 'warn' : '')} disabled>
         <Spinner />{sending ? '提交中…' : transition && powerNames[transition.action] + '中'}
-      </button> : stopped && <button className="op-btn start" disabled={guest.locked} onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>}
-      {running && (!busy || transition?.action === 'reboot') && <>
-        {!busy && <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
-        <button className="op-btn" disabled={busy || guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'shutdown' })}>{guest.locked ? '关机（锁定）' : '关机'}</button>
-        <button className="op-btn danger danger-sep" disabled={busy || guest.locked} title={guest.locked ? lockTitle : undefined} onClick={() => setConfirm({ node: selected, guest, action: 'stop' })}>{guest.locked ? '强停（锁定）' : '强停'}</button>
-      </>}
-      <button className="op-btn" aria-pressed={guest.locked} disabled={sending} onClick={() => guest.locked ? setConfirm({ node: selected, guest, action: 'unlock' }) : void change(guest, 'lock')}>
-        {guest.locked ? '解除锁定' : '核心锁定'}
-      </button>
-      <button className="op-btn" onClick={() => setManagement({ node: selected, key })}>快照 / 备份</button>
+      </button> : stopped
+        ? <button className="op-btn start" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
+          onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>
+        : <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
+          onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
+      <OverflowMenu label={(guest.name || guest.vmid) + ' 更多操作'} items={[
+        ...(running ? [
+          { label: guest.locked ? '关机（锁定）' : '关机', disabled: busy || guest.locked, title: guest.locked ? lockTitle : undefined,
+            run: () => setConfirm({ node: selected, guest, action: 'shutdown' }) },
+          { label: guest.locked ? '强停（锁定）' : '强停', danger: true, disabled: busy || guest.locked, title: guest.locked ? lockTitle : undefined,
+            run: () => setConfirm({ node: selected, guest, action: 'stop' }) },
+        ] : []),
+        { label: guest.locked ? '解除锁定' : '核心锁定', disabled: sending, run: lockAction },
+        { label: '快照 / 备份', run: () => setManagement({ node: selected, key }) },
+      ]} />
     </div>;
   }
 
   return <>
     <header className="topbar">
       <div className="page-heading"><div><h1 className="page-h">PVE 虚拟化控制{service && ' · ' + service.name}
-        {host && <span className="auth-chip">{service?.auth_mode === 'token' ? 'Token' : 'Ticket'} 已连接</span>}
+        {host && <span className="auth-chip">已连接</span>}
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {service && <><button className="btn" onClick={() => edit(service)}>配置</button>
-          <button className="btn" aria-label="刷新状态" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
-            {syncing ? <><Spinner />同步中…</> : '刷新状态'}
-          </button></>}
+        {service && <><button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
+            {syncing && <Spinner />}刷新
+          </button>
+          <button className="btn" onClick={() => edit(service)}>配置</button>
+          {web && <a className="btn" href={web} target="_blank" rel="noreferrer">Web UI ↗</a>}
+        </>}
       </div>
     </header>
     {syncing && <div className="progress-track" aria-hidden="true"><div className="progress-bar" /></div>}
@@ -255,14 +264,12 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
       <button className="btn primary" onClick={add}>添加 PVE 服务</button></section> : <>
       <div className="node-controls">
         <label>宿主机节点<select value={selected} disabled={loading || !nodes.length} onChange={e => {
-          selectNode(e.target.value); setManagement(undefined); setSnapshot(undefined); setNote(''); void refresh(e.target.value);
+          selectNode(e.target.value); setManagement(undefined); setSnapshot(undefined); void refresh(e.target.value);
         }}>
           {!nodes.length && <option value="">暂无节点</option>}{nodes.map(n => <option key={n.node} value={n.node}>{n.node}{n.status === 'offline' ? ' · 离线' : ''}</option>)}
         </select></label>
       </div>
       {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
-      {note && <p className="status-note success mb-3" role="status">{note}</p>}
-      {timedOut && <p className="status-note warning mb-3" role="status">部分实例的电源状态尚未确认，请查看 PVE 任务记录。</p>}
       <div className="stats">
         <div className="stat"><p className="stat-k">宿主机状态 {selectedNode && <span className={'dot ' + (selectedNode.status === 'online' ? '' : 'offline')} />}</p>
           <p className="stat-v">{selectedNode ? selectedNode.node + (selectedNode.status === 'online' ? ' 在线' : selectedNode.status === 'offline' ? ' 离线' : ' · ' + selectedNode.status) : '—'}</p>
@@ -319,6 +326,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
         guest={selectedGuest} close={() => setManagement(undefined)} />}
     </>}
     <AuditLog entries={entries} />
+    <Toasts toasts={toasts} />
     {confirm && <Modal small title={confirm.action === 'unlock' ? '解除核心锁定' : '确认' + powerNames[confirm.action]}
       close={() => setConfirm(undefined)}>
       <div className="modal-body">

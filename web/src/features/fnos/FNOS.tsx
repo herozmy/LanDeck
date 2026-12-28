@@ -59,8 +59,6 @@ export function FNOS({ service, edit, onDirtyChange }: {
   const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
-  const [operationError, setOperationError] = useState('');
-  const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'storage' | 'docker' | 'compose' | 'images'>('storage');
   const [composeOpened, setComposeOpened] = useState(false);
@@ -128,7 +126,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
   async function change() {
     if (!confirm) return;
     const { containers: targets, action } = confirm;
-    setConfirm(undefined); setSheet(undefined); setOperationError(''); setNotice('');
+    setConfirm(undefined); setSheet(undefined);
     const skipped = targets.filter(c => c.locked && action !== 'lock' && action !== 'unlock');
     const runnable = targets.filter(c => !skipped.includes(c));
     let ok = 0; let uncertain = 0; const failed: string[] = [];
@@ -147,9 +145,9 @@ export function FNOS({ service, edit, onDirtyChange }: {
       : targets.length === 1 && uncertain === 1
         ? '重启结果待核实 · 刷新容器状态后再判断'
         : parts.join(' · ');
-    if (failed.length) { setOperationError(summary + '（' + failed.join('；') + '）'); toast(summary, 'error'); }
-    else if (uncertain) { setOperationError(summary); toast(summary, 'error'); }
-    else { setNotice(summary); toast(summary); }
+    const detail = failed.length ? '（' + failed.join('；') + '）' : '';
+    if (failed.length || uncertain) toast(summary + detail, 'error');
+    else toast(summary);
     setSelected(new Set());
     await Promise.all([refresh(), refreshAudit()]);
   }
@@ -223,21 +221,19 @@ export function FNOS({ service, edit, onDirtyChange }: {
         <h1 className="page-h">{service.name} <span className="auth-chip">fnOS</span>
           <span className={'badge ' + (error ? 'offline' : !data ? 'stopped' : '')} role="status">
             {loading ? <Spinner /> : <span className="dot" />}
-            {error ? 'WebSocket 连接失败' : data ? 'WebSocket 已连接' : '正在连接 WebSocket…'}
+            {error ? '连接失败' : data ? '已连接' : '正在连接…'}
           </span>
         </h1>
         <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
         {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
-        <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
+        <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新</button>
         <button className="btn" onClick={edit}>配置</button>
-        <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+        <a className="btn" href={service.url} target="_blank" rel="noreferrer">Web UI ↗</a>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
-    {operationError && <p className="status-note error mb-3" role="alert">{operationError}</p>}
-    {notice && <p className="status-note success mb-3" role="status">{notice}</p>}
     <section className="stats" aria-label="NAS 概况">
       <NASStat label="CPU" value={host?.cpu_usage == null ? '—' : percent(host.cpu_usage)}>
         {host?.cpu_usage != null && <Meter value={host.cpu_usage} label="CPU 使用率" color="green" />}

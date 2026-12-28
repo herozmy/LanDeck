@@ -5,6 +5,7 @@ import { Freshness, lockTitle, Meter, percent } from '../../shared/metrics';
 import { rosBytes, rosOnlineLeases, rosRate, rosTemperature, rosUsage, withROSTraffic } from './data';
 import { formatBytes } from '../../shared/format';
 import { Modal } from '../../shared/Modal';
+import { Toasts, useToasts } from '../../shared/ui';
 
 const tabs = ['接口与流量', 'DHCP 终端', '路由与策略', '诊断与日志'] as const;
 const firewallKinds = ['filter', 'nat', 'mangle'] as const;
@@ -64,7 +65,6 @@ export function ROS({ service, edit }: {
   const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
-  const [status, setStatus] = useState<{ error?: boolean; text: string }>();
   const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
   const [query, setQuery] = useState('');
   const [leaseFilter, setLeaseFilter] = useState('all');
@@ -74,6 +74,7 @@ export function ROS({ service, edit }: {
   const [target, setTarget] = useState('');
   const [count, setCount] = useState(3);
   const [pingRows, setPingRows] = useState<ROSRow[]>();
+  const { toasts, push: toast } = useToasts();
   const request = useRef<AbortController>(null);
   const trafficRequest = useRef<AbortController>(null);
   const path = rosPath(service.id);
@@ -125,12 +126,11 @@ export function ROS({ service, edit }: {
   async function submit(op: Operation) {
     if (pending) return;
     setPending(true);
-    setStatus(undefined);
     try {
       await api(path + op.path, op.method, op.comment === undefined ? op.body : { comment: op.comment });
-      setStatus({ text: op.title + '成功 · ' + op.target });
+      toast(op.title + '成功 · ' + op.target);
     } catch (e) {
-      setStatus({ error: true, text: message(e) });
+      toast(message(e), 'error');
     } finally {
       setOperation(undefined);
       await refresh();
@@ -142,12 +142,11 @@ export function ROS({ service, edit }: {
     e.preventDefault();
     if (pending) return;
     setPending(true);
-    setStatus(undefined);
     setPingRows(undefined);
     try {
       setPingRows(await api<ROSRow[]>(path + '/ping', 'POST', { target, count }));
     } catch (e) {
-      setStatus({ error: true, text: message(e) });
+      toast(message(e), 'error');
     } finally {
       await refresh();
       setPending(false);
@@ -194,13 +193,12 @@ export function ROS({ service, edit }: {
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
-        <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新状态</button>
+        <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新</button>
         <button className="btn" onClick={edit}>配置</button>
-        <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">打开 Web UI ↗</a>
+        <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">Web UI ↗</a>
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
-    {status && <p className={'status-note mb-3 ' + (status.error ? 'error' : 'success')} role={status.error ? 'alert' : 'status'}>{status.text}</p>}
     <section className="stats" aria-label="RouterOS 概况">
       <div className="stat"><p className="stat-k">CPU</p><p className="stat-v">{cpu !== undefined && Number.isFinite(cpu) ? percent(cpu) : '—'}</p>
         {cpu !== undefined && Number.isFinite(cpu) && <Meter value={cpu} label="CPU 使用率" color="green" />}
@@ -307,5 +305,6 @@ export function ROS({ service, edit }: {
         </div>
       </form>
     </Modal>}
+    <Toasts toasts={toasts} />
   </div>;
 }

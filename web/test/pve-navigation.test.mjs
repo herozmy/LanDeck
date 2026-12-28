@@ -231,7 +231,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.equal(shell.querySelectorAll('.overview-summary').length, 1);
   assert.ok(!document.querySelector('.health-bar, .system-freshness, .freshness, .stats'));
   assert.doesNotMatch(document.body.textContent, /服务巡检|更新于/);
-  assert.equal(shell.querySelector('.health-pill').textContent, '2 项待处理');
+  assert.equal(shell.querySelector('.health-pill').textContent, '全部正常');
   assert.match(shell.querySelector('.summary-metrics').textContent, /0 \/ 2 在线.*平均延迟.*0 核心锁定/);
   assert.deepEqual([...system().querySelectorAll('[role="meter"]')].map(node => node.getAttribute('aria-valuenow')), ['10', '25', '6']);
   assert.match(system().querySelector('.host-name').textContent, /landeck-test · 192\.168\.1\.20 · 运行 1 小时/);
@@ -328,9 +328,9 @@ test('summary exposes services waiting for their first probe', async t => {
   const pending = { ...testServices[0], id: 'pending', name: '待探活入口', probe: undefined };
   const { document } = fixture(t, '#/', { initialServices: [pending], initialPins: [pending.id] });
   await until(() => document.querySelector('.summary-metrics')?.textContent.includes('0 / 1 在线'), 'summary loaded');
-  assert.equal(document.querySelector('.health-pill').textContent.trim(), '1 项待处理');
-  document.querySelector('.health-pill').click();
-  await until(() => document.querySelector('dialog[open]')?.textContent.includes('待探活入口 · 待探活'), 'pending service listed');
+  assert.equal(document.querySelector('.health-pill').textContent.trim(), '全部正常');
+  assert.equal(document.querySelector('.summary-metrics span').getAttribute('title'), '1 项待探活');
+  assert.equal(document.querySelector('dialog[open]'), null);
 });
 
 test('mobile service cards show only the last 30 probes with status, time and latency', async t => {
@@ -383,7 +383,6 @@ test('hash navigation survives reload and browser history', async t => {
   button(await openNavigation(document, 'PVE'), '第一台').click();
   await until(() => document.querySelector('h1')?.textContent.includes('第一台'), 'selected service changed');
   assert.equal(window.location.hash, '#/pve/pve-1');
-
   window.history.back();
   await until(() => document.querySelector('h1')?.textContent.includes('第二台'), 'back restored selected service');
   window.history.back();
@@ -391,11 +390,15 @@ test('hash navigation survives reload and browser history', async t => {
   window.history.forward();
   await until(() => document.querySelector('h1')?.textContent.includes('第二台'), 'forward restored selected service');
 
+  button(document, 'LanDeck').click();
+  await until(() => window.location.hash === '#/' && document.querySelectorAll('.service-card').length === 2,
+    'brand returns to overview');
+
   const restored = fixture(t, '#/pve/pve-2');
   await until(() => restored.calls.some(call => call.url === '/api/services/pve-2/pve/nodes'), 'PVE service restored from URL');
   assert.ok(!restored.calls.some(call => call.url.startsWith('/api/services/pve-1/pve/')));
-  document.querySelector('.skip-link').click();
-  assert.equal(window.location.hash, '#/pve/pve-2');
+  restored.document.querySelector('.skip-link').click();
+  assert.equal(restored.window.location.hash, '#/pve/pve-2');
 });
 
 test('legacy group hashes return to the full overview and unknown PVE IDs fall back', async t => {
@@ -419,6 +422,7 @@ test('empty desktop and mobile navigation offer all adapters, search, add and se
   await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未添加模块', 'empty catalog loaded');
   const header = document.querySelector('.app-header');
   assert.equal(header.querySelector('.brand').textContent, 'LanDeck');
+  assert.equal(header.querySelector('.brand').tagName, 'BUTTON');
   assert.ok(header.querySelector('.brand .dot[aria-label=已连接]'));
   assert.equal(document.querySelector('aside, .sidebar, .sidebar-drawer'), null);
   assert.doesNotMatch(document.body.textContent, /服务操作/);
@@ -580,8 +584,9 @@ test('settings support independent native and touch service sorting', async t =>
 test('ordinary service search opens the same safe destination whether pinned or not', async t => {
   const wiki = { ...testServices[0], name: 'Wiki', adapter_type: 'none', url: 'https://wiki.invalid/home' };
   const remote = { ...wiki, id: 'remote', name: 'Remote', url: 'tcp://remote:22', external_url: 'https://remote.invalid' };
+  const tcpOnly = { ...wiki, id: 'tcp-only', name: 'TCP only', url: 'tcp://tcp-only:22', external_url: '' };
   const unsafe = { ...wiki, id: 'unsafe', name: 'Unsafe', url: 'javascript:alert(1)', external_url: 'https://name:pass@wiki.invalid' };
-  const { document, window } = fixture(t, '#/', { initialServices: [wiki, remote, unsafe], initialPins: [wiki.id, unsafe.id] });
+  const { document, window } = fixture(t, '#/', { initialServices: [wiki, remote, tcpOnly, unsafe], initialPins: [wiki.id, unsafe.id] });
   const opened = [];
   window.open = (...args) => opened.push(args);
   await until(() => document.querySelectorAll('.shortcut').length === 2, 'shortcuts ready');
@@ -597,6 +602,13 @@ test('ordinary service search opens the same safe destination whether pinned or 
     assert.equal(document.querySelector('dialog'), null);
     assert.equal(window.location.hash, '#/');
   }
+  button(document, '搜索').click();
+  await until(() => document.querySelector('.palette-input'), 'search opens for TCP-only service');
+  document.querySelectorAll('.palette-item');
+  [...document.querySelectorAll('.palette-item')].find(item =>
+    item.querySelector('.palette-label')?.textContent === tcpOnly.name)?.click();
+  await until(() => document.querySelector('.service-modal[open]'), 'TCP-only service opens editor');
+  assert.equal(document.querySelector('.service-modal input[required]').value, tcpOnly.name);
 });
 
 test('preferences use legacy storage only when the LanDeck keys are absent', async t => {
@@ -687,19 +699,24 @@ test('homepage layout saves columns, native and touch drag order, and unpins wit
 });
 
 test('start and shutdown synchronize per instance and return to normal polling', async t => {
-  const app = fixture(t, '#/pve/pve-1');
+  const pveWithExternalWeb = { ...testServices[0], url: 'tcp://pve.invalid:8006', external_url: 'https://pve-web.invalid' };
+  const app = fixture(t, '#/pve/pve-1', { initialServices: [pveWithExternalWeb, testServices[1]] });
   const { document, guests, intervals } = app;
   await until(() => document.querySelector('tbody tr'), 'initial instance list');
+  assert.deepEqual([...document.querySelector('.topbar .actions').children].map(item => item.textContent.trim()), ['刷新', '配置', 'Web UI ↗']);
+  assert.equal(document.querySelector('.topbar .actions a')?.getAttribute('href'), 'https://pve-web.invalid/');
   button(row(document, 'Media'), '开机').click();
   await until(() => row(document, 'Media').querySelector('.badge.starting'), 'start badge');
   assert.equal(row(document, 'Media').querySelector('.badge').textContent, '开机中…');
   assert.ok(document.querySelector('.vm-card.card-transition .badge.starting'));
   assert.equal(document.querySelector('.sync-chip').textContent, '正在同步电源状态 (1.5s)');
   assert.ok(document.querySelector('.progress-track .progress-bar'));
-  assert.equal(button(row(document, 'Router'), '关机').disabled, false);
+  button(row(document, 'Router'), 'Router 更多操作').click();
+  await until(() => document.querySelector('.overflow-item'), 'Router overflow menu opened');
+  assert.equal(button(document, '关机').disabled, false);
   assert.equal(document.querySelector('.node-controls select').disabled, false);
 
-  button(row(document, 'Router'), '关机').click();
+  button(document, '关机').click();
   await until(() => document.querySelector('dialog[open]'), 'shutdown confirmation');
   button(document.querySelector('dialog'), '确认操作').click();
   await until(() => row(document, 'Router').querySelector('.badge.stopping'), 'shutdown badge');
@@ -744,13 +761,13 @@ test('reboot checks uptime and an unconfirmed transition expires within 30 secon
   await until(() => !document.querySelector('.sync-chip'), 'reboot observed via uptime reset');
 
   button(row(document, 'Media'), '开机').click();
-  await until(() => deadlines.size === 1 && !!document.querySelector('.badge.starting'), 'transition deadline scheduled');
-  const deadline = [...deadlines.values()][0];
+  await until(() => [...deadlines.values()].some(item => item.ms > 29_000) && !!document.querySelector('.badge.starting'), 'transition deadline scheduled');
+  const deadline = [...deadlines.values()].find(item => item.ms > 29_000);
   assert.ok(deadline.ms <= 30_000 && deadline.ms > 29_000);
   deadline.callback();
   await until(() => !document.querySelector('.sync-chip') && ![...intervals.values()].some(timer => timer.ms === 1_500), 'timeout returned to normal polling');
   assert.equal(row(document, 'Media').querySelector('.badge').textContent, '已停止');
-  assert.match(document.querySelector('.status-note.warning').textContent, /尚未确认/);
+  assert.match(document.querySelector('.toast.error').textContent, /尚未确认/);
 });
 
 test('snapshot and vzdump controls enforce confirmations, refresh results and poll live task logs', async t => {
@@ -807,8 +824,10 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   const dialog = () => document.querySelector('dialog[open]');
   const callsFor = (method, ending) => calls.filter(call => call.method === method && call.url.endsWith(ending));
   await until(() => document.querySelector('.vm-card .vm-name')?.textContent.includes('核心锁定'), 'locked guest is rendered');
-  assert.ok(button(row(document, 'Router'), '快照 / 备份'));
-  button(document.querySelector('.vm-card'), '快照 / 备份').click();
+  button(row(document, 'Router'), 'Router 更多操作').click();
+  await until(() => document.querySelector('.overflow-item'), 'Router overflow menu opened');
+  assert.ok(button(document, '快照 / 备份'));
+  button(document, '快照 / 备份').click();
   await until(() => dialog()?.querySelectorAll('.pve-snapshot').length === 3, 'snapshots loaded in mobile entry modal');
   assert.ok(dialog().classList.contains('service-modal'));
   assert.match(dialog().textContent, /当前状态/);
@@ -897,7 +916,9 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   assert.deepEqual(JSON.parse(callsFor('DELETE', '/backups')[0].body), { storage: 'local', volid, confirmed: true });
   button(document, '实例与快照').click();
   await until(() => document.querySelector('.vm-cards'), 'instance view restored');
-  button(row(document, 'Media'), '快照 / 备份').click();
+  button(row(document, 'Media'), 'Media 更多操作').click();
+  await until(() => document.querySelector('.overflow-item'), 'Media overflow menu opened');
+  button(document, '快照 / 备份').click();
   await until(() => dialog()?.textContent.includes('LXC 101'), 'LXC modal opens from table entry');
   assert.ok(!dialog().querySelector('input[name=vmstate]'));
 });
@@ -1205,7 +1226,7 @@ test('fnOS Compose edits, saves and confirms deployment while preserving tab dra
       if (url.endsWith('/compose/demo')) return { data: { content: source, revision: 'old' } };
       assert.fail(url);
     } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   const panel = document.querySelector('.fnos-panel');
   button(panel, 'Docker Compose').click();
   await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
@@ -1316,7 +1337,7 @@ test('fnOS Compose controls the entire project with confirmation and async task 
       if (url.endsWith('/compose/demo')) return { data: { content: 'services:\n  web:\n    image: nginx:alpine\n', revision: 'rev' } };
       assert.fail(url);
     } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('.fnos-panel'), 'Docker Compose').click();
   await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
   const select = document.querySelector('.fnos-compose select');
@@ -1351,7 +1372,7 @@ test('fnOS Compose pulls unique project images from the saved revision', async t
       if (url.endsWith('/compose/demo')) return { data: { content: source, revision: 'current-revision' } };
       assert.fail(url);
     } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('.fnos-panel'), 'Docker Compose').click();
   await until(() => document.querySelector('.fnos-compose select')?.options.length === 2, 'project list ready');
   const select = document.querySelector('.fnos-compose select');
@@ -1376,7 +1397,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
       if (url.endsWith('/power')) return { data: { status: 'accepted' }, status: 202 };
       assert.fail(url);
     } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'dashboard connected');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'dashboard connected');
   const panel = document.querySelector('.fnos-panel');
   assert.ok(![...panel.querySelectorAll('.topbar button')].some(node => node.textContent === '删除'), 'no delete button in fnOS header');
   assert.match(panel.querySelector('.page-sub').textContent, /nas.invalid:5666 · 1.2.1000 · nas.local/);
@@ -2383,7 +2404,7 @@ test('fnOS image management filters, searches, confirms stop and protects deleti
     }
     assert.fail(url);
   } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
   const panel = () => document.querySelector('.fnos-images');
   const rows = () => panel()?.querySelectorAll('tbody tr') ?? [];
@@ -2449,7 +2470,7 @@ test('fnOS lock set through one service blocks image and Compose upgrades throug
   } });
   const dialog = () => document.querySelector('dialog[open]');
   const openContainers = async () => {
-    await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+    await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
     button(document.querySelector('.fnos-panel'), 'Docker 容器').click();
     await until(() => document.querySelector('.fnos-docker tbody tr'), 'containers loaded');
     return row(document, worker.name);
@@ -2505,7 +2526,7 @@ test('fnOS image removal and prune require confirmation and refresh after succes
     if (url.endsWith('/prune')) { assert.deepEqual(payload, { confirmed: true }); return { data: { status: 'ok' } }; }
     assert.fail(url);
   } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
   assert.match(document.querySelector('.fnos-panel').textContent, /清理未使用镜像/);
   const panel = () => document.querySelector('.fnos-images');
@@ -2570,7 +2591,7 @@ test('fnOS image prune failure refreshes the list and shows the mapped Docker er
     }
     assert.fail(url);
   } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
   const panel = () => document.querySelector('.fnos-images');
   await until(() => panel()?.querySelectorAll('tbody tr').length === 2, 'initial images');
@@ -2606,7 +2627,7 @@ test('fnOS Compose directory picker browses, rejects existing Compose and create
     }
     assert.fail(url);
   } });
-  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('WebSocket 已连接'), 'NAS ready');
+  await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker Compose').click();
   await until(() => document.querySelector('.compose-directory-field'), 'new Compose');
   button(document.querySelector('.fnos-compose'), '浏览目录…').click();

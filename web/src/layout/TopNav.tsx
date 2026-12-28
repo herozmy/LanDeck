@@ -54,9 +54,10 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
   const connection = error ? '服务列表刷新失败' : loaded ? '已连接' : '正在连接';
   return <header className="app-header">
     <div className="nav-inner">
-      <div className={'brand' + (error ? ' offline' : loaded ? '' : ' stopped')}>
+      <button type="button" className={'brand' + (error ? ' offline' : loaded ? '' : ' stopped')}
+        title="返回总览" onClick={() => select(browse)}>
         <span className="dot" role="img" aria-label={connection} title={connection} />LanDeck
-      </div>
+      </button>
       <nav className="nav-tabs" aria-label="主导航" ref={nav}>
         {mobile ? <>
           <button className="nav-current" aria-expanded={menu === 'all'} aria-controls={menu === 'all' ? menuID : undefined}

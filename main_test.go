@@ -50,7 +50,7 @@ func TestEmbeddedFrontend(t *testing.T) {
 		`name="apple-mobile-web-app-capable" content="yes"`,
 		`name="apple-mobile-web-app-title" content="LanDeck"`,
 		`name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f8"`,
-		`name="theme-color" media="(prefers-color-scheme: dark)" content="#0b101b"`,
+		`name="theme-color" media="(prefers-color-scheme: dark)" content="#08090c"`,
 	} {
 		if !strings.Contains(html.Body.String(), want) {
 			t.Fatalf("homepage is missing %s", want)

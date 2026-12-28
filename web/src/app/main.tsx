@@ -292,6 +292,7 @@ function App() {
     if (service.adapter_type === 'ros') return openROS(service.id);
     const { primary } = serviceLinks(service);
     if (primary) window.open(primary, '_blank', 'noopener,noreferrer');
+    else setForm(service);
   }
   function add(adapter: Service['adapter_type'] = 'none') {
     setForm({ ...blank, adapter_type: adapter, auth_mode: adapter === 'fnos' || adapter === 'ros' ? 'password' : 'token' });
@@ -340,10 +341,10 @@ function App() {
 
   const themeLabel = dark ? '切换为浅色主题' : '切换为深色主题';
   const paletteItems: PaletteItem[] = [
-    ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary)
-      .map(service => ({ id: 'service-' + service.id, label: service.name,
+    ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary ||
+      !service.url.trim() || /^tcp:/i.test(service.url.trim())).map(service => ({ id: 'service-' + service.id, label: service.name,
       hint: service.adapter_type === 'pve' ? 'PVE 服务' : service.adapter_type === 'fnos' ? '飞牛 NAS'
-        : service.adapter_type === 'ros' ? 'RouterOS' : '服务',
+        : service.adapter_type === 'ros' ? 'RouterOS' : serviceLinks(service).primary ? '服务' : '编辑服务',
       group: '服务', run: () => openService(service) })),
     ...paletteObjects,
     { id: 'cmd-overview', label: '回到服务总览', hint: '命令', group: '命令', run: browse },
