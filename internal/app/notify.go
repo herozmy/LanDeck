@@ -147,9 +147,9 @@ func (a *app) deliverTelegramNotification(notification *telegramNotification) {
 	var err error
 	switch notification.kind {
 	case "offline":
-		err = client.sendMessage(a.ctx, notification.chatID, offlineTelegramMessage(notification))
+		err = client.sendHTML(a.ctx, notification.chatID, offlineTelegramMessage(notification))
 	case "recovery":
-		err = client.sendMessage(a.ctx, notification.chatID, recoveryTelegramMessage(notification))
+		err = client.sendHTML(a.ctx, notification.chatID, recoveryTelegramMessage(notification))
 	default:
 		err = errors.New("Telegram 通知类型无效")
 	}
@@ -176,15 +176,15 @@ func (a *app) deliverTelegramNotification(notification *telegramNotification) {
 	}
 }
 
-func offlineTelegramMessage(notification *telegramNotification) string {
-	return fmt.Sprintf("🚨 服务离线\n服务：%s\n连续失败：%d 次\n时间：%s", notification.serviceName,
-		notification.failures, notification.recoveredAt.Local().Format("2006-01-02 15:04:05"))
+func offlineTelegramMessage(n *telegramNotification) string {
+	return fmt.Sprintf("🚨 <b>LanDeck · 服务离线</b>\n\n• 服务：<b>%s</b>\n• 连续失败：%s\n• 时间：%s",
+		tgEsc(n.serviceName), tgCode(fmt.Sprintf("%d 次", n.failures)), tgCode(n.recoveredAt.Local().Format(time.DateTime)))
 }
 
-func recoveryTelegramMessage(notification *telegramNotification) string {
-	return fmt.Sprintf("✅ 服务恢复\n服务：%s\n中断时长：%s\n当前延迟：%d ms\n时间：%s", notification.serviceName,
-		humanDuration(notification.recoveredAt.Sub(notification.downSince)), notification.latencyMS,
-		notification.recoveredAt.Local().Format("2006-01-02 15:04:05"))
+func recoveryTelegramMessage(n *telegramNotification) string {
+	return fmt.Sprintf("✅ <b>LanDeck · 服务恢复</b>\n\n• 服务：<b>%s</b>\n• 中断时长：%s\n• 当前延迟：%s\n• 时间：%s",
+		tgEsc(n.serviceName), tgCode(humanDuration(n.recoveredAt.Sub(n.downSince))),
+		tgCode(fmt.Sprintf("%d ms", n.latencyMS)), tgCode(n.recoveredAt.Local().Format(time.DateTime)))
 }
 
 func humanDuration(duration time.Duration) string {
@@ -213,7 +213,8 @@ func safeTelegramError(err error, token string) string {
 }
 
 func (a *app) sendTelegramTest(ctx context.Context, config telegramConfig, token string) error {
-	return a.telegramClient(token, config.APIBase).sendMessage(ctx, config.ChatID, "🔔 LanDeck Telegram 测试消息\n发送时间："+time.Now().Local().Format("2006-01-02 15:04:05"))
+	text := "🔔 <b>LanDeck · Telegram 测试</b>\n\n通知通道连接正常\n• 发送时间：" + tgCode(time.Now().Local().Format(time.DateTime))
+	return a.telegramClient(token, config.APIBase).sendHTML(ctx, config.ChatID, text)
 }
 
 func (a *app) telegramClient(token, apiBase string) *telegramClient {

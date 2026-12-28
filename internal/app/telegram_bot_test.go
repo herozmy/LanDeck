@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -98,9 +99,44 @@ type botReply struct {
 	ChatID     string `json:"chat_id"`
 	CallbackID string `json:"callback_query_id"`
 	Text       string `json:"text"`
-	Markup     struct {
+	ParseMode  string `json:"parse_mode"`
+	Preview    struct {
+		Disabled bool `json:"is_disabled"`
+	} `json:"link_preview_options"`
+	Markup struct {
 		Buttons [][]telegramButton `json:"inline_keyboard"`
 	} `json:"reply_markup"`
+}
+
+// Check the complete request, not just a few expected substrings in the template.
+func checkTelegramHTML(t *testing.T, reply botReply) {
+	t.Helper()
+	if reply.ParseMode != "HTML" || !reply.Preview.Disabled {
+		t.Error("expected HTML with link previews disabled")
+	}
+	if !utf8.ValidString(reply.Text) || len(utf16.Encode([]rune(reply.Text))) > 4096 {
+		t.Error("invalid Telegram message length or encoding")
+	}
+	dec := xml.NewDecoder(strings.NewReader(reply.Text))
+	for {
+		token, err := dec.Token()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Errorf("invalid Telegram HTML: %v", err)
+			return
+		}
+		switch tag := token.(type) {
+		case xml.StartElement:
+			if tag.Name.Space != "" || len(tag.Attr) != 0 || !slices.Contains([]string{"b", "i", "code"}, tag.Name.Local) {
+				t.Errorf("unexpected Telegram tag: %v", tag)
+			}
+		case xml.EndElement, xml.CharData:
+		default:
+			t.Error("unexpected markup in Telegram message")
+		}
+	}
 }
 
 type botFixture struct {
@@ -126,11 +162,12 @@ func newBotFixture(t *testing.T, control bool) *botFixture {
 		}
 		switch r.URL.Path {
 		case "/bot" + botTestToken + "/sendMessage":
+			checkTelegramHTML(t, reply)
 			if reply.ChatID != "-100123" || reply.Text == "" {
 				t.Fatal("incorrect message destination or text")
 			}
 		case "/bot" + botTestToken + "/answerCallbackQuery":
-			if reply.CallbackID != "click" {
+			if reply.CallbackID != "click" || reply.ParseMode != "" {
 				t.Fatal("incorrect callback ID")
 			}
 		default:
@@ -183,7 +220,8 @@ func (f *botFixture) command(text string, want ...string) botReply {
 
 func (f *botFixture) prompt(text string) string {
 	f.t.Helper()
-	buttons := f.command(text, "60 秒").Markup.Buttons
+	buttons := f.command(text, "⚠️ <b>确认执行操作</b>", "• 目标：<b>", "• 动作：<code>"+strings.Fields(text)[1]+"</code>",
+		"<i>60 秒内有效 · 仅发起人可操作</i>").Markup.Buttons
 	if len(buttons) != 1 || len(buttons[0]) != 2 || buttons[0][0].Text != "✅ 确认执行" || buttons[0][1].Text != "❌ 取消" {
 		f.t.Fatal("missing inline confirmation")
 	}
@@ -211,7 +249,7 @@ func (f *botFixture) lastAudit() Audit {
 func TestTelegramBotAuthorizationAndProbe(t *testing.T) {
 	f := newBotFixture(t, false)
 	a := f.bot.a
-	f.add(sample("主页", "https://up.invalid"))
+	f.add(sample("主页<&>\n</b>", "https://up.invalid"))
 	f.add(sample("离线设备", "https://down.invalid"))
 	disabled := sample("手动服务", "https://ignored.invalid")
 	disabled.ProbeType = "none"
@@ -239,15 +277,16 @@ func TestTelegramBotAuthorizationAndProbe(t *testing.T) {
 	callback.Callback.Message = nil
 	f.expect(callback)
 	f.command("ordinary chat")
-	f.command("/start", "/status", "/help", "未启用")
-	f.command("/help", "/probe", "/pve", "/nas", "/ros", "未启用")
+	f.command("/start", "🤖 <b>LanDeck Bot 命令</b>", "<code>/status</code>", "<code>/help</code>", "远程控制：🔒 未启用")
+	f.command("/help", "<code>/probe</code>", "/pve", "/nas", "/ros", "核心锁", "60 秒")
 	f.command("/pve_power shutdown 100", "未启用远程控制")
 	f.command("/nas_docker start web", "未启用远程控制")
-	f.command("/status", "主页：尚未探活", "手动服务：未启用探活")
+	const home = "<b>主页&lt;&amp;&gt; &lt;/b&gt;</b>"
+	f.command("/status", "📡 <b>服务状态</b>", "⚪ "+home, "尚未探活", "⚪ <b>手动服务</b>", "未启用探活")
 	if probes.Load() != 0 {
 		t.Fatal("unexpected upstream request")
 	}
-	f.command("/probe", "在线 1", "离线 1", "主页：在线", "离线设备：离线", " ms")
+	f.command("/probe", "<code>在线 1 · 离线 1 · 共 3</code>", "🟢 "+home, "🔴 <b>离线设备</b>", " ms</code>")
 	f.command("/status", "在线 1", "离线 1", " ms")
 	after, err := os.Stat(a.store.path)
 	if probes.Load() != 2 || err != nil || !os.SameFile(before, after) {
@@ -257,12 +296,57 @@ func TestTelegramBotAuthorizationAndProbe(t *testing.T) {
 
 func TestTelegramBotLengthLimit(t *testing.T) {
 	for _, text := range []string{strings.Repeat("兰", 4096), strings.Repeat("💡", 2048)} {
-		if telegramMessageText(text) != text {
+		if got, isHTML := telegramMessageText(text, true); got != text || !isHTML {
 			t.Fatal("truncated valid text")
 		}
-		out := telegramMessageText(text + "界")
-		if !utf8.ValidString(out) || len(utf16.Encode([]rune(out))) > 4096 || !strings.Contains(out, "已截断") {
+		out, isHTML := telegramMessageText(text+"界", true)
+		if isHTML || !utf8.ValidString(out) || len(utf16.Encode([]rune(out))) > 4096 || !strings.Contains(out, "已截断") {
 			t.Fatal("invalid truncated message")
+		}
+	}
+}
+
+func TestTelegramHTMLTruncation(t *testing.T) {
+	client := newTelegramClient(botTestToken, "https://bot.invalid")
+	send := func(text string) botReply {
+		t.Helper()
+		var reply botReply
+		client.http = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+			if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprint(w, `{"ok":true}`)
+		})
+		if err := client.sendHTML(t.Context(), "42", text); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	const suffix = "\n<i>…（内容过长，已截断）</i>"
+	const line = "🟢 <b>服务 &amp; &lt;NAS&gt;</b> <code>42 ms</code>\n"
+	reply := send(strings.Repeat(line, 150))
+	checkTelegramHTML(t, reply)
+	prefix, ok := strings.CutSuffix(reply.Text, suffix)
+	if !ok || !strings.HasPrefix(prefix, line) || strings.ReplaceAll(prefix+"\n", line, "") != "" {
+		t.Fatal("truncation did not preserve complete lines")
+	}
+	reply = send("<b>标题</b>\n<code>首行\n" + strings.Repeat("💡", 2040) + "</code>")
+	checkTelegramHTML(t, reply)
+	if reply.Text != "<b>标题</b>"+suffix {
+		t.Fatal("truncation cut inside a multiline tag")
+	}
+	reply = send("<b>" + tgEsc("<i>&amp;"+botTestToken+strings.Repeat("💡", 2500)) + "</b>")
+	if reply.ParseMode != "" || !reply.Preview.Disabled || !strings.HasPrefix(reply.Text, "<i>&amp;[已隐藏]💡") ||
+		!strings.HasSuffix(reply.Text, "\n…（内容过长，已截断）") || !utf8.ValidString(reply.Text) || len(utf16.Encode([]rune(reply.Text))) > 4096 {
+		t.Fatal("invalid plain-text fallback or double entity decoding")
+	}
+}
+
+func TestTelegramDockerShortID(t *testing.T) {
+	for _, id := range []string{"", "abc", "123456789012", "123456789012abcd"} {
+		d := telegramDevice{target: powerTarget{kind: "docker", id: id}, name: "web"}
+		if d.label() != "Docker web ("+id[:min(12, len(id))]+")" {
+			t.Errorf("incorrect Docker label for %q", id)
 		}
 	}
 }
@@ -293,7 +377,7 @@ func (f *botFixture) pve() (Service, *[]string) {
 		case "/api2/json/nodes/node1/status":
 			data = `{"cpu":0.25,"memory":{"used":1073741824,"total":2147483648},"rootfs":{"used":10,"total":20}}`
 		case "/api2/json/nodes/node1/qemu":
-			data = `[{"vmid":100,"name":"router test-token-secret ` + botTestToken + `","status":"running"}]`
+			data = `[{"vmid":100,"name":"router <vm>& test-token-secret ` + botTestToken + `","status":"running"}]`
 		case "/api2/json/nodes/node1/lxc":
 			data = `[{"vmid":101,"name":"media","status":"stopped"}]`
 		default:
@@ -304,11 +388,36 @@ func (f *botFixture) pve() (Service, *[]string) {
 	return f.add(pveSample("token")), &posts
 }
 
+func TestTelegramBotRejectsTruncatedConfirmation(t *testing.T) {
+	f := newBotFixture(t, true)
+	f.add(pveSample("token"))
+	f.bot.a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected upstream mutation")
+		}
+		switch r.URL.Path {
+		case "/api2/json/nodes":
+			fmt.Fprint(w, `{"data":[{"node":"node1","status":"online"}]}`)
+		case "/api2/json/nodes/node1/qemu":
+			fmt.Fprintf(w, `{"data":[{"vmid":100,"name":"%s"}]}`, strings.Repeat("💡", 2048))
+		case "/api2/json/nodes/node1/lxc":
+			fmt.Fprint(w, `{"data":[]}`)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+	})
+	reply := f.command("/pve_power stop 100", "⛔ 确认信息过长", "未执行")
+	if len(f.replies) != 1 || len(reply.Markup.Buttons) != 0 || len(f.bot.pending) != 0 {
+		t.Fatal("issued confirmation with incomplete target or action")
+	}
+}
+
 func TestTelegramBotPVEControl(t *testing.T) {
 	f := newBotFixture(t, true)
 	rec, posts := f.pve()
 	h := f.bot.a.routes(nil)
-	f.command("/help", "已启用", "/pve_power", "/nas_docker")
+	f.command("/help", "远程控制：✅ 已启用", "<code>/pve_power</code>", "<code>/nas_docker</code>", "&lt;VMID&gt;")
+	f.command("/pve_power", "<code>/pve_power &lt;start|shutdown|reboot|stop&gt; &lt;VMID&gt;</code>")
 	for _, bad := range []string{"/pve_power", "/pve_power delete 100", "/pve_power start ../100", "/pve_power stop 0100", "/pve_power reboot 100 extra", "/nas_docker kill web"} {
 		f.command(bad, "用法")
 	}
@@ -317,7 +426,8 @@ func TestTelegramBotPVEControl(t *testing.T) {
 		request(t, h, "PUT", "/api/services/"+rec.ID+"/pve/nodes/node1/qemu/100/lock", map[string]bool{"locked": on, "confirmed": true}, 200)
 	}
 	lock(true)
-	f.command("/pve", "node1", "CPU 25.0%", "内存 1.0/2.0 GiB", "VM 100 router", "running 🔒", "LXC 101 media", "stopped")
+	f.command("/pve", "🖥 PVE · <b>PVE</b>", "<code>node1 · online</code>", "<code>CPU 25.0%", "内存 1.0/2.0 GiB",
+		"🟢 node1 · VM 100 router &lt;vm&gt;&amp; [已隐藏] [已隐藏]", "running 🔒", "🔴 node1 · LXC 101 media", "stopped")
 	f.command("/pve_power stop 100", "已锁定")
 	if len(f.bot.pending) != 0 {
 		t.Fatal("issued confirmation for locked guest")
@@ -334,7 +444,7 @@ func TestTelegramBotPVEControl(t *testing.T) {
 		t.Fatal("unauthorized callback consumed token")
 	}
 	lock(true)
-	f.expect(botClick("confirm:"+token), "核心锁定已拦截")
+	f.expect(botClick("confirm:"+token), "⛔ <b>核心锁定已拦截</b>")
 	if f.lastAudit().Result != "核心锁定已拦截" {
 		t.Fatal("lock not rechecked at confirmation")
 	}
@@ -354,7 +464,7 @@ func TestTelegramBotPVEControl(t *testing.T) {
 	if len(*posts) != 0 {
 		t.Fatal("mutated before confirmation")
 	}
-	f.expect(botClick("confirm:"+token), "PVE 已受理")
+	f.expect(botClick("confirm:"+token), "✅ <b>PVE 已受理</b>", "• 动作：<code>start</code>")
 	f.expect(botClick("confirm:"+token), "已处理")
 	if !slices.Equal(*posts, []string{"/api2/json/nodes/node1/lxc/101/status/start"}) {
 		t.Fatalf("upstream mutations: %v", *posts)
@@ -363,7 +473,7 @@ func TestTelegramBotPVEControl(t *testing.T) {
 		t.Fatalf("audit: %+v", entry)
 	}
 	token = f.prompt("/pve_power stop 100")
-	f.expect(botClick("confirm:"+token), "操作失败")
+	f.expect(botClick("confirm:"+token), "❌ <b>操作失败", "router &lt;vm&gt;&amp;")
 	if entry := f.lastAudit(); !strings.Contains(entry.Result, "失败") || strings.Contains(entry.Result, "secret") {
 		t.Fatal("missing sanitized error audit")
 	}
@@ -419,7 +529,7 @@ func TestTelegramBotNASControl(t *testing.T) {
 	var ambiguous atomic.Bool
 	mock := &mockFNOS{key: key, rpc: func(method string, _ map[string]any) []map[string]any {
 		if method == "appcgi.dockermgr.containerList" && ambiguous.Load() {
-			return []map[string]any{{"result": "succ", "rsp": []map[string]any{{"Id": mockDockerID, "Names": []string{"/web"}}, {"Id": mockDockerID[:63] + "b", "Names": []string{"/another"}}}}}
+			return []map[string]any{{"result": "succ", "rsp": []map[string]any{{"Id": mockDockerID, "Names": []string{"/web"}}, {"Id": mockDockerID[:63] + "b", "Names": []string{"/another</b>& nas-password +&= 012345"}}}}}
 		}
 		return nil
 	}}
@@ -432,16 +542,17 @@ func TestTelegramBotNASControl(t *testing.T) {
 		request(t, a.routes(nil), "PUT", "/api/services/"+rec.ID+"/fnos/containers/"+mockDockerID+"/lock", map[string]bool{"locked": on, "confirmed": true}, 200)
 	}
 	lock(true)
-	f.command("/nas", "nas.local", "CPU 12.5%", "55.0°C", "存储池 /vol1", "raid1", "degraded", "Docker web", "running 🔒")
+	f.command("/nas", "💾 飞牛 NAS · <b>飞牛 NAS</b>", "nas.local", "<code>CPU 12.5% · 55.0°C</code>", "<code>存储池 /vol1", "raid1", "degraded", "🟢 Docker web", "running 🔒")
 	f.command("/nas_docker stop web", "已锁定")
 	f.command("/nas_docker start aaaaaa", "已锁定")
 	lock(false)
 	ambiguous.Store(true)
+	f.command("/nas", "⚪ Docker another&lt;/b&gt;&amp; [已隐藏] [已隐藏]")
 	f.command("/nas_docker restart aaaaaa", "歧义")
 	ambiguous.Store(false)
 	token := f.prompt("/nas_docker stop web")
 	lock(true)
-	f.expect(botClick("confirm:"+token), "核心锁定已拦截")
+	f.expect(botClick("confirm:"+token), "⛔ <b>核心锁定已拦截</b>")
 	lock(false)
 	token = f.prompt("/nas_docker restart aaaaaa")
 	f.expect(botClick("confirm:"+token), "飞牛已受理")
@@ -467,23 +578,33 @@ func TestTelegramBotROS(t *testing.T) {
 	f.bot.a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/rest/system/resource":
-			fmt.Fprint(w, `{"version":"7.19","uptime":"2d","cpu-load":"18"}`)
+			fmt.Fprint(w, `{"version":"7.19<&>","uptime":"2d","cpu-load":"18","total-memory":"2147483648","free-memory":"1073741824"}`)
 		case "/rest/system/routerboard":
 			fmt.Fprint(w, `{"model":"RB5009"}`)
 		case "/rest/system/identity":
 			fmt.Fprint(w, `{"name":"Gateway Router-Secret /+PASS"}`)
 		case "/rest/system/health":
-			fmt.Fprint(w, `[]`)
+			fmt.Fprint(w, `[{"name":"cpu-temperature","value":"48"}]`)
 		case "/rest/interface":
-			fmt.Fprint(w, `[{"name":"wan","running":"true","rx-byte":"50","tx-byte":"60"},{"name":"lan","running":"false","rx-byte":"5","tx-byte":"6"}]`)
+			fmt.Fprint(w, `[{".id":"*1","name":"wan","running":"true","rx-byte":"50","tx-byte":"60"},{"name":"lan","running":"false","rx-byte":"5","tx-byte":"6"},{"name":"aux<&>","disabled":"true","rx-byte":"0","tx-byte":"0"}]`)
 		case "/rest/interface/monitor-traffic":
 			fmt.Fprint(w, `[{"name":"wan","rx-bits-per-second":"500","tx-bits-per-second":"600"}]`)
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 	})
-	f.add(rosSample("https://router.invalid"))
-	f.command("/ros", "RouterOS 7.19", "Gateway", "RB5009", "CPU 18%", "2d", "wan · 运行中", "↓500 ↑600 bit/s", "lan · 断开", "累计 ↓5 ↑6 B")
+	in := rosSample("https://router.invalid")
+	in.Username = "code" // Redaction must not change <code> tags.
+	in.Name += " <code>"
+	rec := f.add(in)
+	if err := f.bot.a.store.update(func(st *state) error {
+		st.Locks[rosLockKey(st.Services[rec.ID], "interface", "*1")] = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.command("/ros", "🌐 RouterOS · <b>Edge router &lt;[已隐藏]&gt;</b>", "7.19&lt;&amp;&gt;", "Gateway", "RB5009", "<code>CPU 18% · 48°C · 运行 2d</code>",
+		"<code>内存 1.0/2.0 GiB", "🟢 wan · 运行中 🔒", "<code>↓500 ↑600 bit/s</code>", "🔴 lan · 断开", "累计 ↓5 ↑6 B", "⚪ aux&lt;&amp;&gt; · 已禁用")
 }
 
 func TestWatchTelegramReloadAndCancel(t *testing.T) {

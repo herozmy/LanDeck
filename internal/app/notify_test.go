@@ -73,11 +73,12 @@ func TestTelegramClientSendMessageAndRedactsErrors(t *testing.T) {
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Errorf("content type = %q", got)
 		}
-		var body map[string]string
+		var body botReply
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if body["chat_id"] != "-100123" || body["text"] != "hello" {
+		checkTelegramHTML(t, body)
+		if body.ChatID != "-100123" || body.Text != "<b>hello [已隐藏]</b>" {
 			t.Errorf("body = %#v", body)
 		}
 		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":1}}`)
@@ -86,7 +87,7 @@ func TestTelegramClientSendMessageAndRedactsErrors(t *testing.T) {
 
 	client := newTelegramClient(token, base+"/")
 	client.http = clientHTTP
-	if err := client.sendMessage(context.Background(), "-100123", "hello"); err != nil {
+	if err := client.sendHTML(context.Background(), "-100123", "<b>hello "+token+"</b>"); err != nil {
 		t.Fatal(err)
 	}
 	if requests.Load() != 1 {
@@ -100,7 +101,7 @@ func TestTelegramClientSendMessageAndRedactsErrors(t *testing.T) {
 	defer closeFailure()
 	failureClient := newTelegramClient(token, failureBase)
 	failureClient.http = failureHTTP
-	err := failureClient.sendMessage(context.Background(), "-100123", "hello")
+	err := failureClient.sendHTML(context.Background(), "-100123", "hello")
 	if err == nil || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), failureBase) {
 		t.Fatalf("unsafe error: %v", err)
 	}
@@ -141,7 +142,7 @@ func TestTelegramClientRejectsRedirects(t *testing.T) {
 				client = a.telegramClient(token, "https://telegram-source.example")
 			}
 
-			err := client.sendMessage(context.Background(), "-100123", "hello")
+			err := client.sendHTML(context.Background(), "-100123", "hello")
 			if err == nil || err.Error() != "Telegram HTTP "+strconv.Itoa(status) {
 				t.Fatalf("redirect error = %v", err)
 			}
@@ -156,19 +157,18 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 	a, _ := testApp(t)
 	var messages []string
 	telegramBase, clientHTTP, closeServer := newNotifyTestTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Text string `json:"text"`
-		}
+		var body botReply
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		checkTelegramHTML(t, body)
 		messages = append(messages, body.Text)
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer closeServer()
 	a.telegramHTTP = clientHTTP
 	configureTelegramForTest(t, a, telegramBase, "12345:state-secret", 2)
-	service := Service{ID: "svc", Name: "媒体服务", URL: "http://service.invalid", ProbeType: "http"}
+	service := Service{ID: "svc", Name: `媒体</b><a href="x">&'`, URL: "http://service.invalid", ProbeType: "http"}
 	base := time.Date(2026, 12, 28, 15, 59, 0, 0, time.UTC)
 	offlineAt, recoveredAt := base.Add(30*time.Second), base.Add(2*time.Minute)
 
@@ -178,8 +178,9 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 	}
 	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: offlineAt})
 	waitNotifyTasks(t, a)
-	if len(messages) != 1 || !strings.Contains(messages[0], "服务离线") ||
-		!strings.HasSuffix(messages[0], "时间："+offlineAt.Local().Format(time.DateTime)) {
+	const serviceLine = "\n\n• 服务：<b>媒体&lt;/b&gt;&lt;a href=&#34;x&#34;&gt;&amp;&#39;</b>"
+	wantOffline := "🚨 <b>LanDeck · 服务离线</b>" + serviceLine + "\n• 连续失败：<code>2 次</code>\n• 时间：<code>" + offlineAt.Local().Format(time.DateTime) + "</code>"
+	if len(messages) != 1 || messages[0] != wantOffline {
 		t.Fatalf("offline notification = %#v", messages)
 	}
 	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: base.Add(time.Minute)})
@@ -189,8 +190,8 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 	}
 	a.observeProbe(service, &ProbeResult{Status: "online", LatencyMS: 23, CheckedAt: recoveredAt})
 	waitNotifyTasks(t, a)
-	if len(messages) != 2 || !strings.Contains(messages[1], "服务恢复") || !strings.Contains(messages[1], "23 ms") ||
-		!strings.Contains(messages[1], "中断时长") || !strings.HasSuffix(messages[1], "时间："+recoveredAt.Local().Format(time.DateTime)) {
+	wantRecovery := "✅ <b>LanDeck · 服务恢复</b>" + serviceLine + "\n• 中断时长：<code>2 分 0 秒</code>\n• 当前延迟：<code>23 ms</code>\n• 时间：<code>" + recoveredAt.Local().Format(time.DateTime) + "</code>"
+	if len(messages) != 2 || messages[1] != wantRecovery {
 		t.Fatalf("recovery notification = %#v", messages)
 	}
 	if _, ok := a.notifyStates[service.ID]; ok {
@@ -233,11 +234,13 @@ func TestTelegramNotifyConfigEncryptsTokenAndReusesIt(t *testing.T) {
 	const token = "98765:config-secret"
 	started := time.Now().Truncate(time.Second)
 	base, clientHTTP, closeServer := newNotifyTestTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body botReply
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		stamp := strings.TrimPrefix(body["text"], "🔔 LanDeck Telegram 测试消息\n发送时间：")
+		checkTelegramHTML(t, body)
+		stamp := strings.TrimPrefix(body.Text, "🔔 <b>LanDeck · Telegram 测试</b>\n\n通知通道连接正常\n• 发送时间：<code>")
+		stamp = strings.TrimSuffix(stamp, "</code>")
 		sentAt, err := time.ParseInLocation(time.DateTime, stamp, time.Local)
 		if err != nil || sentAt.Before(started) || sentAt.After(time.Now()) {
 			t.Errorf("unexpected local send time: %q", stamp)

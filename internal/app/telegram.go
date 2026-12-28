@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -156,41 +158,86 @@ func (c *telegramClient) endpoint(method string) (string, error) {
 	return base.String(), nil
 }
 
-func (c *telegramClient) sendMessage(ctx context.Context, chatID, text string) error {
-	return c.sendMessageWithButtons(ctx, chatID, text, nil)
+// Only templates supply markup and line breaks, never device-provided fields.
+func tgEsc(s string) string {
+	return html.EscapeString(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s))
 }
 
-func (c *telegramClient) sendMessageWithButtons(ctx context.Context, chatID, text string, buttons [][]telegramButton) error {
+func tgCode(s string) string { return "<code>" + tgEsc(s) + "</code>" }
+
+var errTelegramPromptTooLong = errors.New("确认信息过长，无法完整显示操作目标，未执行")
+
+func (c *telegramClient) sendHTML(ctx context.Context, chatID, text string) error {
+	return c.sendHTMLWithButtons(ctx, chatID, text, nil)
+}
+
+func (c *telegramClient) sendHTMLWithButtons(ctx context.Context, chatID, text string, buttons [][]telegramButton) error {
 	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
 		return errors.New("Telegram 消息参数无效")
 	}
 	if c != nil && c.token != "" {
 		text = strings.ReplaceAll(text, c.token, "[已隐藏]")
 	}
-	body := map[string]any{"chat_id": chatID, "text": telegramMessageText(text)}
+	message, isHTML := telegramMessageText(text, true)
+	// Never offer a confirmation button without the complete target and action.
+	if len(buttons) > 0 && message != text {
+		return errTelegramPromptTooLong
+	}
+	body := map[string]any{
+		"chat_id": chatID, "text": message,
+		"link_preview_options": map[string]bool{"is_disabled": true},
+	}
+	if isHTML {
+		body["parse_mode"] = "HTML"
+	}
 	if len(buttons) > 0 {
 		body["reply_markup"] = map[string]any{"inline_keyboard": buttons}
 	}
 	return c.call(ctx, "sendMessage", body, nil)
 }
 
-func telegramMessageText(text string) string {
-	const suffix = "\n…（内容过长，已截断）"
-	if len(text) <= 4096 {
-		return text
+var telegramTags = strings.NewReplacer("<b>", "", "</b>", "", "<code>", "", "</code>", "", "<i>", "", "</i>", "")
+
+// Count UTF-16 units conservatively, including markup. Only cut HTML between
+// complete lines outside tags; a single oversized block is sent without parsing.
+func telegramMessageText(text string, isHTML bool) (string, bool) {
+	const limit = 4096
+	const notice = "…（内容过长，已截断）"
+	if len(text) <= limit {
+		return text, isHTML
 	}
-	budget := 4096 - utf8.RuneCountInString(suffix)
-	units, cut := 0, 0
+	suffix := "\n" + notice
+	if isHTML {
+		suffix = "\n<i>" + notice + "</i>"
+	}
+	budget := limit - utf8.RuneCountInString(suffix)
+	units, cut, depth := 0, 0, 0
 	for i, r := range text {
-		if units <= budget {
+		if isHTML && r == '<' {
+			if strings.HasPrefix(text[i:], "</") {
+				depth--
+			} else {
+				depth++
+			}
+		}
+		if units <= budget && (!isHTML || r == '\n' && depth == 0) {
 			cut = i
 		}
 		units += utf16.RuneLen(r)
-		if units > 4096 {
-			return text[:cut] + suffix
+		if units > limit {
+			if isHTML && cut == 0 {
+				// Strip template tags before decoding literal user text, exactly once.
+				return telegramMessageText(html.UnescapeString(telegramTags.Replace(text)), false)
+			}
+			return text[:cut] + suffix, isHTML
 		}
 	}
-	return text
+	return text, isHTML
 }
 
 type telegramPollRequest struct {

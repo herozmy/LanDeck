@@ -16,7 +16,11 @@ type telegramDevice struct {
 
 func (d telegramDevice) label() string {
 	if d.target.kind == "docker" {
-		return fmt.Sprintf("Docker %s (%s)", d.name, d.target.id[:12])
+		id := d.target.id
+		if len(id) > 12 {
+			id = id[:12]
+		}
+		return fmt.Sprintf("Docker %s (%s)", d.name, id)
 	}
 	kind := "VM"
 	if d.target.kind == "lxc" {
@@ -39,15 +43,38 @@ func telegramUsage(used, total uint64) string {
 	return fmt.Sprintf("%.1f/%.1f GiB (%.0f%%)", float64(used)/(1<<30), float64(total)/(1<<30), 100*float64(used)/float64(total))
 }
 
+func telegramStateIcon(status string) string {
+	switch status {
+	case "running", "online":
+		return "🟢"
+	case "stopped", "exited", "dead", "offline":
+		return "🔴"
+	default:
+		return "⚪"
+	}
+}
+
+// Redact raw values, not markup: a credential may contain '&' or match a tag name.
+type telegramSection struct {
+	strings.Builder
+	redact *strings.Replacer
+}
+
+func (s *telegramSection) esc(text string) string { return tgEsc(s.redact.Replace(text)) }
+
+func (s *telegramSection) code(format string, args ...any) string {
+	return tgCode(s.redact.Replace(fmt.Sprintf(format, args...)))
+}
+
 // A nil summary requests only the inventory needed for resolving a control command.
-func (a *app) telegramInventory(ctx context.Context, rec record, summary *strings.Builder) ([]telegramDevice, error) {
+func (a *app) telegramInventory(ctx context.Context, rec record, summary *telegramSection) ([]telegramDevice, error) {
 	if rec.Adapter == "fnos" {
 		return a.telegramNAS(ctx, rec, summary)
 	}
 	return a.telegramPVE(ctx, rec, summary)
 }
 
-func (a *app) telegramNAS(ctx context.Context, rec record, summary *strings.Builder) ([]telegramDevice, error) {
+func (a *app) telegramNAS(ctx context.Context, rec record, summary *telegramSection) ([]telegramDevice, error) {
 	var devices []telegramDevice
 	d := fnosDashboard{Warnings: map[string]string{}}
 	_, err := a.runFNOS(ctx, rec, true, func(ctx context.Context, rpc *fnosRPC) error {
@@ -66,19 +93,23 @@ func (a *app) telegramNAS(ctx context.Context, rec record, summary *strings.Buil
 		return nil, err
 	}
 	if summary != nil {
-		fmt.Fprintf(summary, "\n飞牛 %s · %s", d.Host.Hostname, d.Host.Version)
+		summary.WriteString("\n" + summary.code("%s · %s", d.Host.Hostname, d.Host.Version))
+		var cpu []string
 		if d.Host.CPUUsage != nil {
-			fmt.Fprintf(summary, "\nCPU %.1f%%", *d.Host.CPUUsage*100)
+			cpu = append(cpu, fmt.Sprintf("CPU %.1f%%", *d.Host.CPUUsage*100))
 		}
 		if d.Host.CPUTemp != nil {
-			fmt.Fprintf(summary, " · %.1f°C", *d.Host.CPUTemp)
+			cpu = append(cpu, fmt.Sprintf("%.1f°C", *d.Host.CPUTemp))
 		}
-		fmt.Fprintf(summary, "\n内存 %s", telegramUsage(d.Host.Memory.Used, d.Host.Memory.Total))
+		if len(cpu) != 0 {
+			summary.WriteString("\n" + tgCode(strings.Join(cpu, " · ")))
+		}
+		summary.WriteString("\n" + tgCode("内存 "+telegramUsage(d.Host.Memory.Used, d.Host.Memory.Total)))
 		for _, pool := range d.Pools {
-			fmt.Fprintf(summary, "\n存储池 %s %s %s · %s", pool.Name, pool.RAID, pool.Status, telegramUsage(pool.Used, pool.Total))
+			summary.WriteString("\n" + summary.code("存储池 %s · %s · %s · %s", pool.Name, pool.RAID, pool.Status, telegramUsage(pool.Used, pool.Total)))
 		}
 		if len(d.Warnings) > 0 {
-			summary.WriteString("\n部分资源信息不可用")
+			summary.WriteString("\n⚠️ <i>部分资源信息不可用</i>")
 		}
 	}
 	for _, c := range d.Containers {
@@ -87,7 +118,7 @@ func (a *app) telegramNAS(ctx context.Context, rec record, summary *strings.Buil
 	return devices, nil
 }
 
-func (a *app) telegramPVE(ctx context.Context, rec record, summary *strings.Builder) ([]telegramDevice, error) {
+func (a *app) telegramPVE(ctx context.Context, rec record, summary *telegramSection) ([]telegramDevice, error) {
 	var devices []telegramDevice
 	client, err := a.pveClient(rec)
 	if err != nil {
@@ -99,7 +130,7 @@ func (a *app) telegramPVE(ctx context.Context, rec record, summary *strings.Buil
 	}
 	for _, node := range nodes {
 		if summary != nil {
-			fmt.Fprintf(summary, "\n节点 %s · %s", node.Name, node.Status)
+			fmt.Fprintf(summary, "\n%s 节点 %s", telegramStateIcon(node.Status), summary.code("%s · %s", node.Name, node.Status))
 		}
 		if node.Status == "offline" {
 			continue
@@ -107,9 +138,10 @@ func (a *app) telegramPVE(ctx context.Context, rec record, summary *strings.Buil
 		if summary != nil {
 			var host hostStatus
 			if err := client.call(ctx, http.MethodGet, "/nodes/"+node.Name+"/status", &host); err == nil {
-				fmt.Fprintf(summary, "\nCPU %.1f%% · 内存 %s · 存储 %s", host.CPU*100, telegramUsage(host.Memory.Used, host.Memory.Total), telegramUsage(host.Storage.Used, host.Storage.Total))
+				summary.WriteString("\n" + tgCode(fmt.Sprintf("CPU %.1f%% · 内存 %s", host.CPU*100, telegramUsage(host.Memory.Used, host.Memory.Total))))
+				summary.WriteString("\n" + tgCode("存储 "+telegramUsage(host.Storage.Used, host.Storage.Total)))
 			} else {
-				summary.WriteString(" · 资源查询失败")
+				summary.WriteString(" · ⚠️ <i>资源查询失败</i>")
 			}
 		}
 		guests, err := client.guests(ctx, node.Name)
@@ -117,7 +149,7 @@ func (a *app) telegramPVE(ctx context.Context, rec record, summary *strings.Buil
 			if summary == nil {
 				return nil, err
 			}
-			summary.WriteString("\n实例查询失败")
+			summary.WriteString("\n⚠️ <i>实例查询失败</i>")
 			continue
 		}
 		for _, g := range guests {
@@ -127,7 +159,7 @@ func (a *app) telegramPVE(ctx context.Context, rec record, summary *strings.Buil
 	return devices, nil
 }
 
-func (a *app) telegramROS(ctx context.Context, rec record, out *strings.Builder) error {
+func (a *app) telegramROS(ctx context.Context, rec record, out *telegramSection) error {
 	client, err := a.rosClient(rec)
 	if err != nil {
 		return err
@@ -137,7 +169,18 @@ func (a *app) telegramROS(ctx context.Context, rec record, out *strings.Builder)
 		return err
 	}
 	r := system.Resource
-	fmt.Fprintf(out, "\nRouterOS %s · %s %s · CPU %s%% · 运行 %s", r["version"], system.Identity, system.Model, r["cpu-load"], r["uptime"])
+	out.WriteString("\n" + out.code("%s · %s · %s", system.Identity, system.Model, r["version"]))
+	metrics := []string{"CPU " + r["cpu-load"] + "%"}
+	if temp := telegramROSTemperature(system.Health); temp != "" {
+		metrics = append(metrics, temp)
+	}
+	metrics = append(metrics, "运行 "+r["uptime"])
+	out.WriteString("\n" + out.code("%s", strings.Join(metrics, " · ")))
+	total, totalErr := strconv.ParseUint(r["total-memory"], 10, 64)
+	free, freeErr := strconv.ParseUint(r["free-memory"], 10, 64)
+	if totalErr == nil && freeErr == nil && total > 0 && free <= total {
+		out.WriteString("\n" + tgCode("内存 "+telegramUsage(total-free, total)))
+	}
 	traffic, err := a.collectROSTraffic(ctx, rec, client)
 	if err != nil {
 		return err
@@ -146,31 +189,53 @@ func (a *app) telegramROS(ctx context.Context, rec record, out *strings.Builder)
 		if port["type"] == "loopback" || port["name"] == "lo" {
 			continue
 		}
-		status := "断开"
-		if port["disabled"] == "true" {
+		icon, status := "⚪", "未知"
+		switch {
+		case port["disabled"] == "true":
 			status = "已禁用"
-		} else if port["running"] == "true" {
-			status = "运行中"
+		case port["running"] == "true":
+			icon, status = "🟢", "运行中"
+		case port["running"] == "false":
+			icon, status = "🔴", "断开"
 		}
-		fmt.Fprintf(out, "\n%s · %s", port["name"], status)
+		fmt.Fprintf(out, "\n%s %s · %s", icon, out.esc(port["name"]), tgEsc(status))
+		if port["locked"] == "true" {
+			out.WriteString(" 🔒")
+		}
 		if rx, tx := port[rosRateFields[0]], port[rosRateFields[1]]; rx != "" && tx != "" {
-			fmt.Fprintf(out, " · ↓%s ↑%s bit/s", rx, tx)
+			out.WriteString(" · " + out.code("↓%s ↑%s bit/s", rx, tx))
 		} else if port["rx-byte"] != "" && port["tx-byte"] != "" {
-			fmt.Fprintf(out, " · 累计 ↓%s ↑%s B", port["rx-byte"], port["tx-byte"])
+			out.WriteString(" · " + out.code("累计 ↓%s ↑%s B", port["rx-byte"], port["tx-byte"]))
 		}
 	}
 	return nil
 }
 
+func telegramROSTemperature(health []rosRow) string {
+	for _, field := range []string{"cpu-temperature", "temperature", "board-temperature"} {
+		for _, row := range health {
+			value := row[field]
+			if row["name"] == field {
+				value = row["value"]
+			}
+			if _, err := strconv.ParseFloat(value, 64); err == nil {
+				return value + "°C"
+			}
+		}
+	}
+	return ""
+}
+
 func (a *app) telegramSummary(ctx context.Context, command string) string {
 	adapter := map[string]string{"/pve": "pve", "/nas": "fnos", "/ros": "ros"}[command]
+	title := map[string]string{"pve": "🖥 PVE", "fnos": "💾 飞牛 NAS", "ros": "🌐 RouterOS"}[adapter]
 	var out strings.Builder
 	for _, rec := range a.store.list() {
 		if rec.Adapter != adapter {
 			continue
 		}
-		var section strings.Builder
-		section.WriteString(rec.Name)
+		section := telegramSection{redact: a.telegramDeviceRedactor(rec)}
+		fmt.Fprintf(&section, "%s · <b>%s</b>", tgEsc(title), section.esc(rec.Name))
 		var err error
 		if adapter == "ros" {
 			err = a.telegramROS(ctx, rec, &section)
@@ -178,33 +243,36 @@ func (a *app) telegramSummary(ctx context.Context, command string) string {
 			var devices []telegramDevice
 			devices, err = a.telegramInventory(ctx, rec, &section)
 			for _, device := range devices {
-				fmt.Fprintf(&section, "\n%s · %s", device.label(), device.status)
+				fmt.Fprintf(&section, "\n%s %s · %s", telegramStateIcon(device.status), section.esc(device.label()), section.esc(device.status))
 				if a.store.locked(device.target.lockKey(rec)) {
 					section.WriteString(" 🔒")
 				}
 			}
 		}
 		if err != nil {
-			section.WriteString("\n查询失败，请检查服务连接与权限")
+			section.WriteString("\n❌ <i>查询失败，请检查服务连接与权限</i>")
 		}
-		out.WriteString(a.telegramDeviceText(rec, section.String()) + "\n\n")
+		if out.Len() > 0 {
+			out.WriteString("\n\n")
+		}
+		out.WriteString(section.String())
 	}
 	if out.Len() == 0 {
-		return "尚未配置对应服务"
+		return tgEsc(title) + " · <i>尚未配置对应服务</i>"
 	}
-	return strings.TrimSpace(out.String())
+	return out.String()
 }
 
-// Never relay raw upstream errors or credentials echoed in device-provided names.
-func (a *app) telegramDeviceText(rec record, text string) string {
+func (a *app) telegramDeviceRedactor(rec record) *strings.Replacer {
+	var pairs []string
 	if c, err := a.store.decrypt(rec); err == nil {
 		for _, secret := range []string{c.Identity, c.Secret, c.OTP} {
 			if secret != "" {
-				text = strings.ReplaceAll(text, secret, "[已隐藏]")
+				pairs = append(pairs, secret, "[已隐藏]")
 			}
 		}
 	}
-	return text
+	return strings.NewReplacer(pairs...)
 }
 
 func (a *app) telegramResolve(ctx context.Context, adapter, selector string) (telegramAction, string) {
@@ -228,7 +296,7 @@ func (a *app) telegramResolve(ctx context.Context, adapter, selector string) (te
 			}
 			key = candidate
 			match = telegramAction{serviceID: rec.ID, revision: rec.Revision, target: d.target,
-				label: a.telegramDeviceText(rec, rec.Name+" · "+d.label())}
+				label: a.telegramDeviceRedactor(rec).Replace(rec.Name + " · " + d.label())}
 		}
 	}
 	if key == "" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,19 +127,17 @@ func (b *telegramBot) commands() []telegramCommand {
 
 func (b *telegramBot) help() string {
 	var out strings.Builder
-	out.WriteString("LanDeck 命令\n")
+	out.WriteString("🤖 <b>LanDeck Bot 命令</b>\n远程控制：")
 	if b.control {
-		out.WriteString("远程控制：已启用（需按钮确认，核心锁生效）")
+		out.WriteString("✅ 已启用\n")
 	} else {
-		out.WriteString("远程控制：未启用")
+		out.WriteString("🔒 未启用\n")
 	}
 	for _, cmd := range b.commands() {
-		if strings.HasPrefix(cmd.Description, "/") {
-			out.WriteString("\n" + cmd.Description)
-		} else {
-			fmt.Fprintf(&out, "\n/%s  %s", cmd.Command, cmd.Description)
-		}
+		name := "/" + cmd.Command
+		fmt.Fprintf(&out, "\n%s  %s", tgCode(name), tgEsc(strings.TrimPrefix(cmd.Description, name+" ")))
 	}
+	out.WriteString("\n\n<i>核心锁定的对象不可操作。远程操作需由发起人在 60 秒内点击按钮确认。</i>")
 	return out.String()
 }
 
@@ -185,7 +184,7 @@ func (b *telegramBot) handle(ctx context.Context, update telegramUpdate) {
 		reply = b.prepare(ctx, args, msg.From.ID)
 	}
 	if reply != "" {
-		_ = b.client.sendMessage(ctx, b.chatID, reply)
+		_ = b.client.sendHTML(ctx, b.chatID, reply)
 	}
 }
 
@@ -194,43 +193,50 @@ func (a *app) telegramStatus() string {
 	var out strings.Builder
 	online, offline := 0, 0
 	for _, rec := range services {
-		fmt.Fprintf(&out, "\n%s：", rec.Name)
+		icon, detail := "⚪", "尚未探活"
 		switch {
 		case rec.ProbeType == "none":
-			out.WriteString("未启用探活")
-		case rec.Probe == nil:
-			out.WriteString("尚未探活")
-		case rec.Probe.Status == "online":
-			online++
-			fmt.Fprintf(&out, "在线 · %d ms", rec.Probe.LatencyMS)
-		default:
-			offline++
-			fmt.Fprintf(&out, "离线 · %d ms", rec.Probe.LatencyMS)
+			detail = "未启用探活"
+		case rec.Probe != nil:
+			detail = fmt.Sprintf("%d ms", rec.Probe.LatencyMS)
+			if rec.Probe.Status == "online" {
+				online++
+				icon = "🟢"
+			} else {
+				offline++
+				icon = "🔴"
+			}
 		}
+		fmt.Fprintf(&out, "\n%s <b>%s</b>  %s", icon, tgEsc(rec.Name), tgCode(detail))
 	}
-	return fmt.Sprintf("共 %d 个服务 · 在线 %d · 离线 %d%s", len(services), online, offline, out.String())
+	counts := fmt.Sprintf("在线 %d · 离线 %d · 共 %d", online, offline, len(services))
+	return "📡 <b>服务状态</b>\n" + tgCode(counts) + out.String()
+}
+
+func (action telegramAction) detailsHTML() string {
+	return "\n\n• 目标：<b>" + tgEsc(action.label) + "</b>\n• 动作：" + tgCode(action.action)
 }
 
 func (b *telegramBot) prepare(ctx context.Context, args []string, userID int64) string {
 	if !b.control {
-		return "未启用远程控制"
+		return "🔒 未启用远程控制"
 	}
 	adapter := "fnos"
 	if args[0] == "/pve_power" {
 		adapter = "pve"
 		if len(args) != 3 || !validPVEPower(args[1]) {
-			return "用法：" + telegramPowerUsage
+			return "ℹ️ 用法：" + tgCode(telegramPowerUsage)
 		}
 		vmid, err := strconv.Atoi(args[2])
 		if err != nil || vmid < 100 || vmid > 999999999 || strconv.Itoa(vmid) != args[2] {
-			return "用法：" + telegramPowerUsage
+			return "ℹ️ 用法：" + tgCode(telegramPowerUsage)
 		}
 	} else if len(args) != 3 || fnosPowerMethods[args[1]] == "" {
-		return "用法：" + telegramDockerUsage
+		return "ℹ️ 用法：" + tgCode(telegramDockerUsage)
 	}
 	action, problem := b.a.telegramResolve(ctx, adapter, args[2])
 	if problem != "" {
-		return problem
+		return "⛔ " + tgEsc(problem)
 	}
 	now := time.Now()
 	for token, pending := range b.pending {
@@ -239,15 +245,17 @@ func (b *telegramBot) prepare(ctx context.Context, args []string, userID int64) 
 		}
 	}
 	if len(b.pending) >= 64 {
-		return "待确认操作过多，请稍后重试"
+		return "⛔ 待确认操作过多，请稍后重试"
 	}
 	action.userID, action.action, action.expires = userID, args[1], now.Add(telegramConfirmTTL)
 	token := randomID()
-	b.pending[token] = action
 	buttons := [][]telegramButton{{{"✅ 确认执行", "confirm:" + token}, {"❌ 取消", "cancel:" + token}}}
-	text := fmt.Sprintf("请在 60 秒内确认执行 %s：\n%s", action.action, action.label)
-	if err := b.client.sendMessageWithButtons(ctx, b.chatID, text, buttons); err != nil {
-		delete(b.pending, token)
+	text := "⚠️ <b>确认执行操作</b>" + action.detailsHTML() + "\n\n<i>60 秒内有效 · 仅发起人可操作</i>"
+	switch err := b.client.sendHTMLWithButtons(ctx, b.chatID, text, buttons); err {
+	case nil:
+		b.pending[token] = action
+	case errTelegramPromptTooLong:
+		return "⛔ " + tgEsc(err.Error())
 	}
 	return ""
 }
@@ -267,29 +275,37 @@ func (b *telegramBot) callback(ctx context.Context, cb *telegramCallback) {
 	answer := func(text string) { _ = b.client.answerCallbackQuery(ctx, cb.ID, text) }
 	switch {
 	case !b.control:
-		answer("未启用远程控制")
+		answer("🔒 未启用远程控制")
 	case !found || !time.Now().Before(action.expires):
-		answer("操作已过期或已处理，请重新发起")
+		answer("⛔ 操作已过期或已处理，请重新发起")
 	case verb == "cancel":
-		answer("操作已取消")
+		answer("⛔ 操作已取消")
 	default:
-		answer("正在核实设备状态")
-		result := b.confirm(ctx, action)
-		_ = b.client.sendMessage(ctx, b.chatID, result+"\n"+action.label+" · "+action.action)
+		answer("⏳ 正在核实设备状态")
+		status, result := b.confirm(ctx, action)
+		icon := "❌"
+		switch {
+		case result == fnosRestartUncertain:
+			icon = "⚠️"
+		case status == http.StatusAccepted:
+			icon = "✅"
+		case status == http.StatusConflict || status == http.StatusBadRequest:
+			icon = "⛔"
+		}
+		_ = b.client.sendHTML(ctx, b.chatID, icon+" <b>"+tgEsc(result)+"</b>"+action.detailsHTML())
 	}
 }
 
-func (b *telegramBot) confirm(ctx context.Context, action telegramAction) string {
+func (b *telegramBot) confirm(ctx context.Context, action telegramAction) (int, string) {
 	a := b.a
 	a.changeMu.Lock()
 	defer a.changeMu.Unlock()
 	if ctx.Err() != nil || b.reload != a.botReload || !b.control || !time.Now().Before(action.expires) {
-		return "操作已过期，未执行"
+		return http.StatusConflict, "操作已过期，未执行"
 	}
 	rec, ok := a.store.get(action.serviceID)
 	if !ok || rec.Revision != action.revision {
-		return "服务配置已变更，未执行"
+		return http.StatusConflict, "服务配置已变更，未执行"
 	}
-	_, result := a.executePower(ctx, rec, action.target, action.action, true, "telegram")
-	return result
+	return a.executePower(ctx, rec, action.target, action.action, true, "telegram")
 }
