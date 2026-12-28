@@ -178,13 +178,13 @@ func (a *app) deliverTelegramNotification(notification *telegramNotification) {
 
 func offlineTelegramMessage(notification *telegramNotification) string {
 	return fmt.Sprintf("🚨 服务离线\n服务：%s\n连续失败：%d 次\n时间：%s", notification.serviceName,
-		notification.failures, notification.recoveredAt.Format("2006-01-02 15:04:05"))
+		notification.failures, notification.recoveredAt.Local().Format("2006-01-02 15:04:05"))
 }
 
 func recoveryTelegramMessage(notification *telegramNotification) string {
 	return fmt.Sprintf("✅ 服务恢复\n服务：%s\n中断时长：%s\n当前延迟：%d ms\n时间：%s", notification.serviceName,
 		humanDuration(notification.recoveredAt.Sub(notification.downSince)), notification.latencyMS,
-		notification.recoveredAt.Format("2006-01-02 15:04:05"))
+		notification.recoveredAt.Local().Format("2006-01-02 15:04:05"))
 }
 
 func humanDuration(duration time.Duration) string {
@@ -213,7 +213,7 @@ func safeTelegramError(err error, token string) string {
 }
 
 func (a *app) sendTelegramTest(ctx context.Context, config telegramConfig, token string) error {
-	return a.telegramClient(token, config.APIBase).sendMessage(ctx, config.ChatID, "🔔 LanDeck Telegram 测试消息\n发送时间："+time.Now().UTC().Format("2006-01-02 15:04:05"))
+	return a.telegramClient(token, config.APIBase).sendMessage(ctx, config.ChatID, "🔔 LanDeck Telegram 测试消息\n发送时间："+time.Now().Local().Format("2006-01-02 15:04:05"))
 }
 
 func (a *app) telegramClient(token, apiBase string) *telegramClient {

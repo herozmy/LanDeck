@@ -92,7 +92,7 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
           <label>API 反代地址（可选）
             <input type="url" value={form.api_base} placeholder={defaultAPIBase} onChange={event => update('api_base', event.target.value)} />
           </label>
-          <p className="field-help">默认使用官方地址；可填写自建反代或单元测试地址。</p>
+          <p className="field-help">默认使用官方地址；如无法直连可填写自建反代地址。</p>
         </div>
         <div className="sec-box notify-section">
           <div className="sec-title">告警策略</div>

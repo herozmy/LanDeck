@@ -20,24 +20,26 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const sorting = editing && services.length > 0;
-  const showingMenu = menuOpen && services.length > 0;
   const hint = useId();
   const menuID = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const footer = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLButtonElement>(null);
   const sort = useReorder<HTMLUListElement>(services.map(service => service.id), sorting && !saving, reorder);
+  function closeMenu() {
+    setMenuOpen(false);
+    action.current?.focus();
+  }
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
-    if (!showingMenu) return;
+    if (!menuOpen) return;
     function outside(event: PointerEvent) {
       if (!footer.current?.contains(event.target as Node)) setMenuOpen(false);
     }
     function escape(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       event.preventDefault();
-      setMenuOpen(false);
-      action.current?.focus();
+      closeMenu();
     }
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', escape);
@@ -45,7 +47,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('keydown', escape);
     };
-  }, [showingMenu]);
+  }, [menuOpen]);
 
   const glyph = (service: Service) => service.adapter_type === 'pve' ? 'P'
     : service.adapter_type === 'fnos' ? '飞' : service.adapter_type === 'ros' ? 'R'
@@ -60,8 +62,6 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
         <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined}
           aria-label="总览" title="总览" onClick={() => { setMenuOpen(false); browse(); }}>
           <span className="rail-icon" aria-hidden="true">▦</span><span className="nav-label">总览</span></button>
-        <button className="nav-item" aria-haspopup="dialog" aria-label="通知" title="通知" onClick={() => { setMenuOpen(false); openNotify(); }}>
-          <span className="rail-icon" aria-hidden="true">◇</span><span className="nav-label">通知</span></button>
       </nav>
       {services.length > 0 && <section aria-label="服务列表" className="nav-group sidebar-services">
         {sorting && <p id={hint} className="sidebar-sort-hint" aria-live="polite">
@@ -92,21 +92,20 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
       </section>}
     </div>
     <div className="sidebar-footer" ref={footer}>
-      <button ref={action} className={'btn' + (services.length ? ' sidebar-action' : ' primary')} aria-expanded={services.length && !sorting ? showingMenu : undefined}
-        aria-controls={showingMenu ? menuID : undefined}
+      <button ref={action} className="btn sidebar-action" aria-expanded={sorting ? undefined : menuOpen}
+        aria-controls={menuOpen ? menuID : undefined}
         onClick={() => {
           if (sorting) { sort.reset(); setEditing(false); }
-          else if (services.length) setMenuOpen(open => !open);
-          else add();
-        }} aria-label={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}
-        title={sorting ? '完成排序' : services.length ? '服务操作' : '增加服务'}>
-        <span className="rail-icon" aria-hidden="true">{sorting ? '✓' : services.length ? '⋯' : '＋'}</span>
-        <span className="nav-label">{sorting ? '完成排序' : services.length ? '服务操作 ▴' : '增加服务'}</span></button>
-      {showingMenu && <div className="sidebar-menu" id={menuID}>
-        <button className="nav-item" aria-haspopup="dialog" onClick={() => { setMenuOpen(false); action.current?.focus(); add(); }}>＋ 增加服务</button>
-        <button className="nav-item" disabled={saving} onClick={() => {
-          setMenuOpen(false); sort.reset(); setEditing(true); action.current?.focus();
-        }}>⇅ 调整排序</button>
+          else setMenuOpen(open => !open);
+        }} aria-label={sorting ? '完成排序' : '服务操作'} title={sorting ? '完成排序' : '服务操作'}>
+        <span className="rail-icon" aria-hidden="true">{sorting ? '✓' : '⋯'}</span>
+        <span className="nav-label">{sorting ? '完成排序' : '服务操作 ▴'}</span></button>
+      {menuOpen && <div className="sidebar-menu" id={menuID}>
+        <button className="nav-item" aria-haspopup="dialog" onClick={() => { closeMenu(); add(); }}>＋ 增加服务</button>
+        {services.length > 0 && <button className="nav-item" disabled={saving} onClick={() => {
+          closeMenu(); sort.reset(); setEditing(true);
+        }}>⇅ 调整排序</button>}
+        <button className="nav-item" aria-haspopup="dialog" onClick={() => { closeMenu(); openNotify(); }}>◇ 通知设置</button>
       </div>}
     </div>
   </>;
@@ -114,10 +113,10 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
   if (close) return <dialog ref={dialog} id="service-sidebar" className="sidebar-drawer" aria-label="侧边栏"
     onCancel={event => {
       event.preventDefault();
-      if (showingMenu) { setMenuOpen(false); action.current?.focus(); }
+      if (menuOpen) closeMenu();
       else close();
     }}
-    onClick={event => { if (event.target === event.currentTarget && !showingMenu) close(); }}>
+    onClick={event => { if (event.target === event.currentTarget && !menuOpen) close(); }}>
     <div className="sidebar-panel">{content}</div>
   </dialog>;
   return <aside id="service-sidebar" className={'sidebar sidebar-panel' + (sorting ? ' sorting' : '')} aria-label="侧边栏">{content}</aside>;

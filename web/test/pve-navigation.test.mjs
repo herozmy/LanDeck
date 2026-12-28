@@ -168,6 +168,12 @@ function button(scope, text) {
   return result;
 }
 
+async function openServiceMenu(scope) {
+  button(scope, '服务操作').click();
+  await until(() => scope.querySelector('.sidebar-menu'), 'service actions open');
+  return scope.querySelector('.sidebar-menu');
+}
+
 function row(document, name) {
   const result = [...document.querySelectorAll('tbody tr')].find(item => item.textContent.includes(name));
   assert.ok(result, 'missing guest: ' + name);
@@ -213,7 +219,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(!document.querySelector('.sidebar, .mobile-nav'));
 
   const toolbar = document.querySelector('.topbar .service-actions');
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '通知', '刷新服务', '调整布局']);
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '调整布局']);
   assert.doesNotMatch(document.body.textContent, /首页展示区|已选 \d+ 项/);
   const theme = button(toolbar, '切换为深色主题');
   assert.equal(theme.title, theme.getAttribute('aria-label'));
@@ -247,9 +253,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   button(document.querySelector('.topbar'), '切换侧边栏').click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'header opens drawer');
   const drawer = document.querySelector('.sidebar-drawer');
-  button(drawer, '服务操作').click();
-  await until(() => drawer.querySelector('.sidebar-menu'), 'footer opens secondary menu');
-  button(drawer, '＋ 增加服务').click();
+  button(await openServiceMenu(drawer), '＋ 增加服务').click();
   await until(() => document.querySelector('.service-modal[open] form'), 'secondary menu opens service form');
   assert.ok(!document.querySelector('.sidebar-drawer'));
 });
@@ -351,19 +355,25 @@ test('legacy group hashes return to the full overview and unknown PVE IDs fall b
   await until(() => pve.calls.some(call => call.url === '/api/services/pve-1/pve/nodes'), 'default PVE service loaded');
 });
 
-test('empty sidebar and drawer show only overview and add-service navigation', async t => {
+test('empty sidebar and drawer offer add-service and notification settings without sorting', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [], viewportWidth: 768 });
   await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未添加模块', 'empty catalog loaded');
   const sidebar = document.querySelector('.sidebar');
   assert.equal(sidebar.querySelector('.brand-icon').textContent, 'LD');
   assert.equal(sidebar.querySelector('.brand-title').textContent, 'LanDeck');
-  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '通知', '增加服务']);
+  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '服务操作']);
   assert.ok(!sidebar.classList.contains('rail'));
   assert.equal(button(sidebar, '总览').querySelector('.nav-label').textContent, '总览');
   assert.ok(!sidebar.querySelector('.pill, .empty, .sidebar-row'));
   assert.doesNotMatch(sidebar.textContent, /暂无已添加服务|PVE 虚拟化|基础设施|影音下载|AP 与网络|其他/);
   assert.equal(sidebar.lastElementChild.className, 'sidebar-footer');
-  assert.equal(button(sidebar.lastElementChild, '增加服务').classList.contains('primary'), true);
+  const menu = await openServiceMenu(sidebar);
+  assert.deepEqual([...menu.querySelectorAll('button')].map(node => node.textContent), ['＋ 增加服务', '◇ 通知设置']);
+  button(menu, '◇ 通知设置').click();
+  await until(() => document.querySelector('.notify-modal[open] h2')?.textContent === 'Telegram 通知', 'notifications open without services');
+  assert.ok(!sidebar.querySelector('.sidebar-menu'));
+  button(document.querySelector('.notify-modal'), '关闭').click();
+  await until(() => !document.querySelector('.notify-modal'), 'notifications close');
   assert.ok(!document.querySelector('.group-filter'));
 
   assert.ok(!document.querySelector('.mobile-nav'));
@@ -394,8 +404,8 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   await until(() => !document.querySelector('.sidebar-drawer'), 'close button dismisses drawer');
   toggle.click();
   await until(() => document.querySelector('.sidebar-drawer[open]'), 'drawer opens again');
-  assert.equal(document.querySelector('.sidebar-drawer .sidebar-footer .nav-label').textContent, '增加服务');
-  button(document.querySelector('.sidebar-drawer .sidebar-footer'), '增加服务').click();
+  assert.equal(document.querySelector('.sidebar-drawer .sidebar-footer .nav-label').textContent, '服务操作 ▴');
+  button(await openServiceMenu(document.querySelector('.sidebar-drawer')), '＋ 增加服务').click();
   await until(() => document.querySelector('.service-modal[open] form'), 'drawer footer opens add-service form');
   assert.ok(!document.querySelector('.sidebar-drawer'));
   assert.deepEqual([...document.querySelector('.group-field select').options].map(option => option.value), ['']);
@@ -405,7 +415,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   const { document, window, calls } = fixture(t, '#/', { initialServices: [], initialGroups: ['既有分组'] });
   await until(() => document.querySelector('.sidebar'), 'sidebar rendered');
   const sidebar = document.querySelector('.sidebar');
-  button(sidebar, '增加服务').click();
+  button(await openServiceMenu(sidebar), '＋ 增加服务').click();
   const select = () => document.querySelector('.group-field select');
   await until(() => select()?.options.length === 2, 'existing group loaded');
   assert.equal(select().value, '');
@@ -422,7 +432,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   await until(() => select().value === '机房 / 光纤', 'group saved and selected');
   button(document.querySelector('.service-modal'), '关闭').click();
   await until(() => !document.querySelector('.service-modal'), 'first service form closed');
-  button(sidebar, '增加服务').click();
+  button(await openServiceMenu(sidebar), '＋ 增加服务').click();
   await until(() => select()?.options.length === 3, 'reopened form fetches saved groups');
   assert.equal(select().value, '');
   assert.deepEqual([...select().options].map(option => option.value), ['', '既有分组', '机房 / 光纤']);
@@ -494,22 +504,18 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   const action = button(sidebar, '服务操作');
   assert.equal(sidebar.querySelectorAll('.sidebar-footer button').length, 1);
   assert.equal(action.getAttribute('aria-expanded'), 'false');
-  async function showMenu(scope) {
-    button(scope, '服务操作').click();
-    await until(() => scope.querySelector('.sidebar-menu'), 'secondary menu opens');
-    assert.deepEqual([...scope.querySelectorAll('.sidebar-menu button')].map(node => node.textContent),
-      ['＋ 增加服务', '⇅ 调整排序']);
-  }
-  await showMenu(sidebar);
+  const menu = await openServiceMenu(sidebar);
+  assert.deepEqual([...menu.querySelectorAll('button')].map(node => node.textContent),
+    ['＋ 增加服务', '⇅ 调整排序', '◇ 通知设置']);
   assert.equal(action.getAttribute('aria-expanded'), 'true');
   document.querySelector('main').dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
   await until(() => !sidebar.querySelector('.sidebar-menu'), 'outside pointer closes menu');
-  await showMenu(sidebar);
+  await openServiceMenu(sidebar);
   button(sidebar, '＋ 增加服务').focus();
   document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await until(() => !sidebar.querySelector('.sidebar-menu'), 'Escape closes menu');
   assert.equal(document.activeElement, action);
-  await showMenu(sidebar);
+  await openServiceMenu(sidebar);
   button(sidebar, '⇅ 调整排序').click();
   await until(() => sidebar.querySelectorAll('.drag-handle').length === 3, 'handles only in edit mode');
   assert.doesNotMatch(sidebar.textContent, /↑|↓/);
@@ -539,11 +545,11 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   const drawer = document.querySelector('.sidebar-drawer');
   assert.doesNotMatch(drawer.textContent, /已保存分组|机柜|实验室/);
   assert.deepEqual(ids(drawer), ['pve-2', 'wiki', 'pve-1']);
-  await showMenu(drawer);
+  await openServiceMenu(drawer);
   drawer.dispatchEvent(new window.Event('cancel', { cancelable: true }));
   await until(() => !drawer.querySelector('.sidebar-menu'), 'Escape dismisses menu before drawer');
   assert.equal(drawer.open, true);
-  await showMenu(drawer);
+  await openServiceMenu(drawer);
   button(drawer, '⇅ 调整排序').click();
   await until(() => drawer.querySelectorAll('.drag-handle').length === 3, 'drawer edit mode opens');
   assert.equal(button(drawer, '完成排序').querySelector('.nav-label').textContent, '完成排序');
@@ -1135,8 +1141,8 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
     assert.equal(url, '/api/fnos/test');
     return { data: nasHost };
   } });
-  await until(() => document.querySelector('.sidebar-footer button')?.textContent.includes('增加服务'), 'add service available');
-  button(document, '增加服务').click();
+  await until(() => document.querySelector('.sidebar-footer'), 'sidebar ready');
+  button(await openServiceMenu(document), '＋ 增加服务').click();
   const dialog = () => document.querySelector('dialog[open]');
   await until(() => dialog()?.querySelector('select'), 'service form open');
   assert.ok(!dialog().querySelector('.danger-zone'), 'new service form has no delete entry');
@@ -1572,9 +1578,7 @@ test('sidebar opens full adapter pages even when their cards are on the overview
       await until(() => window.location.hash === '#/' && (!mobile || !sidebar()), 'overview opens and drawer closes');
     }
     await showSidebar();
-    button(sidebar(), '服务操作').click();
-    await until(() => sidebar().querySelector('.sidebar-menu'), 'service actions open');
-    button(sidebar(), '＋ 增加服务').click();
+    button(await openServiceMenu(sidebar()), '＋ 增加服务').click();
     await until(() => document.querySelector('.service-modal[open] .service-fields') &&
       (!mobile || !sidebar()), 'add form opens and drawer closes');
     assert.ok(!document.querySelector('.sidebar-menu'));
@@ -1773,7 +1777,7 @@ test('RouterOS template shows TLS warning, security guide, generated credentials
   let clipboard = '';
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
   await until(() => document.querySelector('.sidebar-footer'), 'sidebar ready');
-  button(document, '增加服务').click();
+  button(await openServiceMenu(document), '＋ 增加服务').click();
   await until(() => dialog()?.querySelector('select'), 'add service form');
   const template = dialog().querySelector('select');
   template.value = 'RouterOS 路由';
@@ -2615,14 +2619,22 @@ test('overview polling pauses while hidden and reloads widgets only on visibilit
   assert.equal(count('/api/overview/widgets'), visible.widgets);
 });
 
-test('Telegram notification modal saves, tests, and is available from the command palette', async t => {
+test('Telegram notification modal opens from service actions and the command palette, saves and tests', async t => {
   const app = fixture(t);
   const { document, window, calls } = app;
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
-  const toolbar = document.querySelector('.topbar .service-actions');
-  button(toolbar, '通知').click();
-  await until(() => document.querySelector('dialog[open] h2')?.textContent === 'Telegram 通知', 'notification modal opened');
+  const sidebar = document.querySelector('.sidebar');
+  assert.doesNotMatch(document.querySelector('.topbar').textContent, /通知/);
+  assert.doesNotMatch(sidebar.querySelector('nav').textContent, /通知/);
+  const notify = button(await openServiceMenu(sidebar), '◇ 通知设置');
+  notify.focus();
+  notify.click();
+  await until(() => document.querySelector('.notify-modal[open] input[type="password"]'), 'notification form loaded');
+  assert.ok(!sidebar.querySelector('.sidebar-menu'));
+  assert.equal(button(sidebar, '服务操作').getAttribute('aria-expanded'), 'false');
   const dialog = document.querySelector('dialog[open]');
+  assert.equal(dialog.querySelector('h2').textContent, 'Telegram 通知');
+  assert.match(dialog.textContent, /默认使用官方地址；如无法直连可填写自建反代地址。/);
   const field = label => [...dialog.querySelectorAll('label')].find(item => item.textContent.trim().startsWith(label))?.querySelector('input');
   const type = (input, value) => {
     const prototype = window.HTMLInputElement.prototype;
@@ -2651,6 +2663,7 @@ test('Telegram notification modal saves, tests, and is available from the comman
   await until(() => [...dialog.querySelectorAll('button')].some(item => item.textContent.trim() === '保存' && !item.disabled), 'notification config save finished');
   dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }));
   await until(() => !document.querySelector('dialog[open]'), 'notification modal closed');
+  assert.equal(document.activeElement, button(sidebar, '服务操作'));
 
   window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
   await until(() => document.querySelector('.palette'), 'command palette opened');

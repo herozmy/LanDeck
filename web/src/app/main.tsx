@@ -406,7 +406,6 @@ function App() {
           <div className="actions service-actions">
             {themeButton}
             <button className="btn" aria-haspopup="dialog" onClick={openAudit}>日志</button>
-            <button className="btn" aria-haspopup="dialog" onClick={openNotify}>通知</button>
             <button className="btn" aria-label="刷新服务" disabled={probing || !services.some(s => s.probe_type !== 'none')} onClick={() => void runProbes()}>{probing ? <><Spinner />正在探活…</> : '刷新服务'}</button>
             <button className={'btn' + (layout ? ' layout-active' : '')} aria-pressed={layout}
               disabled={!loaded || !widgets || savingWidgets} onClick={() => setLayout(active => !active)}>{layout ? '完成布局' : '调整布局'}</button>

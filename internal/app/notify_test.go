@@ -169,15 +169,17 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 	a.telegramHTTP = clientHTTP
 	configureTelegramForTest(t, a, telegramBase, "12345:state-secret", 2)
 	service := Service{ID: "svc", Name: "媒体服务", URL: "http://service.invalid", ProbeType: "http"}
-	base := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 12, 28, 15, 59, 0, 0, time.UTC)
+	offlineAt, recoveredAt := base.Add(30*time.Second), base.Add(2*time.Minute)
 
 	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: base})
 	if len(messages) != 0 || a.notifyStates[service.ID].consecutiveFailures != 1 {
 		t.Fatalf("first failure state = %+v, messages = %d", a.notifyStates[service.ID], len(messages))
 	}
-	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: base.Add(30 * time.Second)})
+	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: offlineAt})
 	waitNotifyTasks(t, a)
-	if len(messages) != 1 || !strings.Contains(messages[0], "服务离线") {
+	if len(messages) != 1 || !strings.Contains(messages[0], "服务离线") ||
+		!strings.HasSuffix(messages[0], "时间："+offlineAt.Local().Format(time.DateTime)) {
 		t.Fatalf("offline notification = %#v", messages)
 	}
 	a.observeProbe(service, &ProbeResult{Status: "offline", CheckedAt: base.Add(time.Minute)})
@@ -185,9 +187,10 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 	if len(messages) != 1 {
 		t.Fatalf("continued offline sent %d messages", len(messages))
 	}
-	a.observeProbe(service, &ProbeResult{Status: "online", LatencyMS: 23, CheckedAt: base.Add(2 * time.Minute)})
+	a.observeProbe(service, &ProbeResult{Status: "online", LatencyMS: 23, CheckedAt: recoveredAt})
 	waitNotifyTasks(t, a)
-	if len(messages) != 2 || !strings.Contains(messages[1], "服务恢复") || !strings.Contains(messages[1], "23 ms") || !strings.Contains(messages[1], "中断时长") {
+	if len(messages) != 2 || !strings.Contains(messages[1], "服务恢复") || !strings.Contains(messages[1], "23 ms") ||
+		!strings.Contains(messages[1], "中断时长") || !strings.HasSuffix(messages[1], "时间："+recoveredAt.Local().Format(time.DateTime)) {
 		t.Fatalf("recovery notification = %#v", messages)
 	}
 	if _, ok := a.notifyStates[service.ID]; ok {
@@ -228,7 +231,17 @@ func TestTelegramNotifyConfigEncryptsTokenAndReusesIt(t *testing.T) {
 	a, dir := testApp(t)
 	h := a.routes(nil)
 	const token = "98765:config-secret"
-	base, clientHTTP, closeServer := newNotifyTestTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	started := time.Now().Truncate(time.Second)
+	base, clientHTTP, closeServer := newNotifyTestTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		stamp := strings.TrimPrefix(body["text"], "🔔 LanDeck Telegram 测试消息\n发送时间：")
+		sentAt, err := time.ParseInLocation(time.DateTime, stamp, time.Local)
+		if err != nil || sentAt.Before(started) || sentAt.After(time.Now()) {
+			t.Errorf("unexpected local send time: %q", stamp)
+		}
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	defer closeServer()
