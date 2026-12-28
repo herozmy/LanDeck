@@ -68,6 +68,15 @@ type Audit struct {
 	Result      string    `json:"result"`
 }
 
+type telegramConfig struct {
+	Enabled          bool   `json:"enabled"`
+	ChatID           string `json:"chat_id"`
+	APIBase          string `json:"api_base,omitempty"`
+	FailureThreshold int    `json:"failure_threshold"`
+	NotifyRecovery   bool   `json:"notify_recovery"`
+	BotToken         []byte `json:"bot_token,omitempty"`
+}
+
 type state struct {
 	Services        map[string]record `json:"services"`
 	Groups          []string          `json:"groups"`
@@ -75,6 +84,7 @@ type state struct {
 	Audit           []Audit           `json:"audit"`
 	PinnedIDs       []string          `json:"pinned_ids,omitempty"`
 	OverviewWidgets overviewWidgets   `json:"overview_widgets,omitzero"`
+	Telegram        telegramConfig    `json:"telegram"`
 }
 
 const (
@@ -121,11 +131,26 @@ func openStore(dir string) (*store, error) {
 func (s *store) close() { _ = s.lockFile.Close() }
 
 func (s *store) load(dir string) error {
-	s.state = state{Services: map[string]record{}, Groups: []string{}, Locks: map[string]bool{}}
+	s.state = state{Services: map[string]record{}, Groups: []string{}, Locks: map[string]bool{}, Telegram: defaultTelegramConfig()}
 	data, err := os.ReadFile(s.path)
 	if err == nil {
+		var disk struct {
+			Telegram *struct {
+				FailureThreshold *int  `json:"failure_threshold"`
+				NotifyRecovery   *bool `json:"notify_recovery"`
+			} `json:"telegram"`
+		}
+		if err := json.Unmarshal(data, &disk); err != nil {
+			return err
+		}
 		if err := json.Unmarshal(data, &s.state); err != nil {
 			return err
+		}
+		if disk.Telegram == nil || disk.Telegram.FailureThreshold == nil || *disk.Telegram.FailureThreshold < 1 || *disk.Telegram.FailureThreshold > 10 {
+			s.state.Telegram.FailureThreshold = defaultTelegramConfig().FailureThreshold
+		}
+		if disk.Telegram == nil || disk.Telegram.NotifyRecovery == nil {
+			s.state.Telegram.NotifyRecovery = defaultTelegramConfig().NotifyRecovery
 		}
 		if s.state.Services == nil || s.state.Locks == nil {
 			return errors.New("数据文件结构无效")
@@ -189,6 +214,14 @@ func (s *store) load(dir string) error {
 		}
 		migrated[id] = sealed
 	}
+	var migratedTelegramToken []byte
+	if len(s.state.Telegram.BotToken) > 0 {
+		if _, err := s.decryptTelegramToken(s.state.Telegram.BotToken, s.state.Telegram.APIBase); err != nil {
+			if plaintext, legacyErr := s.aead.Open(nil, nil, s.state.Telegram.BotToken, []byte(legacyTelegramTokenContext)); legacyErr == nil {
+				migratedTelegramToken = s.encryptTelegramToken(string(plaintext), s.state.Telegram.APIBase)
+			}
+		}
+	}
 	staleAudits := false
 	for i := range s.state.Audit {
 		switch s.state.Audit[i].Result {
@@ -201,12 +234,15 @@ func (s *store) load(dir string) error {
 	pins := len(s.state.PinnedIDs) > 0 && !slices.ContainsFunc(s.state.OverviewWidgets.Widgets, func(widget OverviewWidget) bool {
 		return widget.Kind == "service_card"
 	})
-	if len(migrated) > 0 || pins || locksMigrated || staleAudits {
+	if len(migrated) > 0 || len(migratedTelegramToken) > 0 || pins || locksMigrated || staleAudits {
 		return s.update(func(st *state) error {
 			for id, sealed := range migrated {
 				rec := st.Services[id]
 				rec.Credential = sealed
 				st.Services[id] = rec
+			}
+			if len(migratedTelegramToken) > 0 {
+				st.Telegram.BotToken = migratedTelegramToken
 			}
 			if pins {
 				return st.migrateOverviewPins()
@@ -247,7 +283,9 @@ func (s *store) update(change func(*state) error) error {
 		Audit:           slices.Clone(s.state.Audit),
 		PinnedIDs:       slices.Clone(s.state.PinnedIDs),
 		OverviewWidgets: s.state.OverviewWidgets,
+		Telegram:        s.state.Telegram,
 	}
+	next.Telegram.BotToken = slices.Clone(s.state.Telegram.BotToken)
 	if err := change(&next); err != nil {
 		return err
 	}
@@ -394,6 +432,49 @@ func (s *store) decrypt(r record) (credential, error) {
 		}
 	}
 	return c, err
+}
+
+const legacyTelegramTokenContext = "v1\x00telegram\x00bot_token"
+
+func normalizedTelegramAPIBase(raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" {
+		return defaultTelegramAPIBase
+	}
+	return base
+}
+
+func telegramTokenContext(apiBase string) []byte {
+	return []byte("v2\x00telegram\x00bot_token\x00" + normalizedTelegramAPIBase(apiBase))
+}
+
+func defaultTelegramConfig() telegramConfig {
+	return telegramConfig{FailureThreshold: 2, NotifyRecovery: true}
+}
+
+func (s *store) encryptTelegramToken(token, apiBase string) []byte {
+	if token == "" {
+		return nil
+	}
+	return s.aead.Seal(nil, nil, []byte(token), telegramTokenContext(apiBase))
+}
+
+func (s *store) decryptTelegramToken(ciphertext []byte, apiBase string) (string, error) {
+	if len(ciphertext) == 0 {
+		return "", nil
+	}
+	data, err := s.aead.Open(nil, nil, ciphertext, telegramTokenContext(apiBase))
+	if err != nil {
+		return "", errors.New("Telegram Bot Token 解密失败")
+	}
+	return string(data), nil
+}
+
+func normalizeTelegramConfig(config telegramConfig) telegramConfig {
+	if config.FailureThreshold < 1 || config.FailureThreshold > 10 {
+		config.FailureThreshold = defaultTelegramConfig().FailureThreshold
+	}
+	return config
 }
 
 func (s *store) locked(key string) bool {

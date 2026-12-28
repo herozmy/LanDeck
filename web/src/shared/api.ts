@@ -50,6 +50,22 @@ export interface DashboardData {
   guests: Guest[];
 }
 export interface Audit { service_id?: string; id: string; time: string; service_name: string; action: string; target?: string; result: string }
+export interface TelegramNotifyConfig {
+  enabled: boolean;
+  chat_id: string;
+  api_base: string;
+  failure_threshold: number;
+  notify_recovery: boolean;
+  has_token: boolean;
+}
+export interface TelegramNotifyDraft {
+  enabled: boolean;
+  bot_token: string;
+  chat_id: string;
+  api_base: string;
+  failure_threshold: number;
+  notify_recovery: boolean;
+}
 export type Power = 'start' | 'shutdown' | 'reboot' | 'stop';
 export const powerNames: Record<Power, string> = {start: '开机', shutdown: '关机', reboot: '重启', stop: '强停'};
 export function formatLoadavg(values?: (number | string)[] | null) {

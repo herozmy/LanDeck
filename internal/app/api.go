@@ -33,6 +33,9 @@ type app struct {
 	rosMu            sync.Mutex
 	rosCounters      map[string]map[string]rosCounterSample
 	composeTasks     map[string]*fnosComposeTask
+	notifyMu         sync.Mutex
+	notifyStates     map[string]telegramNotificationState
+	telegramHTTP     *http.Client
 }
 
 func newApp(s *store) *app {
@@ -43,6 +46,7 @@ func newApp(s *store) *app {
 		fnos:         map[string]cachedFNOS{},
 		rosCounters:  map[string]map[string]rosCounterSample{},
 		composeTasks: map[string]*fnosComposeTask{},
+		notifyStates: map[string]telegramNotificationState{},
 	}
 	return a
 }
@@ -78,6 +82,9 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/groups", a.saveGroup)
 	api.HandleFunc("DELETE /api/groups", a.deleteGroup)
 	api.HandleFunc("POST /api/probes", a.runProbes)
+	api.HandleFunc("GET /api/notify/telegram", a.getTelegramNotify)
+	api.HandleFunc("PUT /api/notify/telegram", a.saveTelegramNotify)
+	api.HandleFunc("POST /api/notify/telegram/test", a.testTelegramNotify)
 	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, collectSystem(r.Context(), filepath.Dir(a.store.path)))
 	})

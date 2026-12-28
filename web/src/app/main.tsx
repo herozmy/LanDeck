@@ -11,6 +11,7 @@ import { HomeServices, SystemOverview } from '../features/overview';
 import { Sidebar } from '../layout/Sidebar';
 import { FNOS } from '../features/fnos';
 import { ROS } from '../features/ros';
+import { TelegramNotifyModal } from '../features/notify';
 import './styles.css';
 
 const refreshInterval = 15_000;
@@ -70,6 +71,7 @@ function App() {
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
   const [auditOpen, setAuditOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -130,6 +132,10 @@ function App() {
   function openAudit() {
     setAuditOpen(true);
     void loadAudit();
+  }
+  function openNotify() {
+    setDrawer(false);
+    setNotifyOpen(true);
   }
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -366,7 +372,7 @@ function App() {
     onClick={() => mobile ? setDrawer(open => !open) : setDesktopSidebarOpen(open => !open)}>◧</button>;
   const sidebarProps = {
     services, overview, activeServiceID: view === 'pve' ? current?.id : router?.id ?? nas?.id,
-    saving: ordering, error: orderError, browse, open: openService, add: () => add(), reorder,
+    saving: ordering, error: orderError, browse, open: openService, add: () => add(), openNotify, reorder,
   };
   const paletteItems: PaletteItem[] = [
     ...services.map(service => ({ id: 'service-' + service.id, label: service.name,
@@ -381,6 +387,7 @@ function App() {
     { id: 'cmd-layout', label: layout ? '完成布局' : '调整总览布局', hint: '命令', group: '命令',
       run: () => { if (browse()) setLayout(active => !active); } },
     { id: 'cmd-audit', label: '查看操作日志', hint: '命令', group: '命令', run: openAudit },
+    { id: 'cmd-notify', label: '配置 Telegram 通知', hint: '命令', group: '命令', run: openNotify },
   ];
   return <div className="app">
     <a className="skip-link" href="#content" onClick={e => { e.preventDefault(); document.getElementById('content')?.focus(); }}>跳到主要内容</a>
@@ -399,6 +406,7 @@ function App() {
           <div className="actions service-actions">
             {themeButton}
             <button className="btn" aria-haspopup="dialog" onClick={openAudit}>日志</button>
+            <button className="btn" aria-haspopup="dialog" onClick={openNotify}>通知</button>
             <button className="btn" aria-label="刷新服务" disabled={probing || !services.some(s => s.probe_type !== 'none')} onClick={() => void runProbes()}>{probing ? <><Spinner />正在探活…</> : '刷新服务'}</button>
             <button className={'btn' + (layout ? ' layout-active' : '')} aria-pressed={layout}
               disabled={!loaded || !widgets || savingWidgets} onClick={() => setLayout(active => !active)}>{layout ? '完成布局' : '调整布局'}</button>
@@ -443,6 +451,7 @@ function App() {
         {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} embedded />}
       </div>
     </Modal>}
+    {notifyOpen && <TelegramNotifyModal close={() => setNotifyOpen(false)} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();

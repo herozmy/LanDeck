@@ -740,3 +740,12 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   .image-preflight .modal-foot, .directory-picker .modal-foot { flex-direction: row; }
   .image-preflight .btn, .directory-picker .btn { min-height: 44px; }
 }
+
+.notify-body { gap: 12px; }
+.notify-section { display: grid; gap: 10px; }
+.notify-section .sec-title { margin-bottom: 0; }
+.field-help { color: var(--text-3); font-size: 11px; line-height: 1.5; }
+.notify-recovery { align-self: end; min-height: 36px; }
+@media (max-width: 767px) {
+  .notify-recovery { align-self: stretch; }
+}

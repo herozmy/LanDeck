@@ -11,11 +11,12 @@ interface Props {
   browse: () => void;
   open: (service: Service) => void;
   add: () => void;
+  openNotify: () => void;
   reorder: (ids: string[]) => void;
   close?: () => void;
 }
 
-export function Sidebar({ services, overview, activeServiceID, saving, error, browse, open, add, reorder, close }: Props) {
+export function Sidebar({ services, overview, activeServiceID, saving, error, browse, open, add, openNotify, reorder, close }: Props) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const sorting = editing && services.length > 0;
@@ -59,6 +60,8 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
         <button className={'nav-item ' + (overview ? 'active' : '')} aria-current={overview ? 'page' : undefined}
           aria-label="总览" title="总览" onClick={() => { setMenuOpen(false); browse(); }}>
           <span className="rail-icon" aria-hidden="true">▦</span><span className="nav-label">总览</span></button>
+        <button className="nav-item" aria-haspopup="dialog" aria-label="通知" title="通知" onClick={() => { setMenuOpen(false); openNotify(); }}>
+          <span className="rail-icon" aria-hidden="true">◇</span><span className="nav-label">通知</span></button>
       </nav>
       {services.length > 0 && <section aria-label="服务列表" className="nav-group sidebar-services">
         {sorting && <p id={hint} className="sidebar-sort-hint" aria-live="polite">

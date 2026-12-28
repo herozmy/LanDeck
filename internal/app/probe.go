@@ -112,6 +112,9 @@ func (a *app) probeAll(ctx context.Context) error {
 		return err
 	}
 	a.store.saveProbeResults(services, results)
+	for i, result := range results {
+		a.observeProbeIfCurrent(services[i].Service, services[i].Revision, result)
+	}
 	return nil
 }
 

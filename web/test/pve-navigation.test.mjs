@@ -69,13 +69,21 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
   const calls = [];
   let failDashboard = false;
   let systemReads = 0;
+  let notifyConfig = { enabled: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true, has_token: true };
   window.fetch = async (url, options) => {
     const { method, body } = options;
     calls.push({ url, method, signal: options.signal, body });
     const payload = body && JSON.parse(body);
     let data;
     let status = 200;
-    if (url === '/api/services') {
+    if (url === '/api/notify/telegram') {
+      if (method === 'PUT') {
+        notifyConfig = { ...notifyConfig, ...payload, has_token: payload.bot_token?.trim() ? true : notifyConfig.has_token };
+      }
+      data = { ...notifyConfig };
+    } else if (url === '/api/notify/telegram/test') {
+      data = { ok: true, message: '测试消息已发送' };
+    } else if (url === '/api/services') {
       if (method === 'POST') {
         const service = { ...payload, id: 'new-' + services.length, sort_order: services.length, has_credential: false };
         services.push(service);
@@ -205,7 +213,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(!document.querySelector('.sidebar, .mobile-nav'));
 
   const toolbar = document.querySelector('.topbar .service-actions');
-  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '刷新服务', '调整布局']);
+  assert.deepEqual([...toolbar.querySelectorAll('button')].map(item => item.textContent.trim()), ['', '日志', '通知', '刷新服务', '调整布局']);
   assert.doesNotMatch(document.body.textContent, /首页展示区|已选 \d+ 项/);
   const theme = button(toolbar, '切换为深色主题');
   assert.equal(theme.title, theme.getAttribute('aria-label'));
@@ -349,7 +357,7 @@ test('empty sidebar and drawer show only overview and add-service navigation', a
   const sidebar = document.querySelector('.sidebar');
   assert.equal(sidebar.querySelector('.brand-icon').textContent, 'LD');
   assert.equal(sidebar.querySelector('.brand-title').textContent, 'LanDeck');
-  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '增加服务']);
+  assert.deepEqual([...sidebar.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['总览', '通知', '增加服务']);
   assert.ok(!sidebar.classList.contains('rail'));
   assert.equal(button(sidebar, '总览').querySelector('.nav-label').textContent, '总览');
   assert.ok(!sidebar.querySelector('.pill, .empty, .sidebar-row'));
@@ -2605,4 +2613,49 @@ test('overview polling pauses while hidden and reloads widgets only on visibilit
   polls.forEach(poll => poll.callback());
   await until(() => count('/api/services') > visible.services && count('/api/system') > visible.system, 'visible polling refreshed services and system');
   assert.equal(count('/api/overview/widgets'), visible.widgets);
+});
+
+test('Telegram notification modal saves, tests, and is available from the command palette', async t => {
+  const app = fixture(t);
+  const { document, window, calls } = app;
+  await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+  const toolbar = document.querySelector('.topbar .service-actions');
+  button(toolbar, '通知').click();
+  await until(() => document.querySelector('dialog[open] h2')?.textContent === 'Telegram 通知', 'notification modal opened');
+  const dialog = document.querySelector('dialog[open]');
+  const field = label => [...dialog.querySelectorAll('label')].find(item => item.textContent.trim().startsWith(label))?.querySelector('input');
+  const type = (input, value) => {
+    const prototype = window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  const token = field('Bot Token');
+  assert.equal(token.getAttribute('placeholder'), '已保存，留空保持不变');
+  type(token, '12345:test-token');
+  type(field('Chat ID'), '-100123');
+  type(field('连续失败次数阈值'), '3');
+  const enabled = [...dialog.querySelectorAll('label')].find(item => item.textContent.includes('启用 Telegram 故障通知')).querySelector('input');
+  enabled.click();
+  button(dialog, '发送测试').click();
+  await until(() => calls.some(call => call.url === '/api/notify/telegram/test' && call.method === 'POST'), 'notification test sent');
+  const testCall = calls.find(call => call.url === '/api/notify/telegram/test' && call.method === 'POST');
+  assert.equal(JSON.parse(testCall.body).bot_token, '12345:test-token');
+  await until(() => [...dialog.querySelectorAll('button')].some(item => item.textContent.trim() === '发送测试' && !item.disabled), 'notification test finished');
+  button(dialog, '保存').click();
+  await until(() => calls.some(call => call.url === '/api/notify/telegram' && call.method === 'PUT'), 'notification config saved');
+  const saveCall = calls.find(call => call.url === '/api/notify/telegram' && call.method === 'PUT');
+  const saved = JSON.parse(saveCall.body);
+  assert.equal(saved.bot_token, '12345:test-token');
+  assert.equal(saved.chat_id, '-100123');
+  assert.equal(saved.failure_threshold, 3);
+  await until(() => [...dialog.querySelectorAll('button')].some(item => item.textContent.trim() === '保存' && !item.disabled), 'notification config save finished');
+  dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+  await until(() => !document.querySelector('dialog[open]'), 'notification modal closed');
+
+  window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  await until(() => document.querySelector('.palette'), 'command palette opened');
+  const notifyCommand = [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '配置 Telegram 通知');
+  assert.ok(notifyCommand, 'missing Telegram command');
+  notifyCommand.click();
+  await until(() => document.querySelector('dialog[open] h2')?.textContent === 'Telegram 通知', 'command palette opens notification modal');
 });

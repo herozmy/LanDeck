@@ -1,0 +1,1 @@
+export { TelegramNotifyModal } from './TelegramNotifyModal';

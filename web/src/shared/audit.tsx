@@ -7,6 +7,7 @@ const auditActionNames: Record<string, string> = {
   backup_create: '创建备份', backup_protect: '更改备份保护', backup_delete: '删除备份',
   compose_save: '保存 Compose', compose_deploy: '部署 Compose', compose_pull: '更新 Compose 镜像',
   image_upgrade: '升级 Docker 镜像', image_remove: '删除 Docker 镜像', image_prune: '清理未使用镜像', compose_mkdir: '新建 NAS 子目录',
+  notify_config: '保存通知配置', notify_test: '测试通知', notify: '故障通知',
 };
 
 export function auditActionLabel(entry: Audit) {
