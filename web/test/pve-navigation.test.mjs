@@ -264,7 +264,34 @@ test('generic Bento cards show probe metrics and the applicable links', async t 
   assert.match(cards[0].querySelector('.probe-meta').textContent, /18 ms/);
   assert.deepEqual([...cards[0].querySelectorAll('footer a')].map(link => link.textContent), ['打开内网', '打开外网']);
   assert.equal(cards[1].querySelectorAll('footer a').length, 0);
+  assert.equal(document.querySelector('.probe-history'), null);
   assert.ok(!calls.some(call => call.url.includes('/pve/')));
+});
+
+test('mobile service cards show only the last 30 probes with status, time and latency', async t => {
+  const history = Array.from({ length: 32 }, (_, i) => ({
+    status: 'online', http_status: 200, latency_ms: i, checked_at: new Date(Date.UTC(2026, 11, 9, 10, i)).toISOString(),
+  }));
+  history[30] = { ...history[30], status: 'offline', http_status: 503, latency_ms: 500 };
+  const tcp = { status: 'online', latency_ms: 0, checked_at: history[0].checked_at };
+  const web = { ...testServices[0], id: 'web', adapter_type: 'none', probe: history.at(-1), probe_history: history };
+  const { document } = fixture(t, '#/', { viewportWidth: 375, mirrorDesktopToMobile: true, initialServices: [
+    web, { ...web, id: 'tcp', probe_type: 'tcp', probe: tcp, probe_history: [tcp] },
+    { ...web, id: 'disabled', probe_type: 'none' }, { ...web, id: 'empty', probe_history: [] },
+  ] });
+  await until(() => document.querySelectorAll('.service-card').length === 4, 'mobile cards loaded');
+  const chart = document.querySelector('#service-card-web .probe-history');
+  assert.match(chart.getAttribute('aria-label'), /最近 30 次探活，29 次在线/);
+  const bars = chart.querySelectorAll('span');
+  assert.equal(bars.length, 30);
+  assert.match(bars[0].title, /\d\d:\d\d:\d\d · 在线 · HTTP 200 · 2 ms$/);
+  assert.equal(bars[28].className, 'offline');
+  assert.match(bars[28].title, /离线 · HTTP 503 · 500 ms$/);
+  assert.equal(bars[29].className, 'online');
+  assert.match(bars[29].title, /在线 · HTTP 200 · 31 ms$/);
+  assert.ok(parseFloat(bars[28].style.height) > parseFloat(bars[29].style.height));
+  assert.match(document.querySelector('#service-card-tcp .probe-history span').title, /在线 · 0 ms$/);
+  assert.equal(document.querySelectorAll('.probe-history').length, 2);
 });
 
 test('hash navigation survives reload and browser history', async t => {

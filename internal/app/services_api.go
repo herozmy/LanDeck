@@ -12,7 +12,8 @@ import (
 
 func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 	s := in.Service
-	s.ID, s.Probe, s.HasCredential = id, nil, false
+	s.ID, s.HasCredential = id, false
+	s.Probe, s.ProbeHistory = nil, nil
 	s.Name = strings.TrimSpace(s.Name)
 	s.Group = strings.TrimSpace(s.Group)
 	s.URL, s.ExternalURL = strings.TrimSpace(s.URL), strings.TrimSpace(s.ExternalURL)
@@ -28,9 +29,6 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 	}
 	if s.Adapter == "pve" {
 		s.URL = normalizePVEURL(s.URL)
-	}
-	if old.URL == s.URL && old.ProbeType == s.ProbeType && old.Insecure == s.Insecure {
-		s.Probe = old.Probe
 	}
 	out := record{Service: s, Revision: randomID()}
 	if s.Adapter == "none" {
@@ -323,10 +321,6 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 			} else if len(st.Services) > 0 {
 				next.SortOrder++
 			}
-		}
-		current := st.Services[id]
-		if current.URL == next.URL && current.ProbeType == next.ProbeType && current.Insecure == next.Insecure {
-			next.Probe = current.Probe
 		}
 		if old.ID != "" {
 			// Locks follow the physical target across address edits and

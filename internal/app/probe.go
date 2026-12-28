@@ -83,7 +83,10 @@ func (a *app) probe(ctx context.Context, s Service) *ProbeResult {
 func (a *app) probeAll(ctx context.Context) error {
 	a.probeMu.Lock()
 	defer a.probeMu.Unlock()
-	services := a.store.list()
+	// Probing only needs the configuration and revision, not a copy of every history.
+	a.store.mu.RLock()
+	services := sortedRecords(a.store.state.Services)
+	a.store.mu.RUnlock()
 	if len(services) == 0 {
 		return nil
 	}

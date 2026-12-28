@@ -17,10 +17,18 @@ export interface ServiceDraft {
   otp?: string;
 }
 
+export interface ProbeResult {
+  status: 'online' | 'offline';
+  http_status?: number;
+  latency_ms: number;
+  checked_at: string;
+}
+
 export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp'> {
   id: string;
   has_credential: boolean;
-  probe?: { status: 'online' | 'offline'; http_status?: number; latency_ms: number; checked_at: string };
+  probe?: ProbeResult;
+  probe_history?: ProbeResult[];
 }
 
 
@@ -60,9 +68,10 @@ export function serviceStatus(service: Service) {
   if (!service.probe) return { label: '待探活', className: 'stopped' };
   return service.probe.status === 'online' ? { label: '在线', className: '' } : { label: '离线', className: 'offline' };
 }
-export const formatTime = (time: string) => new Intl.DateTimeFormat('zh-CN', {
+const timeFormatter = new Intl.DateTimeFormat('zh-CN', {
   month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-}).format(new Date(time));
+});
+export const formatTime = (time: string) => timeFormatter.format(new Date(time));
 
 const requestTimeoutMs = 30_000;
 export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal,

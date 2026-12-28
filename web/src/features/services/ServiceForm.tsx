@@ -213,7 +213,7 @@ export function ServiceForm({ initial, close, saved, auditChanged, remove }: {
 }) {
   const [value, setValue] = useState<ServiceDraft>(() => {
     if (!('has_credential' in initial)) return initial;
-    const { has_credential: _credential, probe: _probe, ...draft } = initial;
+    const { has_credential: _credential, probe: _probe, probe_history: _history, ...draft } = initial;
     return { ...draft, auth_mode: draft.auth_mode ?? 'token' };
   });
   const [pending, setPending] = useState<'test' | 'save' | 'group'>();

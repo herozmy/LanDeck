@@ -683,7 +683,7 @@ func TestProbeTCPAndAll(t *testing.T) {
 	}
 	for _, s := range out {
 		if s.Name == "none" {
-			if s.Probe != nil {
+			if s.Probe != nil || s.ProbeHistory != nil {
 				t.Fatal("disabled probe got a result")
 			}
 			continue
@@ -694,6 +694,9 @@ func TestProbeTCPAndAll(t *testing.T) {
 		}
 		if s.Probe == nil || s.Probe.Status != want || s.Probe.HTTPStatus != 0 || s.Probe.CheckedAt.IsZero() {
 			t.Fatalf("%+v probe: %+v", s, s.Probe)
+		}
+		if len(s.ProbeHistory) != 1 || s.ProbeHistory[0] != *s.Probe {
+			t.Fatalf("probe history for %s: %+v", s.Name, s.ProbeHistory)
 		}
 		if rec, _ := a.store.get(s.ID); rec.Probe == nil || rec.Probe.CheckedAt != s.Probe.CheckedAt {
 			t.Fatal("probe result not saved")
@@ -847,6 +850,44 @@ func TestAllowedHostsEnv(t *testing.T) {
 	check(h, "localhost:8080", 200)
 }
 
+func TestProbeHistoryLimitAndSnapshots(t *testing.T) {
+	a, _ := testApp(t)
+	s := a.store
+	request(t, a.routes(nil), "POST", "/api/services", sample("web", "https://web.invalid"), 201)
+	previous := s.list()
+	for i := range 63 {
+		s.saveProbeResults(previous, []*ProbeResult{{Status: "online", LatencyMS: int64(i)}})
+	}
+	s.saveProbeResults(previous, []*ProbeResult{nil})
+	rec, _ := s.get(previous[0].ID)
+	if len(rec.ProbeHistory) != 60 || rec.Probe == nil || rec.Probe.LatencyMS != 62 {
+		t.Fatalf("history length = %d, latest = %+v", len(rec.ProbeHistory), rec.Probe)
+	}
+	for i, result := range rec.ProbeHistory {
+		if result.LatencyMS != int64(i+3) {
+			t.Fatalf("history[%d] = %+v", i, result)
+		}
+	}
+	rec.ProbeHistory[0].LatencyMS = -1
+	s.list()[0].ProbeHistory[1].LatencyMS = -1
+	fresh, _ := s.get(rec.ID)
+	if fresh.ProbeHistory[0].LatencyMS != 3 || fresh.ProbeHistory[1].LatencyMS != 4 {
+		t.Fatal("get or list exposed the history backing array")
+	}
+
+	// Even writing back a complete snapshot must not persist probe data.
+	if err := s.update(func(st *state) error { st.Services[fresh.ID] = fresh; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"probe"`)) || bytes.Contains(data, []byte(`"probe_history"`)) {
+		t.Fatal("probe data persisted in state.json")
+	}
+}
+
 func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	a, dir := testApp(t)
 	a.dialTCP = func(context.Context, string, string) (net.Conn, error) {
@@ -870,12 +911,16 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	if err := a.probeAll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	updated := readJSON[[]Service](t, request(t, h, "GET", "/api/services", nil, 200))
-	if updated[0].Probe == nil || updated[0].Probe.Status != "online" {
-		t.Fatalf("probe missing from API: %+v", updated)
+	res := request(t, h, "GET", "/api/services", nil, 200)
+	updated := readJSON[[]Service](t, res)[0]
+	if !bytes.Contains(res.Body.Bytes(), []byte(`"probe_history":`)) || updated.Probe == nil || updated.Probe.Status != "online" ||
+		len(updated.ProbeHistory) != 1 || updated.ProbeHistory[0] != *updated.Probe {
+		t.Fatalf("probe or history missing from API: %+v", updated)
 	}
-	if got := readJSON[Service](t, request(t, h, "GET", "/api/services/"+created.ID, nil, 200)); got.Probe == nil {
-		t.Fatal("single-service API omitted probe")
+	endpoint := "/api/services/" + created.ID
+	got := readJSON[Service](t, request(t, h, "GET", endpoint, nil, 200))
+	if got.Probe == nil || len(got.ProbeHistory) != 1 || got.ProbeHistory[0] != *updated.Probe {
+		t.Fatal("single-service API omitted probe or history")
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {
@@ -885,49 +930,39 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(before, after) || !info.ModTime().Equal(afterInfo.ModTime()) {
+	if !bytes.Equal(before, after) || !os.SameFile(info, afterInfo) || !info.ModTime().Equal(afterInfo.ModTime()) {
 		t.Fatal("probeAll rewrote state.json")
 	}
 
+	stale, _ := a.store.get(created.ID)
+	in.Name = "renamed"
+	in.ProbeHistory = []ProbeResult{{Status: "offline"}}
+	request(t, h, "PUT", endpoint, in, 200)
+	a.store.saveProbeResults([]record{stale}, []*ProbeResult{{Status: "offline"}})
+	current, _ := a.store.get(created.ID)
+	if current.Probe != stale.Probe || len(current.ProbeHistory) != 1 || current.ProbeHistory[0] != *stale.Probe {
+		t.Fatal("rename, client data or stale revision changed cached results")
+	}
 	for _, field := range []string{"url", "probe_type", "insecure_skip_verify"} {
 		rec, _ := a.store.get(created.ID)
-		probe := &ProbeResult{Status: "online", CheckedAt: time.Now()}
-		a.store.probeMu.Lock()
-		a.store.probes[created.ID] = probe
-		a.store.probeMu.Unlock()
-		if err := a.store.update(func(st *state) error {
-			r := st.Services[created.ID]
-			switch field {
-			case "url":
-				r.URL = "tcp://other.invalid:81"
-			case "probe_type":
-				r.ProbeType = "none"
-			case "insecure_skip_verify":
-				r.Insecure = !r.Insecure
-			}
-			st.Services[created.ID] = r
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+		a.store.saveProbeResults([]record{rec}, []*ProbeResult{{Status: "online"}})
+		switch field {
+		case "url":
+			in.URL = "https://other.invalid:81"
+		case "probe_type":
+			in.ProbeType = "http"
+		case "insecure_skip_verify":
+			in.Insecure = true
 		}
-		if current, _ := a.store.get(created.ID); current.Probe != nil {
-			t.Fatalf("probe remained after %s change (prior revision %s)", field, rec.Revision)
+		current := readJSON[Service](t, request(t, h, "PUT", endpoint, in, 200))
+		if current.Probe != nil || current.ProbeHistory != nil {
+			t.Fatalf("probe or history remained after %s change", field)
 		}
 	}
-	probe := &ProbeResult{Status: "online"}
-	a.store.probeMu.Lock()
-	a.store.probes[created.ID] = probe
-	a.store.probeMu.Unlock()
-	stale := record{Service: Service{ID: created.ID}, Revision: "stale"}
-	a.store.saveProbeResults([]record{stale}, []*ProbeResult{{Status: "offline"}})
-	if current, _ := a.store.get(created.ID); current.Probe != probe {
-		t.Fatal("stale revision replaced cached probe")
-	}
-	if err := a.store.update(func(st *state) error { delete(st.Services, created.ID); return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := a.store.get(created.ID); ok {
-		t.Fatal("service remains after delete")
+	a.store.saveProbeResults(a.store.list(), []*ProbeResult{{Status: "online"}})
+	request(t, h, "DELETE", endpoint, nil, 204)
+	if len(a.store.probes) != 0 || len(a.store.probeHistory) != 0 {
+		t.Fatal("deleted service left probe data in memory")
 	}
 }
 

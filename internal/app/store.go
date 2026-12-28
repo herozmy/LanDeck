@@ -20,19 +20,21 @@ import (
 )
 
 type Service struct {
-	ID            string       `json:"id"`
-	Name          string       `json:"name"`
-	Group         string       `json:"group"`
-	URL           string       `json:"url"`
-	ExternalURL   string       `json:"external_url"`
-	ProbeType     string       `json:"probe_type"`
-	Insecure      bool         `json:"insecure_skip_verify"`
-	Adapter       string       `json:"adapter_type"`
-	Description   string       `json:"description"`
-	SortOrder     int          `json:"sort_order"`
-	AuthMode      string       `json:"auth_mode,omitempty"`
-	HasCredential bool         `json:"has_credential"`
-	Probe         *ProbeResult `json:"probe,omitempty"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Group         string `json:"group"`
+	URL           string `json:"url"`
+	ExternalURL   string `json:"external_url"`
+	ProbeType     string `json:"probe_type"`
+	Insecure      bool   `json:"insecure_skip_verify"`
+	Adapter       string `json:"adapter_type"`
+	Description   string `json:"description"`
+	SortOrder     int    `json:"sort_order"`
+	AuthMode      string `json:"auth_mode,omitempty"`
+	HasCredential bool   `json:"has_credential"`
+
+	Probe        *ProbeResult  `json:"probe,omitempty"`
+	ProbeHistory []ProbeResult `json:"probe_history,omitempty"`
 }
 
 type serviceInput struct {
@@ -75,16 +77,22 @@ type state struct {
 	OverviewWidgets overviewWidgets   `json:"overview_widgets,omitzero"`
 }
 
-const maxAuditEntries = 500
+const (
+	maxAuditEntries = 500
+	maxProbeHistory = 60
+)
 
 type store struct {
 	mu       sync.RWMutex
-	probeMu  sync.RWMutex
-	probes   map[string]*ProbeResult
 	path     string
 	state    state
 	aead     cipher.AEAD
 	lockFile *os.File
+
+	// Transient probe data. Always acquire mu before probeMu.
+	probeMu      sync.RWMutex
+	probes       map[string]*ProbeResult
+	probeHistory map[string][]ProbeResult
 }
 
 func openStore(dir string) (*store, error) {
@@ -99,7 +107,10 @@ func openStore(dir string) (*store, error) {
 		lock.Close()
 		return nil, fmt.Errorf("数据目录已在使用: %w", err)
 	}
-	s := &store{path: filepath.Join(dir, "state.json"), lockFile: lock, probes: map[string]*ProbeResult{}}
+	s := &store{
+		path: filepath.Join(dir, "state.json"), lockFile: lock,
+		probes: map[string]*ProbeResult{}, probeHistory: map[string][]ProbeResult{},
+	}
 	if err := s.load(dir); err != nil {
 		s.close()
 		return nil, err
@@ -122,9 +133,9 @@ func (s *store) load(dir string) error {
 		for id, rec := range s.state.Services {
 			if rec.Probe != nil {
 				s.probes[id] = rec.Probe
-				rec.Probe = nil
-				s.state.Services[id] = rec
 			}
+			rec.Probe, rec.ProbeHistory = nil, nil
+			s.state.Services[id] = rec
 		}
 		if s.state.Groups == nil {
 			s.state.Groups = []string{}
@@ -241,7 +252,7 @@ func (s *store) update(change func(*state) error) error {
 		return err
 	}
 	for id, rec := range next.Services {
-		rec.Probe = nil
+		rec.Probe, rec.ProbeHistory = nil, nil
 		next.Services[id] = rec
 	}
 	data, err := json.Marshal(next)
@@ -256,6 +267,7 @@ func (s *store) update(change func(*state) error) error {
 		current, ok := next.Services[id]
 		if !ok || previous.URL != current.URL || previous.ProbeType != current.ProbeType || previous.Insecure != current.Insecure {
 			delete(s.probes, id)
+			delete(s.probeHistory, id)
 		}
 	}
 	s.probeMu.Unlock()
@@ -282,6 +294,7 @@ func (s *store) get(id string) (record, bool) {
 	if ok {
 		s.probeMu.RLock()
 		r.Probe = s.probes[id]
+		r.ProbeHistory = slices.Clone(s.probeHistory[id])
 		s.probeMu.RUnlock()
 	}
 	return r, ok
@@ -294,6 +307,7 @@ func (s *store) list() []record {
 	s.probeMu.RLock()
 	for i := range out {
 		out[i].Probe = s.probes[out[i].ID]
+		out[i].ProbeHistory = slices.Clone(s.probeHistory[out[i].ID])
 	}
 	s.probeMu.RUnlock()
 	return out
@@ -401,9 +415,16 @@ func (s *store) saveProbeResults(previous []record, results []*ProbeResult) {
 	s.probeMu.Lock()
 	defer s.probeMu.Unlock()
 	for i, rec := range previous {
-		if current, ok := s.state.Services[rec.ID]; ok && current.Revision == rec.Revision {
-			s.probes[rec.ID] = results[i]
+		current, ok := s.state.Services[rec.ID]
+		if !ok || current.Revision != rec.Revision || results[i] == nil {
+			continue
 		}
+		s.probes[rec.ID] = results[i]
+		history := append(s.probeHistory[rec.ID], *results[i])
+		if len(history) > maxProbeHistory {
+			history = slices.Clone(history[len(history)-maxProbeHistory:])
+		}
+		s.probeHistory[rec.ID] = history
 	}
 }
 

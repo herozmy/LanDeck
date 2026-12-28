@@ -57,6 +57,20 @@ export function SystemOverview({ services, loaded, system, error }: {
   </section>;
 }
 
+function ProbeHistory({ service }: { service: Service }) {
+  if (service.probe_type === 'none' || !service.probe_history?.length) return null;
+  const recent = service.probe_history.slice(-30);
+  const online = recent.filter(result => result.status === 'online').length;
+  return <div className="probe-history" role="img" aria-label={`最近 ${recent.length} 次探活，${online} 次在线，柱越高延迟越长`}>
+    {recent.map(({ checked_at, status, http_status, latency_ms }, index) => {
+      const state = status === 'online' ? '在线' : '离线';
+      const http = http_status ? ` · HTTP ${http_status}` : '';
+      return <span key={checked_at + '-' + index} className={status} style={{ height: 6 + Math.min(10, Math.log2(latency_ms + 1)) }}
+        title={`${formatTime(checked_at)} · ${state}${http} · ${latency_ms} ms`} />;
+    })}
+  </div>;
+}
+
 function ServiceCard({ widget, service, mobile, edit, openPVE, openFNOS, openROS, nas, nasError, controls, sortProps }: {
   widget: OverviewWidget; service: Service; mobile: boolean; edit: () => void; openPVE: () => void; openFNOS: () => void; openROS: () => void; nas?: FNOSDashboard; nasError?: string;
   controls?: ReactNode; sortProps?: React.ComponentProps<'article'>;
@@ -88,6 +102,7 @@ function ServiceCard({ widget, service, mobile, edit, openPVE, openFNOS, openROS
       <span>{service.probe_type === 'none' ? '已禁用探活' : service.probe_type.toUpperCase() + ' 探活'}</span>
       {probe && <><span>{probe.latency_ms} ms</span><time dateTime={probe.checked_at}>{formatTime(probe.checked_at)}</time></>}
     </p>
+    <ProbeHistory service={service} />
     {service.description && <p className="description">{service.description}</p>}
     <footer className="service-card-footer">
       {!controls && <div className="service-card-edits">
