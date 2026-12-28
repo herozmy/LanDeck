@@ -43,6 +43,48 @@ func telegramUsage(used, total uint64) string {
 	return fmt.Sprintf("%.1f/%.1f GiB (%.0f%%)", float64(used)/(1<<30), float64(total)/(1<<30), 100*float64(used)/float64(total))
 }
 
+func telegramStatusLabel(status string) string {
+	status = strings.TrimSpace(status)
+	switch strings.ToLower(status) {
+	case "online":
+		return "在线"
+	case "offline":
+		return "离线"
+	case "running":
+		return "运行中"
+	case "stopped":
+		return "已停止"
+	case "paused":
+		return "已暂停"
+	case "exited":
+		return "已退出"
+	case "created":
+		return "已创建"
+	case "restarting":
+		return "重启中"
+	case "dead":
+		return "异常终止"
+	case "error":
+		return "错误"
+	case "clean", "active", "healthy":
+		return "正常"
+	case "degraded":
+		return "降级"
+	case "recovering", "resyncing", "reshaping":
+		return "同步/重建中"
+	case "up":
+		return "已启用"
+	case "down":
+		return "已断开"
+	case "disabled":
+		return "已禁用"
+	case "":
+		return "未知"
+	default:
+		return status
+	}
+}
+
 func telegramStateIcon(status string) string {
 	switch status {
 	case "running", "online":
@@ -106,7 +148,7 @@ func (a *app) telegramNAS(ctx context.Context, rec record, summary *telegramSect
 		}
 		summary.WriteString("\n" + tgCode("内存 "+telegramUsage(d.Host.Memory.Used, d.Host.Memory.Total)))
 		for _, pool := range d.Pools {
-			summary.WriteString("\n" + summary.code("存储池 %s · %s · %s · %s", pool.Name, pool.RAID, pool.Status, telegramUsage(pool.Used, pool.Total)))
+			summary.WriteString("\n" + summary.code("存储池 %s · %s · %s · %s", pool.Name, pool.RAID, telegramStatusLabel(pool.Status), telegramUsage(pool.Used, pool.Total)))
 		}
 		if len(d.Warnings) > 0 {
 			summary.WriteString("\n⚠️ <i>部分资源信息不可用</i>")
@@ -130,7 +172,7 @@ func (a *app) telegramPVE(ctx context.Context, rec record, summary *telegramSect
 	}
 	for _, node := range nodes {
 		if summary != nil {
-			fmt.Fprintf(summary, "\n%s 节点 %s", telegramStateIcon(node.Status), summary.code("%s · %s", node.Name, node.Status))
+			fmt.Fprintf(summary, "\n%s 节点 %s", telegramStateIcon(node.Status), summary.code("%s · %s", node.Name, telegramStatusLabel(node.Status)))
 		}
 		if node.Status == "offline" {
 			continue
@@ -243,7 +285,7 @@ func (a *app) telegramSummary(ctx context.Context, command string) string {
 			var devices []telegramDevice
 			devices, err = a.telegramInventory(ctx, rec, &section)
 			for _, device := range devices {
-				fmt.Fprintf(&section, "\n%s %s · %s", telegramStateIcon(device.status), section.esc(device.label()), section.esc(device.status))
+				fmt.Fprintf(&section, "\n%s %s · %s", telegramStateIcon(device.status), section.esc(device.label()), section.esc(telegramStatusLabel(device.status)))
 				if a.store.locked(device.target.lockKey(rec)) {
 					section.WriteString(" 🔒")
 				}

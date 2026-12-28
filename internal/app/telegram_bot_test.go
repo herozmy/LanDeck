@@ -342,6 +342,21 @@ func TestTelegramHTMLTruncation(t *testing.T) {
 	}
 }
 
+func TestTelegramStatusLabel(t *testing.T) {
+	for status, want := range map[string]string{
+		" Online ": "在线", "offline": "离线", "RUNNING": "运行中", "stopped": "已停止",
+		"paused": "已暂停", "exited": "已退出", "created": "已创建", "restarting": "重启中",
+		"dead": "异常终止", "error": "错误", "clean": "正常", "active": "正常", "healthy": "正常",
+		"degraded": "降级", "recovering": "同步/重建中", "resyncing": "同步/重建中", "reshaping": "同步/重建中",
+		"up": "已启用", "down": "已断开", "disabled": "已禁用",
+		"": "未知", "  ": "未知", "  Rare<&>  ": "Rare<&>",
+	} {
+		if got := telegramStatusLabel(status); got != want {
+			t.Errorf("telegramStatusLabel(%q) = %q, want %q", status, got, want)
+		}
+	}
+}
+
 func TestTelegramDockerShortID(t *testing.T) {
 	for _, id := range []string{"", "abc", "123456789012", "123456789012abcd"} {
 		d := telegramDevice{target: powerTarget{kind: "docker", id: id}, name: "web"}
@@ -426,8 +441,8 @@ func TestTelegramBotPVEControl(t *testing.T) {
 		request(t, h, "PUT", "/api/services/"+rec.ID+"/pve/nodes/node1/qemu/100/lock", map[string]bool{"locked": on, "confirmed": true}, 200)
 	}
 	lock(true)
-	f.command("/pve", "🖥 PVE · <b>PVE</b>", "<code>node1 · online</code>", "<code>CPU 25.0%", "内存 1.0/2.0 GiB",
-		"🟢 node1 · VM 100 router &lt;vm&gt;&amp; [已隐藏] [已隐藏]", "running 🔒", "🔴 node1 · LXC 101 media", "stopped")
+	f.command("/pve", "🖥 PVE · <b>PVE</b>", "<code>node1 · 在线</code>", "<code>CPU 25.0%", "内存 1.0/2.0 GiB",
+		"🟢 node1 · VM 100 router &lt;vm&gt;&amp; [已隐藏] [已隐藏] · 运行中 🔒", "🔴 node1 · LXC 101 media · 已停止")
 	f.command("/pve_power stop 100", "已锁定")
 	if len(f.bot.pending) != 0 {
 		t.Fatal("issued confirmation for locked guest")
@@ -526,10 +541,19 @@ func TestTelegramBotNASControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ambiguous atomic.Bool
+	var alternateInventory atomic.Bool
 	mock := &mockFNOS{key: key, rpc: func(method string, _ map[string]any) []map[string]any {
-		if method == "appcgi.dockermgr.containerList" && ambiguous.Load() {
-			return []map[string]any{{"result": "succ", "rsp": []map[string]any{{"Id": mockDockerID, "Names": []string{"/web"}}, {"Id": mockDockerID[:63] + "b", "Names": []string{"/another</b>& nas-password +&= 012345"}}}}}
+		if !alternateInventory.Load() {
+			return nil
+		}
+		switch method {
+		case "stor.state":
+			return []map[string]any{{"result": "succ", "state": []map[string]any{{"uuid": "pool-1", "level": "raid1", "arrayState": "clean"}}}}
+		case "appcgi.dockermgr.containerList":
+			return []map[string]any{{"result": "succ", "rsp": []map[string]any{
+				{"Id": mockDockerID, "Names": []string{"/web"}, "State": "stopped"},
+				{"Id": mockDockerID[:63] + "b", "Names": []string{"/another</b>& nas-password +&= 012345"}, "State": " rare</b>& "},
+			}}}
 		}
 		return nil
 	}}
@@ -542,14 +566,16 @@ func TestTelegramBotNASControl(t *testing.T) {
 		request(t, a.routes(nil), "PUT", "/api/services/"+rec.ID+"/fnos/containers/"+mockDockerID+"/lock", map[string]bool{"locked": on, "confirmed": true}, 200)
 	}
 	lock(true)
-	f.command("/nas", "💾 飞牛 NAS · <b>飞牛 NAS</b>", "nas.local", "<code>CPU 12.5% · 55.0°C</code>", "<code>存储池 /vol1", "raid1", "degraded", "🟢 Docker web", "running 🔒")
+	f.command("/nas", "💾 飞牛 NAS · <b>飞牛 NAS</b>", "nas.local", "<code>CPU 12.5% · 55.0°C</code>",
+		"<code>存储池 /vol1 · raid1 · 降级 · ", "🟢 Docker web (aaaaaaaaaaaa) · 运行中 🔒")
 	f.command("/nas_docker stop web", "已锁定")
 	f.command("/nas_docker start aaaaaa", "已锁定")
 	lock(false)
-	ambiguous.Store(true)
-	f.command("/nas", "⚪ Docker another&lt;/b&gt;&amp; [已隐藏] [已隐藏]")
+	alternateInventory.Store(true)
+	f.command("/nas", "<code>存储池 /vol1 · raid1 · 正常 · ", "🔴 Docker web (aaaaaaaaaaaa) · 已停止",
+		"⚪ Docker another&lt;/b&gt;&amp; [已隐藏] [已隐藏] (aaaaaaaaaaaa) · rare&lt;/b&gt;&amp;")
 	f.command("/nas_docker restart aaaaaa", "歧义")
-	ambiguous.Store(false)
+	alternateInventory.Store(false)
 	token := f.prompt("/nas_docker stop web")
 	lock(true)
 	f.expect(botClick("confirm:"+token), "⛔ <b>核心锁定已拦截</b>")
