@@ -70,6 +70,8 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		send(w, 200, map[string]string{"status": "ok"})
 	})
+	api.HandleFunc("GET /api/config/export", a.exportConfig)
+	api.HandleFunc("POST /api/config/import", a.importConfig)
 	api.HandleFunc("GET /api/services", a.listServices)
 	api.HandleFunc("POST /api/services", a.saveService)
 	api.HandleFunc("PUT /api/services/order", a.orderServices)
@@ -171,12 +173,16 @@ func internal(w http.ResponseWriter, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
+	return decodeLimited(w, r, value, 64<<10)
+}
+
+func decodeLimited(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
 	kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" {
 		fail(w, 415, "请提交 JSON 数据")
 		return false
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil || decoder.Decode(new(any)) != io.EOF {
 		fail(w, 400, "请求数据格式无效")

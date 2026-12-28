@@ -16,13 +16,6 @@ var rosID = regexp.MustCompile(`^\*[0-9A-Fa-f]+$`)
 var rosHostnameLabel = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func (a *app) prepareROS(in serviceInput, out, old record) (record, error) {
-	if in.AuthMode != "password" {
-		return record{}, errors.New("RouterOS 需要账号密码认证")
-	}
-	u, _ := url.Parse(out.URL)
-	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return record{}, errors.New("RouterOS 地址不可包含查询参数或片段")
-	}
 	c := credential{Identity: strings.TrimSpace(in.Username), Secret: in.Password}
 	if old.Adapter == "ros" && old.HasCredential && c.Identity == "" && credentialSecurityChanged(old, out) {
 		return record{}, credentialReentryError("RouterOS ")

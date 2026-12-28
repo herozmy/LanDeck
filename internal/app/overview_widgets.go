@@ -158,28 +158,13 @@ func (a *app) saveWidgets(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Trigger != "" && in.Trigger != "sparse" && in.Trigger != "always" {
-		fail(w, 400, "模块兼容字段 trigger 必须为 sparse 或 always")
-		return
-	}
-	if in.DesktopColumns != "" && in.DesktopColumns != "2" && in.DesktopColumns != "3" && in.DesktopColumns != "auto" {
-		fail(w, 400, "PC 端列数必须为 2、3 或 auto")
-		return
-	}
-	if in.MobileColumns != "" && in.MobileColumns != "1" && in.MobileColumns != "2" {
-		fail(w, 400, "手机端列数必须为 1 或 2")
-		return
-	}
 	if in.Widgets == nil && in.MobileWidgets == nil && in.DesktopColumns == "" && in.MobileColumns == "" {
 		fail(w, 400, "请提交模块列表或列数")
 		return
 	}
-	if err := validateWidgetList(in.Widgets); err != nil {
-		fail(w, 400, "PC 端 · "+err.Error())
-		return
-	}
-	if err := validateWidgetList(in.MobileWidgets); err != nil {
-		fail(w, 400, "手机端 · "+err.Error())
+	in.overviewWidgets.Widgets, in.overviewWidgets.MobileWidgets = in.Widgets, in.MobileWidgets
+	if err := in.overviewWidgets.validate(); err != nil {
+		fail(w, 400, err.Error())
 		return
 	}
 
@@ -221,6 +206,25 @@ func (a *app) saveWidgets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	send(w, 200, saved.withDefaults())
+}
+
+func (layout overviewWidgets) validate() error {
+	if layout.Trigger != "" && layout.Trigger != "sparse" && layout.Trigger != "always" {
+		return errors.New("模块兼容字段 trigger 必须为 sparse 或 always")
+	}
+	if layout.DesktopColumns != "" && layout.DesktopColumns != "2" && layout.DesktopColumns != "3" && layout.DesktopColumns != "auto" {
+		return errors.New("PC 端列数必须为 2、3 或 auto")
+	}
+	if layout.MobileColumns != "" && layout.MobileColumns != "1" && layout.MobileColumns != "2" {
+		return errors.New("手机端列数必须为 1 或 2")
+	}
+	if err := validateWidgetList(layout.Widgets); err != nil {
+		return fmt.Errorf("PC 端 · %w", err)
+	}
+	if err := validateWidgetList(layout.MobileWidgets); err != nil {
+		return fmt.Errorf("手机端 · %w", err)
+	}
+	return nil
 }
 
 func validateWidgetList(widgets []OverviewWidget) error {

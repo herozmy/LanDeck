@@ -12,6 +12,7 @@ import { Sidebar } from '../layout/Sidebar';
 import { FNOS } from '../features/fnos';
 import { ROS } from '../features/ros';
 import { TelegramNotifyModal } from '../features/notify';
+import { ConfigBackupModal } from '../features/backup';
 import './styles.css';
 
 const refreshInterval = 15_000;
@@ -72,6 +73,7 @@ function App() {
   const [auditError, setAuditError] = useState('');
   const [auditOpen, setAuditOpen] = useState(false);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [backupOpen, setBackupOpen] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -136,6 +138,19 @@ function App() {
   function openNotify() {
     setDrawer(false);
     setNotifyOpen(true);
+  }
+  function openBackup() {
+    setDrawer(false);
+    setBackupOpen(true);
+  }
+  async function refreshImportedConfig() {
+    paletteLoadedAt.current = 0;
+    setPaletteObjects([]);
+    setLayout(false);
+    setNotice('');
+    setWidgetError('');
+    await Promise.all([load(), loadWidgets(), loadAudit()]);
+    setPanelVersion(version => version + 1);
   }
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -376,7 +391,7 @@ function App() {
     onClick={() => mobile ? setDrawer(open => !open) : setDesktopSidebarOpen(open => !open)}>◧</button>;
   const sidebarProps = {
     services, overview, activeServiceID: view === 'pve' ? current?.id : router?.id ?? nas?.id,
-    saving: ordering, error: orderError, browse, open: openService, add: () => add(), openNotify, reorder,
+    saving: ordering, error: orderError, browse, open: openService, add: () => add(), openNotify, openBackup, reorder,
   };
   const paletteItems: PaletteItem[] = [
     ...services.map(service => ({ id: 'service-' + service.id, label: service.name,
@@ -392,6 +407,7 @@ function App() {
       run: () => { if (browse()) setLayout(active => !active); } },
     { id: 'cmd-audit', label: '查看操作日志', hint: '命令', group: '命令', run: openAudit },
     { id: 'cmd-notify', label: '配置 Telegram 通知', hint: '命令', group: '命令', run: openNotify },
+    { id: 'cmd-backup', label: '备份与迁移', hint: '命令', group: '命令', run: openBackup },
   ];
   return <div className="app">
     <a className="skip-link" href="#content" onClick={e => { e.preventDefault(); document.getElementById('content')?.focus(); }}>跳到主要内容</a>
@@ -455,6 +471,8 @@ function App() {
       </div>
     </Modal>}
     {notifyOpen && <TelegramNotifyModal close={() => setNotifyOpen(false)} />}
+    {backupOpen && <ConfigBackupModal close={() => setBackupOpen(false)} onImported={refreshImportedConfig}
+      blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();

@@ -14,7 +14,7 @@ const testServices = [
 ].map((service, sort_order) => ({ ...service, sort_order, adapter_type: 'pve', url: 'https://pve.invalid:8006',
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
-function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], viewportWidth = 1024, initialStorage = {},
+function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
@@ -76,7 +76,16 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], v
     const payload = body && JSON.parse(body);
     let data;
     let status = 200;
-    if (url === '/api/notify/telegram') {
+    if (backup && url === '/api/config/export') {
+      data = backup;
+    } else if (backup && url === '/api/config/import') {
+      const replace = payload.mode === 'replace';
+      const incoming = payload.config.services.map(s => ({ ...s, has_credential: s.id === 'pve-1' }));
+      services = replace ? incoming : [...services, ...incoming.filter(s => !services.some(old => old.id === s.id))];
+      widgetLayout = payload.config.overview_widgets;
+      data = { added_services: 1, skipped_services: replace ? 0 : 1, replaced_services: replace ? 1 : 0,
+        need_credentials_count: 1, groups_count: 3, locks_count: 1 };
+    } else if (url === '/api/notify/telegram') {
       if (method === 'PUT') {
         const { bot_token, ...settings } = payload;
         notifyConfig = { ...notifyConfig, ...settings, has_token: bot_token?.trim() ? true : notifyConfig.has_token };
@@ -361,7 +370,7 @@ test('legacy group hashes return to the full overview and unknown PVE IDs fall b
   await until(() => pve.calls.some(call => call.url === '/api/services/pve-1/pve/nodes'), 'default PVE service loaded');
 });
 
-test('empty sidebar and drawer offer add-service and notification settings without sorting', async t => {
+test('empty sidebar and drawer offer add-service, notifications and backup without sorting', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [], viewportWidth: 768 });
   await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未添加模块', 'empty catalog loaded');
   const sidebar = document.querySelector('.sidebar');
@@ -374,7 +383,7 @@ test('empty sidebar and drawer offer add-service and notification settings witho
   assert.doesNotMatch(sidebar.textContent, /暂无已添加服务|PVE 虚拟化|基础设施|影音下载|AP 与网络|其他/);
   assert.equal(sidebar.lastElementChild.className, 'sidebar-footer');
   const menu = await openServiceMenu(sidebar);
-  assert.deepEqual([...menu.querySelectorAll('button')].map(node => node.textContent), ['＋ 增加服务', '◇ 通知设置']);
+  assert.deepEqual([...menu.querySelectorAll('button')].map(node => node.textContent), ['＋ 增加服务', '◇ 通知设置', '⇅ 备份与迁移']);
   button(menu, '◇ 通知设置').click();
   await until(() => document.querySelector('.notify-modal[open] h2')?.textContent === 'Telegram 通知', 'notifications open without services');
   assert.ok(!sidebar.querySelector('.sidebar-menu'));
@@ -512,7 +521,7 @@ test('sidebar and drawer mini cards reorder independently from the homepage', as
   assert.equal(action.getAttribute('aria-expanded'), 'false');
   const menu = await openServiceMenu(sidebar);
   assert.deepEqual([...menu.querySelectorAll('button')].map(node => node.textContent),
-    ['＋ 增加服务', '⇅ 调整排序', '◇ 通知设置']);
+    ['＋ 增加服务', '⇅ 调整排序', '◇ 通知设置', '⇅ 备份与迁移']);
   assert.equal(action.getAttribute('aria-expanded'), 'true');
   document.querySelector('main').dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
   await until(() => !sidebar.querySelector('.sidebar-menu'), 'outside pointer closes menu');
@@ -2646,6 +2655,111 @@ test('overview polling pauses while hidden and reloads widgets only on visibilit
   await until(() => count('/api/services') > visible.services && count('/api/system') > visible.system, 'visible polling refreshed services and system');
   assert.equal(count('/api/overview/widgets'), visible.widgets);
 });
+
+const backup = {
+  schema_version: 1, exported_at: '2026-12-28T00:05:00+08:00',
+  services: ['迁入的第一台', '新增设备'].map((name, i) => ({
+    id: i ? 'new' : 'pve-1', name, group: '机柜', url: i ? 'https://pve1.invalid:8006' : testServices[0].url, external_url: '',
+    adapter_type: 'pve', auth_mode: 'token', probe_type: 'http', insecure_skip_verify: false, description: '', sort_order: i,
+  })),
+  groups: ['机柜', '机房', '空分组'], pinned_ids: ['new'], locks: ['v2/pve/https:%2F%2Fpve1.invalid:8006/qemu/100'],
+  overview_widgets: { trigger: 'sparse', customized: true, widgets: [
+    { id: 'new-card', kind: 'service_card', service_id: 'new', title: '新增设备', span: '1' },
+    { id: 'note', kind: 'custom_notes', title: '迁入的备忘', span: 'full', notes: [{ label: '位置', text: '新机房' }] },
+  ], mobile_customized: true, mobile_widgets: [
+    { id: 'mobile', kind: 'service_card', service_id: 'new', title: '新增设备', span: '1' },
+    { id: 'mobile-host', kind: 'host_summary', title: '主机', span: '1' },
+  ] },
+  telegram: { enabled: false, commands_enabled: false, allow_control: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true },
+};
+
+async function openBackup(document) {
+  const sidebar = document.querySelector('.sidebar');
+  button(await openServiceMenu(sidebar), '⇅ 备份与迁移').click();
+  await until(() => document.querySelector('.backup-modal[open] h2')?.textContent === '备份与迁移', 'backup modal opens');
+  assert.equal(button(sidebar, '服务操作').getAttribute('aria-expanded'), 'false');
+  return document.querySelector('.backup-modal[open]');
+}
+
+test('backup opens from service actions and Ctrl/Cmd+K and downloads a dated JSON export', async t => {
+  const { window, document, calls } = fixture(t, '#/', { backup });
+  await until(() => document.querySelector('.service-card'), 'services loaded');
+  const dialog = await openBackup(document);
+  let blob, download, revoked;
+  window.URL.createObjectURL = value => { blob = value; return 'blob:backup'; };
+  window.URL.revokeObjectURL = url => { revoked = url; };
+  window.HTMLAnchorElement.prototype.click = function () { download = { href: this.href, name: this.download }; };
+  button(dialog, '下载 JSON').click();
+  await until(() => download, 'download triggered');
+  assert.deepEqual(calls.filter(c => c.url === '/api/config/export').map(c => c.method), ['GET']);
+  assert.deepEqual(download, { href: 'blob:backup', name: 'landeck-config-20261228.json' });
+  assert.equal(blob.type, 'application/json');
+  assert.equal(blob.size, Buffer.byteLength(JSON.stringify(backup)));
+  assert.equal(revoked, download.href);
+  for (const modifier of ['ctrlKey', 'metaKey']) {
+    button(document.querySelector('.backup-modal[open]'), '取消').click();
+    await until(() => !document.querySelector('dialog[open]'), 'backup closed');
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', [modifier]: true, bubbles: true }));
+    await until(() => document.querySelector('.palette'), 'command palette opened');
+    const command = [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '备份与迁移');
+    assert.ok(command, 'missing backup command');
+    command.click();
+    await until(() => document.querySelector('.backup-modal[open] h2')?.textContent === '备份与迁移', 'command opens backup');
+    assert.ok(!document.querySelector('.palette'));
+  }
+});
+
+for (const mode of ['merge', 'replace']) {
+  test(`backup previews local JSON, confirms ${mode} and refreshes services and home layout`, async t => {
+    const { window, document, calls } = fixture(t, '#/', { backup, initialServices: [testServices[0]],
+      initialWidgets: { trigger: 'sparse', customized: false, widgets: [] } });
+    await until(() => document.querySelector('.service-card h3')?.textContent === '第一台', 'initial layout loaded');
+    const dialog = await openBackup(document);
+    const imports = () => calls.filter(call => call.url === '/api/config/import');
+    assert.ok(button(dialog, '合并导入').disabled);
+    const picker = dialog.querySelector('input[type="file"]');
+    const file = new File([JSON.stringify(backup)], 'migration.json', { type: 'application/json' });
+    Object.defineProperty(picker, 'files', { value: [file] });
+    picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await until(() => dialog.querySelector('.backup-preview'), 'backup preview loaded');
+    assert.match(dialog.textContent, /migration\.json/);
+    const preview = [...dialog.querySelectorAll('.backup-preview div')].map(row =>
+      [row.querySelector('dt').textContent, row.querySelector('dd').textContent]);
+    assert.deepEqual(preview, [['服务', '2'], ['分组', '3'], ['首页模块', '4'], ['核心锁', '1']]);
+    assert.ok(dialog.querySelector('input[value="merge"]').checked);
+    assert.equal(imports().length, 0, 'preview is local');
+    const replace = mode === 'replace';
+    if (replace) {
+      dialog.querySelector('input[value="replace"]').click();
+      await until(() => dialog.querySelector('input[type="checkbox"]'), 'replacement warning shown');
+      const submit = button(dialog, '确认覆盖导入');
+      assert.ok(submit.disabled);
+      submit.click();
+      assert.equal(imports().length, 0, 'cannot submit before confirmation');
+      dialog.querySelector('input[type="checkbox"]').click();
+      await until(() => !submit.disabled, 'confirmation enables replacement');
+    }
+    const submit = button(dialog, replace ? '确认覆盖导入' : '合并导入');
+    assert.equal(submit.disabled, false);
+    submit.click();
+    await until(() => dialog.querySelector('[role="status"]')?.textContent.includes('导入成功'), 'import result displayed');
+    assert.equal(imports().length, 1);
+    const [post] = imports();
+    assert.equal(post.method, 'POST');
+    assert.deepEqual(JSON.parse(post.body), { mode, confirmed: replace, config: backup });
+    const result = dialog.querySelector('[role="status"]').textContent;
+    assert.ok(result.includes(replace ? '新增 1 项，跳过 0 项，更新 1 项' : '新增 1 项，跳过 1 项，更新 0 项'));
+    assert.match(result, /3 个分组、1 个核心锁/);
+    assert.match(result, /1 个适配器需补填凭证/);
+    for (const url of ['/api/services', '/api/overview/widgets']) {
+      assert.ok(calls.slice(calls.indexOf(post) + 1).some(call => call.method === 'GET' && call.url === url), `refetch ${url}`);
+    }
+    await until(() => document.querySelector('.home-shell')?.textContent.includes('迁入的备忘') &&
+      document.querySelector('.service-card h3')?.textContent === '新增设备', 'new home layout rendered');
+    assert.deepEqual([...document.querySelectorAll('.sidebar-service-name')].map(node => node.textContent),
+      [replace ? '迁入的第一台' : '第一台', '新增设备']);
+  });
+}
 
 test('Telegram notification modal opens from service actions and the command palette, saves and tests', async t => {
   const app = fixture(t);

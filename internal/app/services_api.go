@@ -4,14 +4,15 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
-	s := in.Service
+// Backups contain connection settings, never the credentials required by prepare.
+func prepareServiceConfig(s Service, id string, old record) (record, error) {
 	s.ID, s.HasCredential = id, false
 	s.Probe, s.ProbeHistory = nil, nil
 	s.Name = strings.TrimSpace(s.Name)
@@ -27,12 +28,35 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		(s.ExternalURL != "" && !validURL(s.ExternalURL, false)) {
 		return record{}, errors.New("请输入有效地址，TCP 探活也可使用 tcp://主机:端口")
 	}
-	if s.Adapter == "pve" {
+	switch s.Adapter {
+	case "none":
+		s.AuthMode = ""
+	case "pve":
 		s.URL = normalizePVEURL(s.URL)
+		if s.AuthMode != "token" && s.AuthMode != "ticket" {
+			return record{}, errors.New("请选择 PVE 认证方式")
+		}
+	case "fnos":
+		s.AuthMode = "password"
+	case "ros":
+		if s.AuthMode != "password" {
+			return record{}, errors.New("RouterOS 需要账号密码认证")
+		}
+		u, _ := url.Parse(s.URL)
+		if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+			return record{}, errors.New("RouterOS 地址不可包含查询参数或片段")
+		}
 	}
-	out := record{Service: s, Revision: randomID()}
+	return record{Service: s, Revision: randomID()}, nil
+}
+
+func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
+	out, err := prepareServiceConfig(in.Service, id, old)
+	if err != nil {
+		return record{}, err
+	}
+	s := out.Service
 	if s.Adapter == "none" {
-		out.AuthMode = ""
 		return out, nil
 	}
 	if s.Adapter == "fnos" {
@@ -47,8 +71,6 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		c = credential{Identity: strings.TrimSpace(in.TokenID), Secret: in.TokenSecret}
 	case "ticket":
 		c = credential{Identity: in.Username, Secret: in.Password}
-	default:
-		return record{}, errors.New("请选择 PVE 认证方式")
 	}
 	if c.Identity == "" && c.Secret == "" && old.Adapter == "pve" &&
 		old.AuthMode == s.AuthMode && old.HasCredential && credentialSecurityChanged(old, out) {
@@ -103,7 +125,6 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 			return record{}, errors.New("PVE 登录密码不能超过 4096 字节")
 		}
 	}
-	var err error
 	out.Credential, err = a.store.encrypt(out, c)
 	out.HasCredential = err == nil
 	return out, err

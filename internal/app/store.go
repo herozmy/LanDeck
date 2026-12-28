@@ -402,6 +402,17 @@ func credentialContext(r record) []byte {
 	return []byte("v2\x00" + r.ID + "\x00" + r.Adapter + "\x00" + r.AuthMode + "\x00" + r.URL + "\x00" + insecure)
 }
 
+// Imports must match the entire current AAD; never fall back to legacy AAD
+// or re-encrypt a credential to make it usable at a different target.
+func (s *store) retainCredential(old record, next *record) {
+	if !old.HasCredential || len(old.Credential) == 0 || !bytes.Equal(credentialContext(old), credentialContext(*next)) {
+		return
+	}
+	if _, err := s.openCredential(old, credentialContext(old)); err == nil {
+		next.Credential, next.HasCredential = old.Credential, true
+	}
+}
+
 // legacyCredentialContext is the pre-v2 AAD, kept only so credentials saved
 // by older versions still decrypt; load() re-encrypts them under
 // credentialContext.

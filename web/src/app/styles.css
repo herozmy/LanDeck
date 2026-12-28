@@ -749,3 +749,23 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 @media (max-width: 767px) {
   .notify-recovery { align-self: stretch; }
 }
+
+.backup-modal { width: min(540px, calc(100% - 28px)); }
+.backup-modal h3 { color: var(--text); font-size: 14px; font-weight: 700; }
+.backup-modal .modal-body { color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.backup-export, .backup-file { display: flex; gap: 12px; align-items: center; }
+.backup-export { justify-content: space-between; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.backup-export p { margin-top: 4px; }
+.backup-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.backup-file { overflow-wrap: anywhere; color: var(--text-3); }
+.backup-preview { display: grid; grid-template-columns: repeat(4, 1fr); text-align: center; padding: 12px 0; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.backup-preview div + div { border-left: 1px solid var(--border); }
+.backup-preview dd { color: var(--text); font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.backup-modal .check { display: flex; font-size: 13px; min-height: 36px; gap: 9px; cursor: pointer; }
+.backup-modal .check input { width: 16px; height: 16px; min-height: 0; padding: 0; flex: none; }
+.backup-warning { margin-top: 6px; background: var(--red-soft); border-radius: 10px; padding: 10px 12px; }
+.backup-warning, .backup-warning .check { color: var(--red-ink); }
+@media (max-width: 480px) {
+  .backup-export { flex-direction: column; align-items: flex-start; }
+  .backup-modal .btn, .backup-modal .check { min-height: 44px; }
+}

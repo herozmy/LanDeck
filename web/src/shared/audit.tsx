@@ -8,6 +8,7 @@ const auditActionNames: Record<string, string> = {
   compose_save: '保存 Compose', compose_deploy: '部署 Compose', compose_pull: '更新 Compose 镜像',
   image_upgrade: '升级 Docker 镜像', image_remove: '删除 Docker 镜像', image_prune: '清理未使用镜像', compose_mkdir: '新建 NAS 子目录',
   notify_config: '保存通知配置', notify_test: '测试通知', notify: '故障通知',
+  config_import: '导入配置',
 };
 
 export function auditActionLabel(entry: Audit) {
@@ -23,7 +24,7 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
     <div className="audit-head">{!embedded && <h2 id="audit-title">日志</h2>}<span className="note-right">最近 {entries.length} 条</span></div>
     {!entries.length && <p className="note-right">暂无操作记录</p>}
     {entries.map(entry => <div className="audit-row" key={entry.id}>
-      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.source === 'telegram' && '（Telegram）'}{entry.target && ' · ' + entry.target}</span>
+      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.source === 'telegram' && '（Telegram）'}{entry.target && ' · ' + (entry.action === 'config_import' ? (entry.target === 'replace' ? '覆盖' : '合并') : entry.target)}</span>
       <span>{entry.result}</span>
     </div>)}
   </section>;

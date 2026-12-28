@@ -12,11 +12,12 @@ interface Props {
   open: (service: Service) => void;
   add: () => void;
   openNotify: () => void;
+  openBackup: () => void;
   reorder: (ids: string[]) => void;
   close?: () => void;
 }
 
-export function Sidebar({ services, overview, activeServiceID, saving, error, browse, open, add, openNotify, reorder, close }: Props) {
+export function Sidebar({ services, overview, activeServiceID, saving, error, browse, open, add, openNotify, openBackup, reorder, close }: Props) {
   const [editing, setEditing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const sorting = editing && services.length > 0;
@@ -106,6 +107,7 @@ export function Sidebar({ services, overview, activeServiceID, saving, error, br
           closeMenu(); sort.reset(); setEditing(true);
         }}>⇅ 调整排序</button>}
         <button className="nav-item" aria-haspopup="dialog" onClick={() => { closeMenu(); openNotify(); }}>◇ 通知设置</button>
+        <button className="nav-item" aria-haspopup="dialog" onClick={() => { closeMenu(); openBackup(); }}>⇅ 备份与迁移</button>
       </div>}
     </div>
   </>;

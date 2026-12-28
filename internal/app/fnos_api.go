@@ -19,7 +19,6 @@ var fnosPowerMethods = map[string]string{
 }
 
 func (a *app) prepareFNOS(in serviceInput, out, old record) (record, error) {
-	out.AuthMode = "password"
 	c := credential{Identity: strings.TrimSpace(in.Username), Secret: in.Password, OTP: strings.TrimSpace(in.OTP)}
 	if old.Adapter == "fnos" && old.HasCredential && c.Identity == "" && credentialSecurityChanged(old, out) {
 		return record{}, credentialReentryError("飞牛")

@@ -161,6 +161,25 @@ export interface OverviewWidgets {
 export type OverviewWidgetUpdate = Partial<Pick<OverviewWidgets,
   'trigger' | 'widgets' | 'desktop_columns' | 'mobile_widgets' | 'mobile_columns'>>;
 
+export interface ConfigBackup {
+  schema_version: 1;
+  exported_at: string;
+  services: Omit<Service, 'has_credential' | 'probe' | 'probe_history'>[];
+  groups: string[];
+  pinned_ids: string[];
+  overview_widgets: OverviewWidgets;
+  locks: string[];
+  telegram: Omit<TelegramNotifyConfig, 'has_token'>;
+}
+export interface ConfigImportSummary {
+  added_services: number;
+  skipped_services: number;
+  replaced_services: number;
+  need_credentials_count: number;
+  groups_count: number;
+  locks_count: number;
+}
+
 export interface FNOSHost {
   hostname: string; version: string; cpu_model?: string; cpu_cores: number;
   cpu_usage: number | null; cpu_temp: number | null; loadavg: number[] | null;

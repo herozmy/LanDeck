@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-type telegramNotifyResponse struct {
+type telegramSettings struct {
 	Enabled          bool   `json:"enabled"`
 	CommandsEnabled  bool   `json:"commands_enabled"`
 	AllowControl     bool   `json:"allow_control"`
@@ -17,7 +17,11 @@ type telegramNotifyResponse struct {
 	APIBase          string `json:"api_base"`
 	FailureThreshold int    `json:"failure_threshold"`
 	NotifyRecovery   bool   `json:"notify_recovery"`
-	HasToken         bool   `json:"has_token"`
+}
+
+type telegramNotifyResponse struct {
+	telegramSettings
+	HasToken bool `json:"has_token"`
 }
 
 type telegramNotifyInput struct {
@@ -32,8 +36,12 @@ type telegramNotifyInput struct {
 }
 
 func publicTelegramConfig(config telegramConfig) telegramNotifyResponse {
+	return telegramNotifyResponse{telegramSettings: config.settings(), HasToken: len(config.BotToken) > 0}
+}
+
+func (config telegramConfig) settings() telegramSettings {
 	config = normalizeTelegramConfig(config)
-	return telegramNotifyResponse{
+	return telegramSettings{
 		Enabled:          config.Enabled,
 		CommandsEnabled:  config.CommandsEnabled,
 		AllowControl:     config.AllowControl,
@@ -41,7 +49,6 @@ func publicTelegramConfig(config telegramConfig) telegramNotifyResponse {
 		APIBase:          config.APIBase,
 		FailureThreshold: config.FailureThreshold,
 		NotifyRecovery:   config.NotifyRecovery,
-		HasToken:         len(config.BotToken) > 0,
 	}
 }
 
