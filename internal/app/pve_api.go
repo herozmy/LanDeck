@@ -49,24 +49,31 @@ func (a *app) forgetPVE(id string) {
 }
 
 func (a *app) savedPVE(w http.ResponseWriter, r *http.Request) (*pveClient, record) {
-	a.cacheMu.Lock()
-	defer a.cacheMu.Unlock()
 	id := r.PathValue("id")
 	rec, ok := a.store.get(id)
 	if !ok || rec.Adapter != "pve" {
 		fail(w, 404, "PVE 服务不存在")
 		return nil, rec
 	}
-	if cached, ok := a.pve[id]; ok && sameCredential(rec, cached.record) {
-		return cached.client, rec
-	}
-	client, err := a.client(rec)
+	client, err := a.pveClient(rec)
 	if err != nil {
 		internal(w, err)
 		return nil, rec
 	}
-	a.pve[id] = cachedPVE{rec, client}
 	return client, rec
+}
+
+func (a *app) pveClient(rec record) (*pveClient, error) {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	if cached, ok := a.pve[rec.ID]; ok && sameCredential(rec, cached.record) {
+		return cached.client, nil
+	}
+	client, err := a.client(rec)
+	if err == nil {
+		a.pve[rec.ID] = cachedPVE{rec, client}
+	}
+	return client, err
 }
 
 func (a *app) testPVE(w http.ResponseWriter, r *http.Request) {
@@ -228,43 +235,7 @@ func (a *app) power(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var in struct {
-		Action    string `json:"action"`
-		Confirmed bool   `json:"confirmed"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	if !slices.Contains([]string{"start", "shutdown", "reboot", "stop"}, in.Action) {
-		fail(w, 400, "电源操作无效")
-		return
-	}
-	a.changeMu.Lock()
-	defer a.changeMu.Unlock()
-	client, rec := a.savedPVE(w, r)
-	if client == nil {
-		return
-	}
-	entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name, Action: in.Action, Target: node + "/" + kind + "/" + vmid, Result: "发起"}
-	status := 0
-	if a.store.locked(pveLockKey(rec, kind, vmid)) {
-		status, entry.Result = 409, "核心锁定已拦截"
-	} else if in.Action != "start" && !in.Confirmed {
-		status, entry.Result = 400, "需要二次确认"
-	}
-	if err := a.store.addAudit(entry); err != nil {
-		internal(w, err)
-		return
-	}
-	if status != 0 {
-		fail(w, status, entry.Result)
-		return
-	}
-	err := client.call(r.Context(), http.MethodPost, "/nodes/"+entry.Target+"/status/"+in.Action, nil)
-	if !a.finishAudit(w, entry.ID, "PVE 已受理", err) {
-		return
-	}
-	send(w, 202, map[string]string{"status": "accepted"})
+	a.webPower(w, r, powerTarget{node: node, kind: kind, id: vmid})
 }
 
 var snapshotName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,39}$`)

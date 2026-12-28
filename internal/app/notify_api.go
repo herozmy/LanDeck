@@ -3,12 +3,16 @@ package app
 import (
 	"errors"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type telegramNotifyResponse struct {
 	Enabled          bool   `json:"enabled"`
+	CommandsEnabled  bool   `json:"commands_enabled"`
+	AllowControl     bool   `json:"allow_control"`
 	ChatID           string `json:"chat_id"`
 	APIBase          string `json:"api_base"`
 	FailureThreshold int    `json:"failure_threshold"`
@@ -18,6 +22,8 @@ type telegramNotifyResponse struct {
 
 type telegramNotifyInput struct {
 	Enabled          *bool   `json:"enabled"`
+	CommandsEnabled  *bool   `json:"commands_enabled"`
+	AllowControl     *bool   `json:"allow_control"`
 	ChatID           *string `json:"chat_id"`
 	APIBase          *string `json:"api_base"`
 	FailureThreshold *int    `json:"failure_threshold"`
@@ -29,6 +35,8 @@ func publicTelegramConfig(config telegramConfig) telegramNotifyResponse {
 	config = normalizeTelegramConfig(config)
 	return telegramNotifyResponse{
 		Enabled:          config.Enabled,
+		CommandsEnabled:  config.CommandsEnabled,
+		AllowControl:     config.AllowControl,
 		ChatID:           config.ChatID,
 		APIBase:          config.APIBase,
 		FailureThreshold: config.FailureThreshold,
@@ -49,12 +57,37 @@ func (a *app) currentTelegramConfig() (telegramConfig, string, error) {
 	return config, token, err
 }
 
+var telegramTokenPattern = regexp.MustCompile(`^[1-9][0-9]*:[a-zA-Z0-9_-]+$`)
+var telegramChannelPattern = regexp.MustCompile(`^@[a-zA-Z0-9_]+$`)
+
+func validateTelegramDestination(config telegramConfig, token string) error {
+	if !telegramTokenPattern.MatchString(token) {
+		return errors.New("请填写有效的 Bot Token")
+	}
+	// Notification-only channels may use @username. Updates always carry a numeric chat ID.
+	if !config.CommandsEnabled && telegramChannelPattern.MatchString(config.ChatID) {
+		return nil
+	}
+	id, err := strconv.ParseInt(config.ChatID, 10, 64)
+	if err != nil || id == 0 || strconv.FormatInt(id, 10) != config.ChatID {
+		return errors.New("请填写有效的数字 Chat ID（群组可为负数）")
+	}
+	return nil
+}
+
 func mergeTelegramInput(current telegramConfig, token string, in telegramNotifyInput, requireEnabled bool) (telegramConfig, string, error) {
 	current = normalizeTelegramConfig(current)
 	previousAPIBase := current.APIBase
 	if in.Enabled != nil {
 		current.Enabled = *in.Enabled
 	}
+	if in.CommandsEnabled != nil {
+		current.CommandsEnabled = *in.CommandsEnabled
+	}
+	if in.AllowControl != nil {
+		current.AllowControl = *in.AllowControl
+	}
+	current.AllowControl = current.CommandsEnabled && current.AllowControl
 	if in.ChatID != nil {
 		current.ChatID = strings.TrimSpace(*in.ChatID)
 	}
@@ -80,12 +113,9 @@ func mergeTelegramInput(current telegramConfig, token string, in telegramNotifyI
 	if tokenProvided {
 		token = strings.TrimSpace(*in.BotToken)
 	}
-	if requireEnabled && current.Enabled {
-		if token == "" {
-			return telegramConfig{}, "", errors.New("启用 Telegram 通知前请填写 Bot Token")
-		}
-		if current.ChatID == "" {
-			return telegramConfig{}, "", errors.New("启用 Telegram 通知前请填写 Chat ID")
+	if requireEnabled && (current.Enabled || current.CommandsEnabled) {
+		if err := validateTelegramDestination(current, token); err != nil {
+			return telegramConfig{}, "", err
 		}
 	}
 	if !requireEnabled && (token == "" || current.ChatID == "") {
@@ -99,6 +129,8 @@ func (a *app) saveTelegramNotify(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	a.changeMu.Lock()
+	defer a.changeMu.Unlock()
 	current, token, decryptErr := a.currentTelegramConfig()
 	if decryptErr != nil && (in.BotToken == nil || strings.TrimSpace(*in.BotToken) == "") {
 		fail(w, http.StatusBadRequest, "已保存的 Bot Token 无法读取，请重新填写")
@@ -122,6 +154,8 @@ func (a *app) saveTelegramNotify(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	close(a.botReload)
+	a.botReload = make(chan struct{})
 	send(w, http.StatusOK, publicTelegramConfig(config))
 }
 

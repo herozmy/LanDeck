@@ -64,12 +64,15 @@ type Audit struct {
 	ServiceID   string    `json:"service_id,omitempty"`
 	ServiceName string    `json:"service_name"`
 	Action      string    `json:"action"`
+	Source      string    `json:"source,omitempty"`
 	Target      string    `json:"target,omitempty"`
 	Result      string    `json:"result"`
 }
 
 type telegramConfig struct {
 	Enabled          bool   `json:"enabled"`
+	CommandsEnabled  bool   `json:"commands_enabled,omitempty"`
+	AllowControl     bool   `json:"allow_control,omitempty"`
 	ChatID           string `json:"chat_id"`
 	APIBase          string `json:"api_base,omitempty"`
 	FailureThreshold int    `json:"failure_threshold"`
@@ -152,6 +155,7 @@ func (s *store) load(dir string) error {
 		if disk.Telegram == nil || disk.Telegram.NotifyRecovery == nil {
 			s.state.Telegram.NotifyRecovery = defaultTelegramConfig().NotifyRecovery
 		}
+		s.state.Telegram = normalizeTelegramConfig(s.state.Telegram)
 		if s.state.Services == nil || s.state.Locks == nil {
 			return errors.New("数据文件结构无效")
 		}
@@ -471,6 +475,9 @@ func (s *store) decryptTelegramToken(ciphertext []byte, apiBase string) (string,
 }
 
 func normalizeTelegramConfig(config telegramConfig) telegramConfig {
+	if !config.CommandsEnabled {
+		config.AllowControl = false
+	}
 	if config.FailureThreshold < 1 || config.FailureThreshold > 10 {
 		config.FailureThreshold = defaultTelegramConfig().FailureThreshold
 	}

@@ -3,8 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
-	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -184,63 +182,7 @@ func (a *app) powerFNOS(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请使用完整的 Docker 容器 ID")
 		return
 	}
-	var in struct {
-		Action    string `json:"action"`
-		Confirmed bool   `json:"confirmed"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	method, ok := fnosPowerMethods[in.Action]
-	if !ok {
-		fail(w, 400, "容器电源操作无效")
-		return
-	}
-	a.changeMu.Lock()
-	defer a.changeMu.Unlock()
-	rec, ok := a.savedFNOS(w, r)
-	if !ok {
-		return
-	}
-	entry := Audit{ID: randomID(), Time: time.Now().UTC(), ServiceID: rec.ID, ServiceName: rec.Name,
-		Action: in.Action, Target: "docker/" + container, Result: "发起"}
-	if a.composeBusy(rec.ID) {
-		fail(w, 409, "Compose 正在部署，请等待任务结束后操作容器")
-		return
-	}
-	status := 0
-	if a.store.locked(fnosLockKey(rec, container)) {
-		status, entry.Result = 409, "核心锁定已拦截"
-	} else if in.Action != "start" && !in.Confirmed {
-		status, entry.Result = 400, "需要二次确认"
-	}
-	if err := a.store.addAudit(entry); err != nil {
-		internal(w, err)
-		return
-	}
-	if status != 0 {
-		fail(w, status, entry.Result)
-		return
-	}
-	_, err := a.runFNOS(r.Context(), rec, true, func(ctx context.Context, rpc *fnosRPC) error {
-		return rpc.call(ctx, method, map[string]any{"containerId": container}, nil)
-	})
-	// fnOS may close its management socket while restarting a container. The
-	// command can have taken effect even though its acknowledgement was lost.
-	// Report that ambiguity explicitly instead of inviting an unsafe retry.
-	if in.Action == "restart" && errors.Is(err, net.ErrClosed) {
-		const result = "重启请求已发送，但飞牛在返回确认前关闭连接；请刷新容器状态核实，勿立即重复重启"
-		if saveErr := a.store.completeAudit(entry.ID, result); saveErr != nil {
-			log.Print(saveErr)
-			fail(w, 500, "请求已发送，但审计结果保存失败，请刷新确认容器状态")
-			return
-		}
-		send(w, 202, map[string]string{"status": "uncertain", "message": result})
-		return
-	}
-	if a.finishAudit(w, entry.ID, "飞牛已受理", err) {
-		send(w, 202, map[string]string{"status": "accepted"})
-	}
+	a.webPower(w, r, powerTarget{kind: "docker", id: container})
 }
 
 func (a *app) lockFNOS(w http.ResponseWriter, r *http.Request) {

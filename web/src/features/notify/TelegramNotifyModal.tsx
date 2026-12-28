@@ -5,6 +5,8 @@ import { Modal } from '../../shared/Modal';
 const defaultAPIBase = 'https://api.telegram.org';
 const blank: TelegramNotifyDraft = {
   enabled: false,
+  commands_enabled: false,
+  allow_control: false,
   bot_token: '',
   chat_id: '',
   api_base: defaultAPIBase,
@@ -15,6 +17,8 @@ const blank: TelegramNotifyDraft = {
 function toDraft(config: TelegramNotifyConfig): TelegramNotifyDraft {
   return {
     enabled: config.enabled,
+    commands_enabled: !!config.commands_enabled,
+    allow_control: !!config.commands_enabled && !!config.allow_control,
     bot_token: '',
     chat_id: config.chat_id,
     api_base: config.api_base || defaultAPIBase,
@@ -42,7 +46,11 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
   }, []);
 
   function update<K extends keyof TelegramNotifyDraft>(key: K, value: TelegramNotifyDraft[K]) {
-    setForm(current => ({ ...current, [key]: value }));
+    setForm(current => {
+      const next = { ...current, [key]: value };
+      if (!next.commands_enabled) next.allow_control = false;
+      return next;
+    });
     setError('');
     setNotice('');
   }
@@ -69,7 +77,7 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
     finally { setTesting(false); }
   }
 
-  return <Modal title="Telegram 通知" subtitle="只发送服务离线与恢复提醒" close={close} className="notify-modal">
+  return <Modal title="Telegram 通知" subtitle="故障提醒与 Bot 双向命令可独立启用" close={close} className="notify-modal">
     <div className="modal-body notify-body">
       {loading ? <p className="empty compact" role="status">正在读取通知配置…</p> : <>
         {error && <p className="status-note error" role="alert">{error}</p>}
@@ -93,6 +101,13 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
             <input type="url" value={form.api_base} placeholder={defaultAPIBase} onChange={event => update('api_base', event.target.value)} />
           </label>
           <p className="field-help">默认使用官方地址；如无法直连可填写自建反代地址。</p>
+        </div>
+        <div className="sec-box notify-section">
+          <div className="sec-title">Bot 双向命令</div>
+          <label className="check"><input type="checkbox" checked={form.commands_enabled} onChange={event => update('commands_enabled', event.target.checked)} />启用 Telegram Bot 双向命令（长轮询，无需公网）</label>
+          <p className="field-help">仅响应上方数字 Chat ID。支持 /status、/probe、/pve、/nas、/ros、/help。</p>
+          <label className="check"><input type="checkbox" checked={form.allow_control} disabled={!form.commands_enabled} onChange={event => update('allow_control', event.target.checked)} />允许通过 Bot 执行设备控制（PVE 电源 / 飞牛容器）</label>
+          <p className="field-help">控制操作受核心锁保护，发起人须在 60 秒内点击按钮二次确认。使用群组 Chat ID 时，群成员均可发起命令。</p>
         </div>
         <div className="sec-box notify-section">
           <div className="sec-title">告警策略</div>

@@ -36,6 +36,7 @@ type app struct {
 	notifyMu         sync.Mutex
 	notifyStates     map[string]telegramNotificationState
 	telegramHTTP     *http.Client
+	botReload        chan struct{} // Closed and replaced under changeMu on every successful save.
 }
 
 func newApp(s *store) *app {
@@ -47,6 +48,7 @@ func newApp(s *store) *app {
 		rosCounters:  map[string]map[string]rosCounterSample{},
 		composeTasks: map[string]*fnosComposeTask{},
 		notifyStates: map[string]telegramNotificationState{},
+		botReload:    make(chan struct{}),
 	}
 	return a
 }

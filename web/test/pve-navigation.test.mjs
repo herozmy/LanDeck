@@ -69,7 +69,7 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
   const calls = [];
   let failDashboard = false;
   let systemReads = 0;
-  let notifyConfig = { enabled: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true, has_token: true };
+  let notifyConfig = { enabled: false, commands_enabled: false, allow_control: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true, has_token: true };
   window.fetch = async (url, options) => {
     const { method, body } = options;
     calls.push({ url, method, signal: options.signal, body });
@@ -78,7 +78,8 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
     let status = 200;
     if (url === '/api/notify/telegram') {
       if (method === 'PUT') {
-        notifyConfig = { ...notifyConfig, ...payload, has_token: payload.bot_token?.trim() ? true : notifyConfig.has_token };
+        const { bot_token, ...settings } = payload;
+        notifyConfig = { ...notifyConfig, ...settings, has_token: bot_token?.trim() ? true : notifyConfig.has_token };
       }
       data = { ...notifyConfig };
     } else if (url === '/api/notify/telegram/test') {
@@ -192,7 +193,10 @@ async function fastTick(app) {
 test('overview lists services in order, keeps system polling and opens audit from the toolbar', async t => {
   const app = fixture(t, '#/', {
     viewportWidth: 390, mirrorDesktopToMobile: true,
-    auditEntries: [{ id: 'audit-1', time: '2026-12-09T10:00:00Z', service_name: '第一台', action: 'lock', result: '已开启核心锁定' }],
+    auditEntries: [
+      { id: 'audit-1', time: '2026-12-09T10:00:00Z', service_name: '第一台', action: 'lock', result: '已开启核心锁定' },
+      { id: 'audit-2', time: '2026-12-09T09:00:00Z', service_name: '第二台', source: 'telegram', action: 'reboot', result: 'PVE 已受理' },
+    ],
   });
   const { window, document, intervals, calls } = app;
   const system = () => document.querySelector('.system-panel');
@@ -244,6 +248,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   const dialog = document.querySelector('dialog[open]');
   assert.equal(dialog.querySelector('h2').textContent, '日志');
   assert.match(dialog.textContent, /第一台.*已开启核心锁定/);
+  assert.match(dialog.textContent, /第二台.*重启（Telegram）.*PVE 已受理/);
   assert.equal(calls.filter(call => call.url === '/api/audit').length, 1);
   dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }));
   await until(() => !document.querySelector('dialog'), 'Escape closes audit modal');
@@ -2671,4 +2676,51 @@ test('Telegram notification modal opens from service actions and the command pal
   assert.ok(notifyCommand, 'missing Telegram command');
   notifyCommand.click();
   await until(() => document.querySelector('dialog[open] h2')?.textContent === 'Telegram 通知', 'command palette opens notification modal');
+});
+
+test('Telegram bot commands work independently of alerts, restore controls and clear them on disable', async t => {
+  const { document, window, calls } = fixture(t);
+  await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+  const open = async () => {
+    button(await openServiceMenu(document.querySelector('.sidebar')), '◇ 通知设置').click();
+    await until(() => document.querySelector('.notify-modal[open] input[type="password"]'), 'bot config loaded');
+    const dialog = document.querySelector('.notify-modal[open]');
+    const field = text => [...dialog.querySelectorAll('label')].find(label => label.textContent.trim().startsWith(text)).querySelector('input');
+    return { dialog, commands: field('启用 Telegram Bot 双向命令'), control: field('允许通过 Bot 执行设备控制'), chat: field('Chat ID') };
+  };
+  const save = async dialog => {
+    button(dialog, '保存').click();
+    await until(() => dialog.querySelector('[role=status]')?.textContent.includes('已保存'), 'saved bot settings');
+    return JSON.parse(calls.filter(call => call.url === '/api/notify/telegram' && call.method === 'PUT').at(-1).body);
+  };
+  const first = await open();
+  assert.match(first.dialog.textContent, /\/status、\/probe、\/pve、\/nas、\/ros、\/help/);
+  assert.match(first.dialog.textContent, /核心锁.*二次确认/);
+  assert.equal(first.commands.checked, false);
+  assert.equal(first.control.disabled, true);
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(first.chat, '-100123');
+  first.chat.dispatchEvent(new window.Event('input', { bubbles: true }));
+  first.commands.click();
+  assert.equal(first.control.disabled, false);
+  assert.equal(first.control.checked, false);
+  first.control.click();
+  const enabled = await save(first.dialog);
+  assert.equal(enabled.enabled, false);
+  assert.equal(enabled.commands_enabled, true);
+  assert.equal(enabled.allow_control, true);
+  assert.equal(enabled.bot_token, '');
+  first.dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+  await until(() => !document.querySelector('dialog[open]'), 'notification settings closed');
+  const next = await open();
+  assert.equal(next.commands.checked, true);
+  assert.equal(next.control.checked, true);
+  next.commands.click();
+  assert.equal(next.control.disabled, true);
+  assert.equal(next.control.checked, false);
+  next.commands.click();
+  assert.equal(next.control.checked, false, 're-enabling must not restore a previous control grant');
+  next.commands.click();
+  const disabled = await save(next.dialog);
+  assert.equal(disabled.commands_enabled, false);
+  assert.equal(disabled.allow_control, false);
 });

@@ -49,22 +49,19 @@ export interface DashboardData {
   host: { cpu: number; uptime: number; loadavg?: (string | number)[]; memory: Usage; rootfs: Usage };
   guests: Guest[];
 }
-export interface Audit { service_id?: string; id: string; time: string; service_name: string; action: string; target?: string; result: string }
+export interface Audit { service_id?: string; id: string; time: string; service_name: string; action: string; source?: string; target?: string; result: string }
 export interface TelegramNotifyConfig {
   enabled: boolean;
+  commands_enabled: boolean;
+  allow_control: boolean;
   chat_id: string;
   api_base: string;
   failure_threshold: number;
   notify_recovery: boolean;
   has_token: boolean;
 }
-export interface TelegramNotifyDraft {
-  enabled: boolean;
+export interface TelegramNotifyDraft extends Omit<TelegramNotifyConfig, 'has_token'> {
   bot_token: string;
-  chat_id: string;
-  api_base: string;
-  failure_threshold: number;
-  notify_recovery: boolean;
 }
 export type Power = 'start' | 'shutdown' | 'reboot' | 'stop';
 export const powerNames: Record<Power, string> = {start: '开机', shutdown: '关机', reboot: '重启', stop: '强停'};

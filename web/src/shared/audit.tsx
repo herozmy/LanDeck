@@ -23,7 +23,7 @@ export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embe
     <div className="audit-head">{!embedded && <h2 id="audit-title">日志</h2>}<span className="note-right">最近 {entries.length} 条</span></div>
     {!entries.length && <p className="note-right">暂无操作记录</p>}
     {entries.map(entry => <div className="audit-row" key={entry.id}>
-      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.target && ' · ' + entry.target}</span>
+      <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.source === 'telegram' && '（Telegram）'}{entry.target && ' · ' + entry.target}</span>
       <span>{entry.result}</span>
     </div>)}
   </section>;

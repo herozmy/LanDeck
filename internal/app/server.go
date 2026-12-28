@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -103,11 +104,9 @@ func Run(assets fs.FS) error {
 
 	a := newApp(st)
 	a.ctx = ctx
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		a.watch(ctx)
-	}()
+	var watchers sync.WaitGroup
+	watchers.Go(func() { a.watch(ctx) })
+	watchers.Go(func() { a.watchTelegram(ctx) })
 
 	server := &http.Server{
 		Addr:              addr,
@@ -128,9 +127,6 @@ func Run(assets fs.FS) error {
 	case serveErr = <-result:
 		if !errors.Is(serveErr, http.ErrServerClosed) {
 			listenFailed = true
-			stop()
-			<-watchDone
-			// The shared shutdown path waits for background tasks before closing the store.
 		}
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -138,8 +134,9 @@ func Run(assets fs.FS) error {
 		if err := server.Shutdown(shutdown); err != nil {
 			_ = server.Close()
 		}
-		<-watchDone
 	}
+	stop()
+	watchers.Wait()
 
 	tasksDone := make(chan struct{})
 	go func() { a.tasks.Wait(); close(tasksDone) }()
