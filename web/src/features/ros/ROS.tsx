@@ -56,8 +56,8 @@ function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
 
 type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean; confirmed?: boolean } | { disabled: boolean }; comment?: string };
 
-export function ROS({ service, edit, themeButton, sidebarButton }: {
-  service: Service; edit: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+export function ROS({ service, edit }: {
+  service: Service; edit: () => void;
 }) {
   const [data, setData] = useState<ROSDashboard>();
   const [updatedAt, setUpdatedAt] = useState<number>();
@@ -189,12 +189,11 @@ export function ROS({ service, edit, themeButton, sidebarButton }: {
 
   return <div className="ros-panel">
     <header className="topbar">
-      <div className="page-heading">{sidebarButton}<div>
+      <div className="page-heading"><div>
         <h1 className="page-h">{service.name} <span className="auth-chip">RouterOS</span></h1>
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
-        {themeButton}
         <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
         <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">打开 Web UI ↗</a>

@@ -56,10 +56,10 @@ function GuestStatus({ status, transition }: { status: string; transition?: Tran
   return <span className="badge stopped">{status === 'stopped' ? '已停止' : status || '未知'}</span>;
 }
 
-export function PVE({ service, services, choose, edit, add, entries, auditChanged, themeButton, sidebarButton, enhanced }: {
-  service?: Service; services: Service[]; choose: (id: string) => void; edit: (s: Service) => void;
+export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
+  service?: Service; edit: (s: Service) => void;
   enhanced: ReturnType<typeof usePVETasks>;
-  add: () => void; entries: Audit[]; auditChanged: () => void; themeButton: React.ReactNode; sidebarButton: React.ReactNode;
+  add: () => void; entries: Audit[]; auditChanged: () => void;
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
@@ -238,25 +238,22 @@ export function PVE({ service, services, choose, edit, add, entries, auditChange
 
   return <>
     <header className="topbar">
-      <div className="page-heading">{sidebarButton}<div><h1 className="page-h">PVE 虚拟化控制{service && ' · ' + service.name}
+      <div className="page-heading"><div><h1 className="page-h">PVE 虚拟化控制{service && ' · ' + service.name}
         {host && <span className="auth-chip">{service?.auth_mode === 'token' ? 'Token' : 'Ticket'} 已连接</span>}
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {themeButton}
         {service && <><button className="btn" onClick={() => edit(service)}>配置</button>
           <button className="btn" aria-label="刷新状态" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
             {syncing ? <><Spinner />同步中…</> : '刷新状态'}
           </button></>}
-        <button className="btn" onClick={add}>＋ 添加服务</button>
       </div>
     </header>
     {syncing && <div className="progress-track" aria-hidden="true"><div className="progress-bar" /></div>}
     {!service ? <section className="empty"><h2>接入 Proxmox VE</h2><p>添加服务并选择 PVE 适配器，即可管理节点和实例。</p>
       <button className="btn primary" onClick={add}>添加 PVE 服务</button></section> : <>
       <div className="node-controls">
-        {services.length > 1 && <label>控制服务<select value={service.id} onChange={e => choose(e.target.value)}>{services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>}
         <label>宿主机节点<select value={selected} disabled={loading || !nodes.length} onChange={e => {
           selectNode(e.target.value); setManagement(undefined); setSnapshot(undefined); setNote(''); void refresh(e.target.value);
         }}>

@@ -51,8 +51,8 @@ function ContainerName({ container }: { container: FNOSContainer }) {
     <p className="vm-sub mono" title={container.id}>{container.id.slice(0, 12)}{container.project && ' · ' + container.project}</p></>;
 }
 
-export function FNOS({ service, edit, themeButton, sidebarButton, onDirtyChange }: {
-  service: Service; edit: () => void; themeButton: ReactNode; sidebarButton: ReactNode;
+export function FNOS({ service, edit, onDirtyChange }: {
+  service: Service; edit: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<FNOSDashboard>();
@@ -219,7 +219,7 @@ export function FNOS({ service, edit, themeButton, sidebarButton, onDirtyChange 
 
   return <div className="fnos-panel">
     <header className="topbar">
-      <div className="page-heading">{sidebarButton}<div>
+      <div className="page-heading"><div>
         <h1 className="page-h">{service.name} <span className="auth-chip">fnOS</span>
           <span className={'badge ' + (error ? 'offline' : !data ? 'stopped' : '')} role="status">
             {loading ? <Spinner /> : <span className="dot" />}
@@ -230,7 +230,6 @@ export function FNOS({ service, edit, themeButton, sidebarButton, onDirtyChange 
         {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
-        {themeButton}
         <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新状态</button>
         <button className="btn" onClick={edit}>配置</button>
         <a className="btn" href={service.url} target="_blank" rel="noreferrer">打开 Web UI ↗</a>

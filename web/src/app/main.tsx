@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type DashboardData, type FNOSDashboard, type Node, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type ROSDashboard, type Service, type ServiceDraft, type SystemInfo } from '../shared/api';
 import { CommandPalette, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
 import { AuditLog } from '../shared/audit';
-import { Spinner, uptime } from '../shared/metrics';
+import { serviceLinks } from '../shared/links';
 import { PVE, usePVETasks } from '../features/pve';
 import { HomeServices, SystemOverview } from '../features/overview';
-import { Sidebar } from '../layout/Sidebar';
+import { TopNav } from '../layout/TopNav';
+import { SettingsModal, type SettingsPage } from '../features/settings/SettingsModal';
 import { FNOS } from '../features/fnos';
 import { ROS } from '../features/ros';
 import { TelegramNotifyModal } from '../features/notify';
@@ -25,14 +26,14 @@ function fnosHash(id: string) {
   return '#/fnos/' + encodeURIComponent(id);
 }
 
-function readRoute(hash: string) {
+function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros'; selectedID: string; canonical: string } {
   const [page, segment, ...rest] = hash.startsWith('#/') ? hash.slice(2).split('/') : [];
-  if (page !== 'pve' && page !== 'fnos' && page !== 'ros') return { view: 'services' as const, selectedID: '', canonical: '#/' };
+  if (page !== 'pve' && page !== 'fnos' && page !== 'ros') return { view: 'services', selectedID: '', canonical: '#/' };
   let value = '';
   if (segment && !rest.length) {
     try { value = decodeURIComponent(segment); } catch { /* malformed fragment */ }
   }
-  if (page !== 'pve' && !value) return { view: 'services' as const, selectedID: '', canonical: '#/' };
+  if (page !== 'pve' && !value) return { view: 'services', selectedID: '', canonical: '#/' };
   return { view: page, selectedID: value, canonical: page === 'pve' ? pveHash(value) : '#/' + page + '/' + encodeURIComponent(value) };
 }
 
@@ -47,12 +48,6 @@ function App() {
   const widgetsPending = useRef(false);
   const [layout, setLayout] = useState(false);
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
-  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
-  const [drawer, setDrawer] = useState(false);
-  const sidebarOpen = mobile ? drawer : desktopSidebarOpen;
-  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
-  const drawerWasOpen = useRef(false);
-  const [focusService, setFocusService] = useState<{ id: string }>();
   const [ordering, setOrdering] = useState(false);
   const [orderError, setOrderError] = useState('');
   const [entries, setEntries] = useState<Audit[]>([]);
@@ -71,9 +66,8 @@ function App() {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
-  const [auditOpen, setAuditOpen] = useState(false);
-  const [notifyOpen, setNotifyOpen] = useState(false);
-  const [backupOpen, setBackupOpen] = useState(false);
+  const [settings, setSettings] = useState<SettingsPage>();
+  const settingsRef = useRef<HTMLButtonElement>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -82,14 +76,11 @@ function App() {
   const paletteLoadedAt = useRef(0);
   const servicesRequest = useRef(0);
   const orderPending = useRef(false);
-  // Only a stored dark/light choice counts as manual; otherwise follow the
-  // system and do not persist, so later system changes still apply.
   const [themeChoice, setThemeChoice] = useState<'dark' | 'light' | undefined>(() => {
     const theme = localStorage.getItem('landeck-theme') ?? localStorage.getItem('homelable-theme');
     return theme === 'dark' || theme === 'light' ? theme : undefined;
   });
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
-  const dark = themeChoice ? themeChoice === 'dark' : systemDark;
+  const dark = themeChoice !== 'light';
   const pve = services.filter(s => s.adapter_type === 'pve');
   const current = pve.find(s => s.id === selectedID) ?? pve[0];
   const router = services.find(s => s.adapter_type === 'ros' && s.id === selectedID);
@@ -131,18 +122,17 @@ function App() {
       setSavingWidgets(false);
     }
   }
-  function openAudit() {
-    setAuditOpen(true);
-    void loadAudit();
+  function openSettings(page: SettingsPage) {
+    setSettings(page);
+    if (page === 'audit') void loadAudit();
   }
-  function openNotify() {
-    setDrawer(false);
-    setNotifyOpen(true);
-  }
-  function openBackup() {
-    setDrawer(false);
-    setBackupOpen(true);
-  }
+  const settingsWasOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (!settings && settingsWasOpen.current) settingsRef.current?.focus();
+    settingsWasOpen.current = !!settings;
+  }, [settings]);
+  function closeSettings() { setSettings(undefined); }
+  function openAudit() { openSettings('audit'); }
   async function refreshImportedConfig() {
     paletteLoadedAt.current = 0;
     setPaletteObjects([]);
@@ -173,25 +163,10 @@ function App() {
     }
   }, [hash, resolvedHash]);
   useEffect(() => {
-    if (!overview || !focusService || drawer) return;
-    const card = document.getElementById('service-card-' + focusService.id);
-    card?.focus();
-    card?.scrollIntoView?.({ block: 'nearest' });
-    setFocusService(undefined);
-  }, [drawer, focusService, overview]);
-  useEffect(() => {
-    const resize = () => {
-      const narrow = window.innerWidth < 768;
-      setMobile(narrow);
-      if (!narrow) setDrawer(false);
-    };
+    const resize = () => setMobile(window.innerWidth < 768);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
-  useEffect(() => {
-    if (drawerWasOpen.current && !drawer && !focusService) sidebarToggleRef.current?.focus();
-    drawerWasOpen.current = drawer;
-  }, [drawer, focusService]);
   useEffect(() => {
     const controllers = new Set<AbortController>();
     let systemPending = false;
@@ -227,14 +202,11 @@ function App() {
       systemPending = false;
     };
   }, [load, loadWidgets, overview]);
-  useEffect(() => {
-    const media = matchMedia('(prefers-color-scheme: dark)');
-    const sync = () => setSystemDark(media.matches);
-    media.addEventListener?.('change', sync);
-    return () => media.removeEventListener?.('change', sync);
-  }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => {
+      meta.content = dark ? '#08090c' : '#f3f5f8';
+    });
     if (themeChoice) localStorage.setItem('landeck-theme', themeChoice);
   }, [dark, themeChoice]);
   useEffect(() => {
@@ -249,7 +221,7 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPaletteOpen(open => !open);
+        if (!document.querySelector('dialog[open], .action-sheet')) setPaletteOpen(open => !open);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -299,7 +271,6 @@ function App() {
       if (composeDirty.current && !window.confirm('Compose YAML 有未保存的修改，确定离开并丢弃修改？')) return false;
       window.location.hash = next;
     }
-    setDrawer(false);
     setHash(next);
     return true;
   }
@@ -319,17 +290,11 @@ function App() {
     if (service.adapter_type === 'pve') return openPVE(service.id);
     if (service.adapter_type === 'fnos') return openFNOS(service.id);
     if (service.adapter_type === 'ros') return openROS(service.id);
-    const current = mobile ? widgets?.mobile_widgets : widgets?.widgets;
-    if (current?.some(widget => widget.kind === 'service_card' && widget.service_id === service.id)) {
-      if (browse()) setFocusService({ id: service.id });
-    } else {
-      setDrawer(false);
-      setForm(service);
-    }
+    const { primary } = serviceLinks(service);
+    if (primary) window.open(primary, '_blank', 'noopener,noreferrer');
   }
-  function add(pveAdapter = false) {
-    setDrawer(false);
-    setForm({ ...blank, adapter_type: pveAdapter ? 'pve' : 'none' });
+  function add(adapter: Service['adapter_type'] = 'none') {
+    setForm({ ...blank, adapter_type: adapter, auth_mode: adapter === 'fnos' || adapter === 'ros' ? 'password' : 'token' });
   }
   async function reorder(ids: string[]) {
     if (orderPending.current) return;
@@ -373,28 +338,10 @@ function App() {
     finally { setRemoving(false); }
   }
 
-  const now = new Date();
-  const greeting = now.getHours() < 6 ? '夜深了' : now.getHours() < 12 ? '早上好'
-    : now.getHours() < 18 ? '下午好' : '晚上好';
-  const todayLabel = new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' }).format(now);
   const themeLabel = dark ? '切换为浅色主题' : '切换为深色主题';
-  const themeButton = <button className="btn theme-btn" onClick={() => setThemeChoice(dark ? 'light' : 'dark')} aria-label={themeLabel} title={themeLabel}>
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      {dark ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42m0-14.14-1.42 1.42m-11.3 11.3-1.42 1.42" /></>
-        : <path d="M20.9 13.4A9 9 0 0 1 10.6 3.1a9 9 0 1 0 10.3 10.3Z" />}
-    </svg>
-  </button>;
-  const sidebarButton = <button ref={sidebarToggleRef} type="button" className="btn sidebar-toggle"
-    aria-label="切换侧边栏" aria-expanded={sidebarOpen} aria-controls={sidebarOpen ? 'service-sidebar' : undefined}
-    aria-haspopup={mobile ? 'dialog' : undefined}
-    onClick={() => mobile ? setDrawer(open => !open) : setDesktopSidebarOpen(open => !open)}>◧</button>;
-  const sidebarProps = {
-    services, overview, activeServiceID: view === 'pve' ? current?.id : router?.id ?? nas?.id,
-    saving: ordering, error: orderError, browse, open: openService, add: () => add(), openNotify, openBackup, reorder,
-  };
   const paletteItems: PaletteItem[] = [
-    ...services.map(service => ({ id: 'service-' + service.id, label: service.name,
+    ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary)
+      .map(service => ({ id: 'service-' + service.id, label: service.name,
       hint: service.adapter_type === 'pve' ? 'PVE 服务' : service.adapter_type === 'fnos' ? '飞牛 NAS'
         : service.adapter_type === 'ros' ? 'RouterOS' : '服务',
       group: '服务', run: () => openService(service) })),
@@ -406,80 +353,67 @@ function App() {
     { id: 'cmd-layout', label: layout ? '完成布局' : '调整总览布局', hint: '命令', group: '命令',
       run: () => { if (browse()) setLayout(active => !active); } },
     { id: 'cmd-audit', label: '查看操作日志', hint: '命令', group: '命令', run: openAudit },
-    { id: 'cmd-notify', label: '配置 Telegram 通知', hint: '命令', group: '命令', run: openNotify },
-    { id: 'cmd-backup', label: '备份与迁移', hint: '命令', group: '命令', run: openBackup },
+    { id: 'cmd-notify', label: '配置 Telegram 通知', hint: '命令', group: '命令', run: () => openSettings('notify') },
+    { id: 'cmd-backup', label: '备份与迁移', hint: '命令', group: '命令', run: () => openSettings('backup') },
   ];
   return <div className="app">
     <a className="skip-link" href="#content" onClick={e => { e.preventDefault(); document.getElementById('content')?.focus(); }}>跳到主要内容</a>
-    {!mobile && desktopSidebarOpen && <Sidebar {...sidebarProps} />}
+    <TopNav services={services} view={view} activeID={view === 'pve' ? current?.id : router?.id ?? nas?.id}
+      loaded={loaded} error={!!error} mobile={mobile} browse={browse} open={openService} add={add}
+      search={() => setPaletteOpen(true)} settings={() => openSettings('menu')} settingsRef={settingsRef} />
     <main id="content" className="main" tabIndex={-1}>
-      {view === 'services' ? <>
-        <header className="topbar">
-          <div className="page-heading">
-            {sidebarButton}
-            <div><h1 className="page-h">{greeting}</h1>
-              <p className="page-sub">{todayLabel}{system
-                ? ' · ' + [system.hostname || '未知主机', system.ip || '—', system.uptime_seconds == null ? '—' : uptime(system.uptime_seconds)].join(' · ')
-                : systemError ? ' · 本机信息读取失败' : ' · 正在读取本机信息…'}</p>
-            </div>
-          </div>
-          <div className="actions service-actions">
-            {themeButton}
-            <button className="btn" aria-haspopup="dialog" onClick={openAudit}>日志</button>
-            <button className="btn" aria-label="刷新服务" disabled={probing || !services.some(s => s.probe_type !== 'none')} onClick={() => void runProbes()}>{probing ? <><Spinner />正在探活…</> : '刷新服务'}</button>
-            <button className={'btn' + (layout ? ' layout-active' : '')} aria-pressed={layout}
-              disabled={!loaded || !widgets || savingWidgets} onClick={() => setLayout(active => !active)}>{layout ? '完成布局' : '调整布局'}</button>
-          </div>
-        </header>
+      {overview ? <>
         {error && <p role="alert" className="status-note error mb-3">{error}</p>}
         {notice && <p className="status-note success mb-3" role="status">{notice}</p>}
         {widgetLoadError && <p role="alert" className="status-note error mb-3">{widgetLoadError}</p>}
-        {!(loaded && widgets) && <SystemOverview services={services} loaded={loaded} system={system} error={systemError} />}
-        {loaded && widgets && <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services} layout={layout} beginLayout={() => setLayout(true)}
+        {loaded && widgets ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
+          layout={layout} setLayout={setLayout} probing={probing} runProbes={runProbes}
           widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
-          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS}>
-          <SystemOverview services={services} loaded={loaded} system={system} error={systemError} />
-        </HomeServices>}
+          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} />
+          : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
+        <SystemOverview system={system} error={systemError} />
       </> : view === 'ros' ? router ?
-        <ROS key={router.id + '/' + panelVersion} service={router} edit={() => setForm(router)}
-          themeButton={themeButton} sidebarButton={sidebarButton} />
+        <ROS key={router.id + '/' + panelVersion} service={router} edit={() => setForm(router)} />
         : <>
-          <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">RouterOS 控制</h1></div>{themeButton}</header>
+          <header className="topbar"><div className="page-heading"><h1 className="page-h">RouterOS 控制</h1></div></header>
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? 'RouterOS 服务不存在' : '正在读取 RouterOS 服务…')}</p>
         </> : view === 'fnos' ? nas ?
         <FNOS key={nas.id + '/' + panelVersion} service={nas} edit={() => setForm(nas)}
-          onDirtyChange={onComposeDirtyChange} themeButton={themeButton} sidebarButton={sidebarButton} />
+          onDirtyChange={onComposeDirtyChange} />
         : <>
-          <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">飞牛 NAS 控制</h1></div>{themeButton}</header>
+          <header className="topbar"><div className="page-heading"><h1 className="page-h">飞牛 NAS 控制</h1></div></header>
           <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? '飞牛 NAS 服务不存在' : '正在读取飞牛 NAS 服务…')}</p>
         </> : !loaded ? <>
-        <header className="topbar"><div className="page-heading">{sidebarButton}<h1 className="page-h">PVE 虚拟化控制</h1></div></header>
+        <header className="topbar"><div className="page-heading"><h1 className="page-h">PVE 虚拟化控制</h1></div></header>
         <p className="empty compact" role={error ? 'alert' : 'status'}>{error || '正在读取 PVE 服务…'}</p>
       </> :
-      <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} services={pve} choose={openPVE} edit={setForm}
-        add={() => add(true)} entries={entries} auditChanged={() => void loadAudit()} themeButton={themeButton} sidebarButton={sidebarButton} />}
+      <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm}
+        add={() => add('pve')} entries={entries} auditChanged={() => void loadAudit()} />}
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
-    {drawer && <Sidebar {...sidebarProps} close={() => setDrawer(false)} />}
+    {settings === 'menu' && <SettingsModal dark={dark} setTheme={setThemeChoice} services={services}
+      saving={ordering} error={orderError} reorder={reorder} edit={service => { closeSettings(); setForm(service); }}
+      open={openSettings} close={closeSettings} />}
     {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}
-    {auditOpen && <Modal small title="日志" close={() => setAuditOpen(false)}>
+    {settings === 'audit' && <Modal small title="操作日志" close={closeSettings}>
       <div className="modal-body">
         {auditLoading && <p className="note-right" role="status">正在读取日志…</p>}
         {auditError && <p className="status-note error" role="alert">日志读取失败 · {auditError}</p>}
         {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} embedded />}
       </div>
     </Modal>}
-    {notifyOpen && <TelegramNotifyModal close={() => setNotifyOpen(false)} />}
-    {backupOpen && <ConfigBackupModal close={() => setBackupOpen(false)} onImported={refreshImportedConfig}
+    {settings === 'notify' && <TelegramNotifyModal close={closeSettings} />}
+    {settings === 'backup' && <ConfigBackupModal close={closeSettings} onImported={refreshImportedConfig}
       blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); setNotice('服务已保存'); void load();
+      if (form.id && form.id !== (current && view === 'pve' ? current.id : selectedID)) return;
       if (view === 'pve' && service.adapter_type === 'pve') {
         openPVE(service.id); setPanelVersion(version => version + 1);
       }
-      if (view === 'fnos' || view === 'ros') {
+      if (form.id && (view === 'fnos' || view === 'ros')) {
         if (service.adapter_type === view) {
           setServices(items => items.map(item => item.id === service.id ? service : item));
           setPanelVersion(version => version + 1);

@@ -3,6 +3,7 @@ import { api, fnosPath, rosPath, formatLoadavg, formatTime, message, servicePath
   type Service, type SystemInfo, type Usage, type WidgetKind } from '../../shared/api';
 import { auditActionLabel } from '../../shared/audit';
 import { Freshness, Meter, percent, uptime } from '../../shared/metrics';
+import { webURL } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
 import { formatBytes } from '../../shared/format';
 import { poolUsage } from '../fnos/data';
@@ -73,14 +74,17 @@ function resolveService(widget: OverviewWidget, services: Service[], defaultPVE?
     : isPVE(widget.kind) ? defaultPVE : undefined;
 }
 
-export type Feed = { node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string; updatedAt?: number };
-type Source = [type: 'node' | 'audit' | 'fnos' | 'ros', id: string, node?: string];
+export type Feed = { guests?: DashboardData['guests']; node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string; updatedAt?: number };
+type Source = [type: 'cluster' | 'node' | 'audit' | 'fnos' | 'ros', id: string, node?: string];
 const sourceKey = (source: Source) => JSON.stringify(source);
 
 function widgetSources(widget: OverviewWidget, service?: Service): Source[] {
   const sources: Source[] = [];
   if (isPVE(widget.kind) && service?.has_credential) sources.push(['node', service.id, widget.node || '']);
-  if ((isFNOS(widget.kind) && !isAudit(widget.kind) || widget.kind === 'service_card' && service?.adapter_type === 'fnos') && service?.has_credential) sources.push(['fnos', service.id]);
+  if (widget.kind === 'service_card' && service?.has_credential && service.adapter_type !== 'none') {
+    sources.push([service.adapter_type === 'pve' ? 'cluster' : service.adapter_type, service.id]);
+  }
+  if (isFNOS(widget.kind) && !isAudit(widget.kind) && service?.has_credential) sources.push(['fnos', service.id]);
   if (isROS(widget.kind) && !isAudit(widget.kind) && service?.has_credential) sources.push(['ros', service.id]);
   if (isAudit(widget.kind) && (service || (widget.kind === 'recent_audit' && !widget.service_id))) sources.push(['audit', service?.id ?? '']);
   return sources;
@@ -110,6 +114,13 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
     async function refresh() {
       if (pending) return;
       pending = true;
+      // The cluster card and node widgets share in-flight reads for this poll only.
+      const lists = new Map<string, Promise<Node[]>>();
+      const dashboards = new Map<string, Promise<DashboardData>>();
+      function read<T>(cache: Map<string, Promise<T>>, path: string) {
+        if (!cache.has(path)) cache.set(path, api<T>(path, 'GET', undefined, signal));
+        return cache.get(path)!;
+      }
       await Promise.all(sources.split('\n').map(async key => {
         const [type, id, nodeName]: Source = JSON.parse(key);
         try {
@@ -135,14 +146,24 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
             return;
           }
           const path = servicePath(id) + '/pve/nodes';
-          const nodes = await api<Node[]>(path, 'GET', undefined, signal);
+          const nodes = await read(lists, path);
+          const dashboardFor = (node: Node) => read(dashboards, path + '/' + encodeURIComponent(node.node));
+          if (type === 'cluster') {
+            const online = nodes.filter(node => node.status === 'online');
+            if (!online.length) publish(key, { error: 'PVE 没有在线节点' });
+            else {
+              const snapshots = await Promise.all(online.map(dashboardFor));
+              publish(key, { guests: snapshots.flatMap(snapshot => snapshot.guests) });
+            }
+            return;
+          }
           const node = nodeName ? nodes.find(item => item.node === nodeName) : nodes[0];
           if (!node) {
             publish(key, { error: nodeName ? '找不到节点 ' + nodeName : 'PVE 没有可用节点' });
           } else if (node.status !== 'online') {
             publish(key, { node, error: node.node + ' 节点离线' });
           } else {
-            const dashboard = await api<DashboardData>(path + '/' + encodeURIComponent(node.node), 'GET', undefined, signal);
+            const dashboard = await dashboardFor(node);
             publish(key, { node, dashboard });
           }
         } catch (e) {
@@ -152,7 +173,7 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
       pending = false;
     }
     void refresh();
-    const timer = window.setInterval(refresh, 15_000);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 15_000);
     const trafficTimer = trafficKeys ? window.setInterval(() => {
       if (document.hidden) return;
       for (const key of trafficKeys.split('\n')) {
@@ -163,7 +184,7 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
           .then(traffic => {
             if (!signal.aborted) setFeeds(current => {
               const feed = current[key];
-              return feed?.router ? { ...current, [key]: { router: withROSTraffic(feed.router, traffic) } } : current;
+              return feed?.router ? { ...current, [key]: { ...feed, router: withROSTraffic(feed.router, traffic) } } : current;
             });
           })
           .catch(() => { /* Keep the last sample until the next poll. */ })
@@ -184,7 +205,7 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
     const nodeFeed = node ? feeds[sourceKey(node)] : undefined;
     return { service, feed: audit ? { node: nodeFeed?.node, ...feeds[sourceKey(audit)] } : nodeFeed };
   }
-  return { readWidget, readNAS: (id: string) => feeds[sourceKey(['fnos', id])] };
+  return { readWidget };
 }
 
 function size(bytes: number) {
@@ -206,13 +227,6 @@ function WidgetUsage({ label, usage, color }: { label: string; usage?: Usage; co
     <div><span>{label}</span><strong>{usage?.total ? size(usage.used) + ' / ' + size(usage.total) : '—'}</strong></div>
     {usage?.total ? <Meter label={label} value={usage.used / usage.total} color={color} /> : null}
   </div>;
-}
-
-function safeWidgetURL(raw: string) {
-  try {
-    const url = new URL(raw);
-    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) return url.href;
-  } catch { /* ignore invalid URLs in legacy data */ }
 }
 
 export function WidgetCard({ widget, mobile, service, feed, services, system, systemError, openPVE, openFNOS, openROS, openAudit, tools, sortProps }: {
@@ -237,7 +251,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
     content = <p className="widget-status">{widget.service_id ? '关联服务已删除或不可用' : fnos ? '请选择飞牛 NAS 服务' : ros ? '请选择 RouterOS 服务' : '请选择 PVE 服务'}</p>;
   } else if (kind === 'custom_links') {
     content = <ul className="widget-rows">{(widget.links ?? []).map(({ label, url }, i) => {
-      const href = safeWidgetURL(url);
+      const href = webURL(url);
       return <li key={i}>{href
         ? <a href={href} target="_blank" rel="noreferrer"><strong>{label}</strong><span className="mono">{url} ↗</span></a>
         : <span>{label} · 入口地址无效</span>}</li>;
