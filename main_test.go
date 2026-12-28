@@ -6,9 +6,20 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestEmbeddedVersion(t *testing.T) {
+	raw, err := os.ReadFile("VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.TrimSpace(string(raw)); version == "" || version != want {
+		t.Fatalf("embedded version = %q, want non-empty VERSION %q", version, want)
+	}
+}
 
 func TestEmbeddedFrontend(t *testing.T) {
 	assets, err := fs.Sub(frontend, "web/dist")

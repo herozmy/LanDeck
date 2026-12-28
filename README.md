@@ -10,7 +10,11 @@
 | --- | --- |
 | 单二进制全栈架构 | Go 通过 `embed.FS` 内嵌 React 前端，由一个进程提供 Web 界面和 API。手工接入服务，按配置对单个端点探活，无需特权或全网段扫描。 |
 | Bento 首页工作台 | 支持可折叠侧边栏和移动端抽屉。可独立选择首页置顶服务，并分别拖拽调整首页与侧边栏的服务顺序。首页支持 2 列、3 列和自动列数，补位模块可设为有空位时显示或始终显示。 |
+| PWA 移动端主屏应用 | 在支持的 iOS 和 Android 浏览器中选择「添加到主屏幕」，即可从主屏幕图标独立打开 LanDeck。建议通过 HTTPS 访问。 |
 | HTTP/HTTPS 与 TCP 探活 | 每分钟巡检已配置的服务，记录检查时间和耗时。HTTP/HTTPS 探活另记响应状态码，首个响应为 2xx–4xx 时判定可达。TCP 探活以连接是否建立为准。可按服务跳过 TLS 证书校验，该设置也适用于对应的适配器连接。 |
+| 纯内存探活历史微图表 | 每个服务最多保留 60 条探活记录，卡片展示最近 30 次的在线状态和延迟趋势。历史不写盘，重启后重新积累。 |
+| Telegram 故障通知 | 连续失败达到设定次数后才告警，持续离线不重复推送，可选恢复通知。消息使用 HTML 模板。Bot Token 加密存储，Telegram API 请求禁用重定向，避免泄露 Token。 |
+| Telegram Bot 双向命令 | 通过长轮询（Long Polling）接收指令，无需开放公网入站端口。仅响应数字 `chat_id` 白名单内的聊天，可用 `/status` 查看服务状态。远程控制需单独开启，PVE 电源和飞牛容器操作受核心锁限制，且须由发起人在 60 秒内点击按钮二次确认。 |
 | Proxmox VE 控制面板 | 支持 API Token 和账号 Ticket 两种认证方式，可查看节点 CPU、内存、根存储以及 VM/LXC 状态。支持启动、停止、重启和关机，核心锁定可拦截电源、快照回滚/删除与备份删除等变更操作。支持 VM/LXC 快照的创建、查看、删除和回滚，发起 `vzdump` 在线备份、轮询 UPID 任务日志，并记录操作审计。 |
 | 飞牛 NAS (fnOS) 轻控面板 | 查看主机资源与温度、存储池与磁盘 SMART、Docker 容器状态，支持容器启停、重启和核心锁定；通过 fnOS 原生 API 管理 Compose 项目与 Docker 镜像。 |
 | RouterOS (v7.1+ REST API) 路由面板 | 查看系统资源、接口实时速率（页面可见时每 2 秒刷新）和累计流量，支持接口、防火墙规则与 DHCP 租约的核心锁定。可查看 DHCP 租约、转为静态租约和修改备注，查看路由、启停防火墙规则并运行 Ping 诊断。添加服务时内置 `www-ssl` 安全配置脚本和自签证书指引。 |
@@ -35,6 +39,8 @@
 | macOS（x86-64） | `./dist/landeck-darwin-amd64` |
 | Linux（x86-64） | `./dist/landeck-linux-amd64` |
 
+在启动命令后加 `-version` 或 `--version` 可只打印版本号并退出，不会打开或创建数据目录。
+
 启动后打开 [http://127.0.0.1:8080/](http://127.0.0.1:8080/)。默认监听 `0.0.0.0:8080`，局域网内的设备可通过运行主机的局域网 IP 和 8080 端口访问。使用 Ctrl+C 停止进程。
 
 在另一个终端检查服务健康状态。
@@ -54,6 +60,40 @@ curl -fsSi http://127.0.0.1:8080/api/health
 对应的 `LANDECK_*` 变量为空时，仍兼容读取旧变量 `HOMELABLE_ADDR`、`HOMELABLE_DATA_DIR` 和 `HOMELABLE_ALLOWED_HOSTS`。
 
 迁移或升级前请按[安全与数据提示](#安全与数据提示)备份数据。
+
+### Docker / Docker Compose 部署
+
+在项目根目录任选一种方式。建议保留容器内的 `8080`，只改映射左侧的宿主机端口。以下示例通过 `http://<宿主机局域网 IP>:18082/` 访问，将配置和主密钥持久化到挂载于 `/data` 的命名卷。
+
+**Docker**
+
+```sh
+docker build -t landeck:local .
+docker run -d --name landeck --restart unless-stopped \
+  -p 18082:8080 -v landeck-data:/data \
+  -e TZ=Asia/Shanghai landeck:local
+```
+
+**Docker Compose**：将以下内容保存为 `compose.yaml`，执行 `docker compose up -d --build`。
+
+```yaml
+services:
+  landeck:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "18082:8080"
+    volumes:
+      - landeck-data:/data
+    environment:
+      TZ: Asia/Shanghai
+      # LANDECK_ALLOWED_HOSTS: nas.local
+volumes:
+  landeck-data:
+    name: landeck-data
+```
+
+使用 IP 访问无需设置 `LANDECK_ALLOWED_HOSTS`。如通过 `nas.local` 访问，在 `docker run` 的镜像名前加 `-e LANDECK_ALLOWED_HOSTS=nas.local`，或取消 Compose 中对应行的注释。多个主机名用逗号分隔。
 
 ### 飞牛 Docker Compose
 

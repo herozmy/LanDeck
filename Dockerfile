@@ -10,6 +10,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ./
+COPY VERSION ./
 COPY internal/ ./internal/
 COPY --from=frontend /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/landeck .
@@ -21,5 +22,7 @@ ENV LANDECK_ADDR=0.0.0.0:8080 LANDECK_DATA_DIR=/data
 EXPOSE 8080
 VOLUME ["/data"]
 USER landeck
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:8080/api/health || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD port="${LANDECK_ADDR##*:}"; \
+        wget -q -O /dev/null "http://127.0.0.1:${port:-8080}/api/health" || exit 1
 ENTRYPOINT ["/usr/local/bin/landeck"]

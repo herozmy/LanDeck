@@ -14,7 +14,7 @@ const testServices = [
 ].map((service, sort_order) => ({ ...service, sort_order, adapter_type: 'pve', url: 'https://pve.invalid:8006',
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
-function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth = 1024, initialStorage = {},
+function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], viewportWidth = 1024, initialStorage = {},
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
@@ -121,6 +121,7 @@ function fixture(t, hash = '#/', { holdCatalog, auditEntries = [], viewportWidth
       const serviceID = new URL(url, window.location.href).searchParams.get('service_id');
       data = serviceID ? auditEntries.filter(entry => entry.service_id === serviceID) : auditEntries;
     } else if (url === '/api/system') {
+      if (holdSystem) await holdSystem;
       data = {
         hostname: 'landeck-test', os: 'linux', arch: 'amd64', ip: '192.168.1.20',
         uptime_seconds: 3600, cpu_cores: 4, cpu_usage: ++systemReads / 10, loadavg: [0.3, 0.2, 0.1],
@@ -2605,6 +2606,27 @@ test('fnOS Compose directory picker browses, rejects existing Compose and create
 
 });
 
+test('overview skips overlapping system requests on timer and visibility return', async t => {
+  const { promise: holdSystem, resolve: releaseSystem } = Promise.withResolvers();
+  const { window, document, intervals, calls } = fixture(t, '#/', { holdSystem, initialServices: [] });
+  const count = url => calls.filter(call => call.url === url).length;
+  await until(() => count('/api/system') === 1, 'initial system request started');
+  const poll = [...intervals.values()].find(item => item.ms === 15_000);
+  poll.callback();
+  for (const hidden of [true, false]) {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  }
+  assert.equal(count('/api/services'), 3);
+  assert.equal(count('/api/overview/widgets'), 2);
+  assert.equal(count('/api/system'), 1);
+
+  releaseSystem();
+  await until(() => document.querySelector('.system-panel')?.textContent.includes('10%'), 'first system response rendered');
+  poll.callback();
+  assert.equal(count('/api/system'), 2);
+});
+
 test('overview polling pauses while hidden and reloads widgets only on visibility return', async t => {
   const { document, intervals, calls } = fixture(t, '#/');
   await until(() => calls.some(call => call.url === '/api/system') && calls.some(call => call.url === '/api/overview/widgets'), 'initial overview loaded');
@@ -2618,6 +2640,7 @@ test('overview polling pauses while hidden and reloads widgets only on visibilit
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
   document.dispatchEvent(new document.defaultView.Event('visibilitychange'));
   await until(() => count('/api/services') > initial.services && count('/api/overview/widgets') > initial.widgets && count('/api/system') > initial.system, 'visibility return refreshed overview');
+  await until(() => document.querySelector('.system-panel')?.textContent.includes('20%'), 'visibility refresh completed before the next tick');
   const visible = { services: count('/api/services'), widgets: count('/api/overview/widgets'), system: count('/api/system') };
   polls.forEach(poll => poll.callback());
   await until(() => count('/api/services') > visible.services && count('/api/system') > visible.system, 'visible polling refreshed services and system');

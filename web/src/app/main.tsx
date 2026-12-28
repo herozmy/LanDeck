@@ -179,17 +179,20 @@ function App() {
   }, [drawer, focusService]);
   useEffect(() => {
     const controllers = new Set<AbortController>();
+    let systemPending = false;
     function refresh(includeWidgets = false) {
       const controller = new AbortController();
       controllers.add(controller);
       const requests: Promise<unknown>[] = [load(controller.signal)];
       if (includeWidgets) requests.push(loadWidgets(controller.signal));
-      if (overview) {
+      if (overview && !systemPending) {
+        systemPending = true;
         requests.push(api<SystemInfo>('/api/system', 'GET', undefined, controller.signal)
           .then(data => {
             if (!controller.signal.aborted) { setSystem(data); setSystemError(''); }
           })
-          .catch(e => { if (!controller.signal.aborted) setSystemError(message(e)); }));
+          .catch(e => { if (!controller.signal.aborted) setSystemError(message(e)); })
+          .finally(() => { systemPending = false; }));
       }
       void Promise.all(requests).finally(() => controllers.delete(controller));
     }
@@ -206,6 +209,7 @@ function App() {
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.clearInterval(id);
       controllers.forEach(controller => controller.abort());
+      systemPending = false;
     };
   }, [load, loadWidgets, overview]);
   useEffect(() => {
