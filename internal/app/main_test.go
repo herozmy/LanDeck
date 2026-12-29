@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -706,15 +707,40 @@ func TestProbeTCPAndAll(t *testing.T) {
 
 func TestHealthAndStaticRoutes(t *testing.T) {
 	a, _ := testApp(t)
-	h := a.routes(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
+	a.version = "1.2.3"
+	h := a.routes(frontendHandler(fstest.MapFS{
+		"index.html":                {Data: []byte("LanDeck")},
+		"manifest.webmanifest":      {Data: []byte("{}")},
+		"assets/index-B-wy5nXx.css": {},
+		"assets/index-CY_g5pL3.js":  {},
+		"assets/app.js":             {},
 	}))
-	if got := request(t, h, "GET", "/api/health", nil, 200).Body.String(); got != "{\"status\":\"ok\"}\n" {
-		t.Fatal(got)
+	res := request(t, h, "GET", "/api/health", nil, 200)
+	if got := readJSON[map[string]string](t, res); got["status"] != "ok" || got["version"] != a.version {
+		t.Fatalf("health = %v", got)
+	}
+	if got := res.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("health Cache-Control = %q", got)
 	}
 	request(t, h, "GET", "/api/unknown", nil, http.StatusNotFound)
-	for _, path := range []string{"/", "/assets/app.css", "/assets/app.js"} {
-		request(t, h, "GET", path, nil, http.StatusNoContent)
+	const immutable = "public, max-age=31536000, immutable"
+	for _, tc := range []struct {
+		path   string
+		status int
+		cache  string
+	}{
+		{"/", 200, "no-cache"},
+		{"/index.html", http.StatusMovedPermanently, "no-cache"},
+		{"/manifest.webmanifest", 200, "no-cache"},
+		{"/assets/index-B-wy5nXx.css", 200, immutable},
+		{"/assets/index-CY_g5pL3.js", 200, immutable},
+		{"/assets/app.js", 200, ""},
+		{"/assets/missing-12345678.js", 404, ""},
+	} {
+		header := request(t, h, "GET", tc.path, nil, tc.status).Result().Header
+		if got := header.Values("Cache-Control"); len(got) > 1 || header.Get("Cache-Control") != tc.cache {
+			t.Errorf("%s Cache-Control = %q, want %q", tc.path, got, tc.cache)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # LanDeck
 
-**版本 v0.0.10**
+**版本 v0.0.11**
 
 轻量级家庭网络枢纽。单 Go 二进制内嵌 React 前端，提供内网服务导航、HTTP/TCP 精准探活、可自定义的 Bento 首页，以及 Proxmox VE、飞牛 NAS 和 RouterOS 控制面板。
 
@@ -66,6 +66,8 @@ curl -fsSi http://127.0.0.1:8080/api/health
 在项目根目录任选一种方式。建议保留容器内的 `8080`，只改映射左侧的宿主机端口。以下示例通过 `http://<宿主机局域网 IP>:18082/` 访问，将配置和主密钥持久化到挂载于 `/data` 的命名卷。
 
 **Docker**
+
+使用 GHCR 预构建镜像（amd64 / arm64）时，执行 `docker pull ghcr.io/herozmy/landeck:0.0.11`，跳过下面的构建步骤，并将 `docker run` 末尾的 `landeck:local` 换成 `ghcr.io/herozmy/landeck:0.0.11`。如需跟随最新稳定版，可将标签改为 `latest`。
 
 ```sh
 docker build -t landeck:local .

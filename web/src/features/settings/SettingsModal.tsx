@@ -6,7 +6,8 @@ import { Modal } from '../../shared/Modal';
 
 export type SettingsPage = 'menu' | 'audit' | 'notify' | 'backup';
 
-export function SettingsModal({ dark, setTheme, services, saving, error, reorder, edit, open, close }: {
+export function SettingsModal({ version, dark, setTheme, services, saving, error, reorder, edit, open, close }: {
+  version: string;
   dark: boolean; setTheme: (theme: 'light' | 'dark') => void; services: Service[]; saving: boolean; error: string;
   reorder: (ids: string[]) => void; edit: (service: Service) => void; open: (page: SettingsPage) => void; close: () => void;
 }) {
@@ -42,6 +43,7 @@ export function SettingsModal({ dark, setTheme, services, saving, error, reorder
       <button className="settings-row" aria-haspopup="dialog" onClick={() => open('audit')}><Icon name="history" />操作日志<Icon name="right" size={16} /></button>
       <button className="settings-row" aria-haspopup="dialog" onClick={() => open('notify')}><Icon name="send" />Telegram 通知<Icon name="right" size={16} /></button>
       <button className="settings-row" aria-haspopup="dialog" onClick={() => open('backup')}><Icon name="backup" />备份与迁移<Icon name="right" size={16} /></button>
+      {version && <footer className="py-2 text-center text-xs text-(--text-3)">LanDeck v{version}</footer>}
     </div>
   </Modal>;
 }

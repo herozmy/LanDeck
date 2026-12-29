@@ -35,7 +35,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := app.Run(assets); err != nil {
+	if err := app.Run(assets, version); err != nil {
 		log.Fatal(err)
 	}
 }

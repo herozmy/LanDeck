@@ -19,6 +19,7 @@ import (
 
 type app struct {
 	store            *store
+	version          string
 	ctx              context.Context
 	tasks            sync.WaitGroup
 	secure, insecure *http.Client
@@ -68,7 +69,7 @@ func (a *app) taskInterrupted(err error) bool {
 func (a *app) routes(static http.Handler) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 200, map[string]string{"status": "ok"})
+		send(w, 200, map[string]string{"status": "ok", "version": a.version})
 	})
 	api.HandleFunc("GET /api/config/export", a.exportConfig)
 	api.HandleFunc("POST /api/config/import", a.importConfig)
@@ -150,7 +151,7 @@ func (a *app) routes(static http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		protected.ServeHTTP(w, r)

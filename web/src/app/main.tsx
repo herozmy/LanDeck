@@ -91,6 +91,7 @@ function App() {
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
   const [settings, setSettings] = useState<SettingsPage>();
+  const [version, setVersion] = useState('');
   const settingsRef = useRef<HTMLButtonElement>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const { toasts, push: toast } = useToasts();
@@ -147,8 +148,17 @@ function App() {
   }
   function openSettings(page: SettingsPage) {
     setSettings(page);
+    if (page === 'menu') setVersion('');
     if (page === 'audit') void loadAudit();
   }
+  useEffect(() => {
+    if (settings !== 'menu') return;
+    const controller = new AbortController();
+    void api<{ version?: string }>('/api/health', 'GET', undefined, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setVersion(data.version?.trim() ?? ''); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [settings]);
   const settingsWasOpen = useRef(false);
   useLayoutEffect(() => {
     if (!settings && settingsWasOpen.current) settingsRef.current?.focus();
@@ -405,7 +415,7 @@ function App() {
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
     <Toasts toasts={toasts} />
-    {settings === 'menu' && <SettingsModal dark={dark} setTheme={setThemeChoice} services={services}
+    {settings === 'menu' && <SettingsModal version={version} dark={dark} setTheme={setThemeChoice} services={services}
       saving={ordering} error={orderError} reorder={reorder} edit={service => { closeSettings(); setForm(service); }}
       open={openSettings} close={closeSettings} />}
     {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}

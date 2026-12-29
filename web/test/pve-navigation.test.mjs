@@ -15,6 +15,7 @@ const testServices = [
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
 function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
+  health = { status: 'ok', version: '1.2.3' },
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
@@ -76,7 +77,9 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
     const payload = body && JSON.parse(body);
     let data;
     let status = 200;
-    if (backup && url === '/api/config/export') {
+    if (url === '/api/health') {
+      data = await health;
+    } else if (backup && url === '/api/config/export') {
       data = backup;
     } else if (backup && url === '/api/config/import') {
       const replace = payload.mode === 'replace';
@@ -278,6 +281,8 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(document.documentElement.classList.contains('dark'), 'default is dark even on light systems');
   assert.equal(window.localStorage.getItem('landeck-theme'), null);
   const settings = await openSettings(document);
+  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'settings show the server version');
+  assert.deepEqual(calls.filter(c => c.url === '/api/health').map(c => c.method), ['GET']);
   assert.equal(settings.querySelector('h2').textContent, '设置');
   assert.deepEqual([...settings.querySelectorAll('button.settings-row')].map(row => row.textContent),
     ['服务排序', '操作日志', 'Telegram 通知', '备份与迁移']);
@@ -674,6 +679,22 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   await until(() => !document.querySelector('.service-card') && button(document.querySelector('dialog[open]'), '添加 家庭 Wiki'),
     'picker removes module while keeping service');
   assert.ok(!calls.some(call => call.method === 'DELETE'));
+});
+
+test('settings remain usable while the version request is pending or fails', async t => {
+  const { promise: health, reject } = Promise.withResolvers();
+  const { document, calls } = fixture(t, '#/', { health });
+  await until(() => document.querySelector('.nav-actions'), 'navigation loaded');
+  const settings = await openSettings(document);
+  await until(() => calls.some(c => c.url === '/api/health'), 'health requested');
+  assert.equal(settings.querySelector('footer'), null);
+  button(settings, '浅色').click();
+  await until(() => !document.documentElement.classList.contains('dark'), 'theme changes before health responds');
+  reject(new Error('版本读取失败'));
+  button(settings, '深色').click();
+  await until(() => document.documentElement.classList.contains('dark'), 'theme changes after health fails');
+  assert.equal(settings.querySelector('footer, [role=alert]'), null);
+  assert.doesNotMatch(document.body.textContent, /版本读取失败/);
 });
 
 test('settings support independent native and touch service sorting', async t => {
