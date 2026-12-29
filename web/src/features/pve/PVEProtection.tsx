@@ -139,10 +139,10 @@ function timestampName() {
 }
 
 interface ProtectionProps {
-  nodePath: string; revision: number; tasks: Task[]; track: Track; changed: () => void; auditChanged: () => void;
+  nodePath: string; revision: number; tasks: Task[]; track: Track; changed: () => void;
 }
 
-export function PVEProtection({ nodePath, revision, tasks, track, changed, auditChanged, guest, close }: ProtectionProps & {
+export function PVEProtection({ nodePath, revision, tasks, track, changed, guest, close }: ProtectionProps & {
   guest?: Guest; close?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('snapshots');
@@ -177,7 +177,6 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
     } finally {
       submitting.current = false;
       setPending(false);
-      auditChanged();
     }
   }
 

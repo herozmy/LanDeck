@@ -324,6 +324,10 @@ function auditResults(scope) {
   return [...scope.querySelectorAll('.audit-row > span:last-child')].map(span => span.textContent);
 }
 
+function auditURLs(calls) {
+  return calls.filter(call => call.url.startsWith('/api/audit')).map(call => call.url);
+}
+
 async function openAudit(document) {
   await until(() => document.querySelector('.overview-summary'), 'overview ready');
   button(await openSettings(document), '操作日志').click();
@@ -375,7 +379,13 @@ test('global audit filters by system action, service adapter and deleted service
     assert.deepEqual(auditResults(dialog), results);
     assert.equal(dialog.querySelector('.audit-head').textContent, '最近 ' + results.length + ' 条');
   }
-  assert.equal(calls.filter(call => call.url.startsWith('/api/audit')).length, 1);
+  assert.deepEqual(auditURLs(calls), ['/api/audit']);
+  button(dialog, '关闭').click();
+  await until(() => !document.querySelector('dialog[open]'), 'audit closed');
+  auditEntries.unshift(auditEntry('新记录', 'pve-1', 'reboot'));
+  const reopened = await openAudit(document);
+  await until(() => auditResults(reopened)[0] === '新记录', 'reopening audit fetches new entries');
+  assert.deepEqual(auditURLs(calls), ['/api/audit', '/api/audit']);
 });
 
 test('global audit keeps configured and historical categories and hides unused ones', async t => {
@@ -389,23 +399,16 @@ test('global audit keeps configured and historical categories and hides unused o
   assert.deepEqual(auditResults(dialog), []);
 });
 
-test('PVE audit follows the selected service and excludes system notifications and other devices', async t => {
-  const { document } = fixture(t, '#/pve/pve-2', { initialServices: [...testServices, nasService, routerService],
-    auditEntries: [
-      auditEntry('第一台启动', 'pve-1', 'start'),
-      auditEntry('第二台重启', 'pve-2', 'reboot'),
-      auditEntry('第二台通知', 'pve-2', 'notify', 'telegram'),
-      auditEntry('配置导入', undefined, 'config_import', 'merge'),
-      nasAudit, rosAudit,
-    ] });
-  const card = () => document.querySelector('.audit-card');
-  await until(() => document.querySelector('tbody tr') && card()?.querySelector('.audit-row'), 'PVE dashboard and audit ready');
-  assert.deepEqual(auditResults(card()), ['第二台重启']);
-  assert.equal(card().querySelector('.tabs'), null);
-  assert.equal(card().querySelector('.note-right').textContent, '最近 1 条');
+test('PVE loads, refreshes and switches devices without displaying or fetching audit', async t => {
+  const { document, calls } = fixture(t, '#/pve/pve-2');
+  await until(() => document.querySelector('tbody tr'), 'PVE dashboard ready');
+  assert.equal(document.querySelector('.audit-card, .audit-head'), null);
+  button(document.querySelector('.topbar'), '刷新').click();
+  await until(() => calls.filter(call => call.url.endsWith('/nodes/pve')).length === 2, 'PVE dashboard refreshed');
   button(await openNavigation(document, 'PVE'), '第一台').click();
-  await until(() => document.querySelector('h1')?.textContent.includes('第一台'), 'switched PVE service');
-  assert.deepEqual(auditResults(card()), ['第一台启动']);
+  await until(() => document.querySelector('h1')?.textContent.includes('第一台') && document.querySelector('tbody tr'), 'switched PVE service');
+  assert.equal(document.querySelector('.audit-card, .audit-head'), null);
+  assert.deepEqual(auditURLs(calls), []);
 });
 
 test('shortcut wall links directly to web services and separates editing from navigation', async t => {
@@ -1010,6 +1013,7 @@ test('start and shutdown synchronize per instance and return to normal polling',
   assert.deepEqual(app.calls.filter(call => call.url.endsWith('/power')).map(call => JSON.parse(call.body)), [
     { action: 'start', confirmed: false }, { action: 'shutdown', confirmed: true },
   ]);
+  assert.deepEqual(auditURLs(app.calls), []);
 });
 
 test('reboot checks uptime and an unconfirmed transition expires within 30 seconds', async t => {
@@ -1201,6 +1205,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   button(dialog(), '创建快照').click();
   await until(() => dialog().querySelectorAll('.pve-snapshot').length === 4, 'snapshot created while locked and list refreshed');
   assert.match(dialog().querySelector('.toast.success').textContent, /创建快照已完成/);
+  assert.deepEqual(auditURLs(calls), []);
   assert.deepEqual(JSON.parse(callsFor('POST', '/qemu/100/snapshots')[0].body), { snapname, description: '', vmstate: true });
 
   guests[0].locked = false;
@@ -1562,6 +1567,7 @@ test('fnOS template preserves custom URL and sends credentials only to the conne
   setField(window, input('二次验证码（可选）'), '012345');
   button(dialog(), '测试连接').click();
   await until(() => dialog().textContent.includes('测试连接成功 · nas.local · 1.2.1000'), 'connection test rendered');
+  assert.deepEqual(auditURLs(calls), []);
   const payload = JSON.parse(calls.find(call => call.url === '/api/fnos/test').body);
   assert.deepEqual([payload.url, payload.username, payload.password, payload.otp, payload.insecure_skip_verify, payload.adapter_type],
     ['http://10.0.0.22:7777', 'admin', 'test-pass', '012345', true, 'fnos']);
@@ -1611,6 +1617,7 @@ test('fnOS Compose edits, saves and confirms deployment while preserving tab dra
   await until(() => calls.some(call => call.url.endsWith('/deploy')), 'deployment submitted');
   const saveCall = calls.find(call => call.url.endsWith('/compose/demo') && call.method === 'PUT');
   assert.equal(JSON.parse(saveCall.body).revision, 'old');
+  assert.deepEqual(auditURLs(calls), []);
 });
 
 test('fnOS polls compose-task only for the visible active tab and resumes immediately', async t => {
@@ -1747,7 +1754,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   const data = structuredClone(nasDashboard);
   data.containers[1].locked = true;
   const { document, window, calls } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
-    auditEntries: [nasAudit], extraFNOS: ({ url, payload }) => {
+    extraFNOS: ({ url, payload }) => {
       if (url.endsWith('/dashboard')) return { data };
       if (url.endsWith('/lock')) { data.containers[0].locked = payload.locked; return { data: payload }; }
       if (url.endsWith('/power')) return { data: { status: 'accepted' }, status: 202 };
@@ -1763,8 +1770,9 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   assert.doesNotMatch(panel.textContent, /1\.166015625|0\.5751953125|0\.5107421875/);
   assert.match(panel.querySelector('table[aria-label="物理磁盘 SMART"]').textContent, /sda.*37 °C.*通过.*168 小时/);
   assert.match(panel.querySelector('.vm-cards').textContent, /Example HDD/);
-  assert.match(panel.querySelector('.audit-card').textContent, /已开启核心锁定/);
-  assert.equal(panel.querySelector('.audit-card .tabs'), null);
+  assert.equal(panel.querySelector('.audit-card, .audit-head'), null);
+  button(panel, '刷新').click();
+  await until(() => calls.filter(call => call.url.endsWith('/dashboard')).length === 2, 'NAS dashboard refreshed');
   button(panel, '配置').click();
   await until(() => document.querySelector('dialog input[type=password]'), 'configuration open');
   assert.equal(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
@@ -1800,6 +1808,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   setField(window, panel.querySelector('input[type=search]'), 'missing');
   await until(() => panel.textContent.includes('没有匹配的容器'), 'search filters Docker');
   assert.equal(document.querySelector('.mobile-dock [aria-current=page]').textContent, '飞牛 NAS');
+  assert.deepEqual(auditURLs(calls), []);
 });
 
 test('homepage runtime widgets list running items and refresh to empty states', async t => {
@@ -2491,10 +2500,11 @@ test('RouterOS certificate helper prefills the IP and copies each signing step s
   await until(() => [...helper.querySelectorAll('.ros-cert-step button')].every(item => item.disabled), 'invalid certificate source cannot be copied');
 });
 
-test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping and audit', async t => {
+test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping and device logs without LanDeck audit', async t => {
   const data = structuredClone(rosDashboard);
+  data.logs.push({ time: '10:21:00', topics: 'interface,info', message: 'ether1 link up' });
   const { document, window, calls } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService],
-    initialStorage: { 'landeck-theme': 'dark' }, auditEntries: [rosAudit], extraROS: ({ url, payload, method }) => {
+    initialStorage: { 'landeck-theme': 'dark' }, extraROS: ({ url, payload, method }) => {
       if (url.endsWith('/dashboard')) return { data };
       if (url.endsWith('/interfaces/ether1/lock') && method === 'PUT') {
         assert.deepEqual(payload, { locked: false, confirmed: true });
@@ -2553,12 +2563,13 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   assert.equal(button(panel(), '禁用').disabled, true);
   button(panel(), '诊断与日志').click();
   await until(() => panel().textContent.includes('router started'), 'RouterOS logs shown');
-  assert.match(panel().textContent, /LanDeck 操作审计.*已开启核心锁定/);
-  assert.equal(panel().querySelector('.audit-card .tabs'), null);
+  assert.match(panel().querySelector('table[aria-label="RouterOS 日志"]').textContent, /ether1 link up.*router started/);
+  assert.doesNotMatch(panel().textContent, /LanDeck 操作审计/);
+  assert.equal(panel().querySelector('.audit-card, .audit-head'), null);
   setField(window, panel().querySelector('input[maxlength="253"]'), 'router.invalid');
   button(panel(), '开始 Ping').click();
   await until(() => panel().textContent.includes('1ms'), 'ping reply shown');
-  assert.ok(calls.some(call => call.url === '/api/audit?service_id=edge'));
+  assert.deepEqual(auditURLs(calls), []);
   button(panel(), '配置').click();
   await until(() => dialog()?.querySelector('.ros-guide'), 'edit form opens');
   assert.equal(dialog().querySelector('.ros-guide').open, false);
@@ -3039,7 +3050,7 @@ test('fnOS lock set through one service blocks image and Compose upgrades throug
 test('fnOS image removal and prune require confirmation and refresh after success', async t => {
   let images = structuredClone(dockerImages);
   images[0].containers.forEach(c => { c.state = 'exited'; c.locked = true; });
-  const { document, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService], auditEntries: [{ ...nasAudit, action: 'image_prune', target: 'images/unused' }], extraFNOS: ({ url, payload }) => {
+  const { document, calls } = fixture(t, '#/fnos/nas-1', { initialServices: [nasService], extraFNOS: ({ url, payload }) => {
     if (url.endsWith('/dashboard')) return { data: nasDashboard };
     if (url.endsWith('/compose-task')) return { data: null };
     if (url.endsWith('/images')) return { data: images };
@@ -3049,9 +3060,9 @@ test('fnOS image removal and prune require confirmation and refresh after succes
   } });
   await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'NAS ready');
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
-  assert.match(document.querySelector('.fnos-panel').textContent, /清理未使用镜像/);
   const panel = () => document.querySelector('.fnos-images');
   await until(() => panel()?.querySelectorAll('tbody tr').length === 2, 'images');
+  assert.equal(button(panel(), '清理未使用镜像').disabled, false);
   assert.equal(button(panel().querySelector('tbody tr'), '删除').disabled, true);
   button(panel().querySelectorAll('tbody tr')[1], '删除').click();
   const dialog = () => document.querySelector('dialog[open]');
@@ -3068,6 +3079,7 @@ test('fnOS image removal and prune require confirmation and refresh after succes
   assert.equal(calls.some(call => call.url.endsWith('/prune')), false);
   button(dialog(), '确认删除').click();
   await until(() => !dialog() && document.querySelector('.toasts')?.textContent.includes('未使用镜像清理完成'), 'pruned');
+  assert.deepEqual(auditURLs(calls), []);
 });
 
 test('fnOS image task polling errors do not block operations or replace a list error', async t => {
@@ -3325,6 +3337,7 @@ for (const mode of ['merge', 'replace']) {
     }
     await until(() => document.querySelector('.home-shell')?.textContent.includes('迁入的备忘') &&
       document.querySelector('.service-card h3')?.textContent === '新增设备', 'new home layout rendered');
+    assert.deepEqual(auditURLs(calls.slice(calls.indexOf(post) + 1)), []);
     button(dialog, '关闭').click();
     await until(() => !document.querySelector('dialog'), 'backup closed');
     const list = await openSorting(document);

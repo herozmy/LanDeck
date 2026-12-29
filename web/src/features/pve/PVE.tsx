@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { api, formatLoadavg, message, powerNames, servicePath, type Audit, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from '../../shared/api';
+import { api, formatLoadavg, message, powerNames, servicePath, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from '../../shared/api';
 import { Modal } from '../../shared/Modal';
-import { AuditLog } from '../../shared/audit';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { serviceLinks } from '../../shared/links';
@@ -58,10 +57,10 @@ function GuestStatus({ status, transition }: { status: string; transition?: Tran
   return <span className="badge stopped">{status === 'stopped' ? '已停止' : status || '未知'}</span>;
 }
 
-export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
+export function PVE({ service, edit, add, enhanced }: {
   service?: Service; edit: (s: Service) => void;
   enhanced: ReturnType<typeof usePVETasks>;
-  add: () => void; entries: Audit[]; auditChanged: () => void;
+  add: () => void;
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
@@ -97,7 +96,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
   const selectedGuest = management?.node === selected ? guests.find(g => guestKey(g) === management.key) : undefined;
   const sheetGuest = sheet?.node === selected ? guests.find(g => guestKey(g) === sheet.key) : undefined;
   const protection = { nodePath, tasks: enhanced.tasks.filter(task => task.nodePath === nodePath),
-    revision: enhanced.revision, track: enhanced.track, changed: enhanced.changed, auditChanged };
+    revision: enhanced.revision, track: enhanced.track, changed: enhanced.changed };
   const tracking = Object.values(transitions);
   const fast = tracking.length > 0;
   const syncing = loading || fast;
@@ -214,7 +213,6 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     finally {
       pending.current.delete(key);
       if (mounted.current) setSubmitting(new Set(pending.current));
-      auditChanged();
     }
   }
 
@@ -268,7 +266,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
       <div className="actions">
-        {service && <><button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); auditChanged(); }}>
+        {service && <><button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); }}>
             {syncing && <Spinner />}刷新
           </button>
           <button className="btn" onClick={() => edit(service)}>配置</button>
@@ -343,7 +341,6 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
       {selectedGuest && <PVEProtection key={nodePath + '/' + guestKey(selectedGuest)} {...protection}
         guest={selectedGuest} close={() => setManagement(undefined)} />}
     </>}
-    <AuditLog entries={entries} />
     <Toasts toasts={toasts} />
     {sheetGuest && <ActionSheet title={sheetGuest.name || (sheetGuest.kind.toUpperCase() + ' ' + sheetGuest.vmid)}
       subtitle={[sheetGuest.kind.toUpperCase() + ' ' + sheetGuest.vmid,

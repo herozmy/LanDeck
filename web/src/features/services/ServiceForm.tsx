@@ -207,8 +207,8 @@ function ROSGuide({ expanded, url, password, fill }: {
   </details>;
 }
 
-export function ServiceForm({ initial, close, saved, auditChanged, remove }: {
-  initial: Service | ServiceDraft; close: () => void; saved: (service: Service) => void; auditChanged: () => void;
+export function ServiceForm({ initial, close, saved, remove }: {
+  initial: Service | ServiceDraft; close: () => void; saved: (service: Service) => void;
   remove?: (service: Service) => void;
 }) {
   const [value, setValue] = useState<ServiceDraft>(() => {
@@ -295,7 +295,7 @@ export function ServiceForm({ initial, close, saved, auditChanged, remove }: {
     setPending('test'); setError(''); setResult(undefined);
     try { setResult(await api<TestResult | FNOSHost | ROSTest>(ros ? '/api/ros/test' : fnos ? '/api/fnos/test' : '/api/pve/test', 'POST', payload())); }
     catch (e) { setError(message(e)); }
-    finally { setPending(undefined); auditChanged(); }
+    finally { setPending(undefined); }
   }
 
   async function save(e: FormEvent) {

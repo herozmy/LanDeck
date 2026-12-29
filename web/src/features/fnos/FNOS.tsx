@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, type FNOSDashboard,
+import { api, fnosPath, formatLoadavg, message, type FNOSContainer, type FNOSDashboard,
   type FNOSDisk, type FNOSPower, type Service, type Usage } from '../../shared/api';
-import { AuditLog } from '../../shared/audit';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { formatBytes } from '../../shared/format';
 import { abnormalContainer, poolUsage, runningContainers } from './data';
@@ -57,9 +56,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [data, setData] = useState<FNOSDashboard>();
-  const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState('');
-  const [auditError, setAuditError] = useState('');
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<'storage' | 'docker' | 'compose' | 'images'>('storage');
   const [composeOpened, setComposeOpened] = useState(false);
@@ -72,7 +69,6 @@ export function FNOS({ service, edit, onDirtyChange }: {
   const { toasts, push: toast } = useToasts();
   const pending = Object.keys(pendingRows).length > 0;
   const request = useRef<AbortController>(null);
-  const auditRequest = useRef<AbortController>(null);
   const path = fnosPath(service.id);
   const refresh = useCallback(async () => {
     request.current?.abort();
@@ -89,26 +85,13 @@ export function FNOS({ service, edit, onDirtyChange }: {
       if (!signal.aborted) { request.current = null; setLoading(false); }
     }
   }, [path]);
-  const refreshAudit = useCallback(async () => {
-    auditRequest.current?.abort();
-    const controller = new AbortController();
-    auditRequest.current = controller;
-    const { signal } = controller;
-    try {
-      const list = await api<Audit[]>('/api/audit?service_id=' + encodeURIComponent(service.id), 'GET', undefined, signal);
-      if (!signal.aborted) { setEntries(list); setAuditError(''); }
-    } catch (e) {
-      if (!signal.aborted) setAuditError(message(e));
-    }
-  }, [service.id]);
   useEffect(() => {
     void refresh();
-    void refreshAudit();
     const timer = window.setInterval(() => {
       if (!request.current && !document.hidden) void refresh();
     }, 15_000);
-    return () => { window.clearInterval(timer); request.current?.abort(); auditRequest.current?.abort(); };
-  }, [refresh, refreshAudit]);
+    return () => { window.clearInterval(timer); request.current?.abort(); };
+  }, [refresh]);
 
   async function applyOne(container: FNOSContainer, action: keyof typeof actions): Promise<boolean> {
     const base = path + '/containers/' + encodeURIComponent(container.id);
@@ -150,7 +133,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
     if (failed.length || uncertain) toast(summary + detail, 'error');
     else toast(summary);
     setSelected(new Set());
-    await Promise.all([refresh(), refreshAudit()]);
+    await refresh();
   }
 
   const host = data?.host;
@@ -227,7 +210,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
         {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
       </div></div>
       <div className="actions">
-        <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新</button>
+        <button className="btn" disabled={loading || pending} onClick={refresh}>刷新</button>
         <button className="btn" onClick={edit}>配置</button>
         {web && <a className="btn" href={web} target="_blank" rel="noreferrer">Web UI ↗</a>}
       </div>
@@ -320,11 +303,9 @@ export function FNOS({ service, edit, onDirtyChange }: {
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}
-    {tab === 'images' && <FNOSImages key={service.id} service={service} toast={toast} changed={() => { void refresh(); void refreshAudit(); }} />}
+    {tab === 'images' && <FNOSImages key={service.id} service={service} toast={toast} changed={refresh} />}
     {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} toast={toast} active={tab === 'compose'}
-      onDirtyChange={onDirtyChange} changed={() => { void refresh(); void refreshAudit(); }} /></div>}
-    {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
-    <AuditLog entries={entries} />
+      onDirtyChange={onDirtyChange} changed={refresh} /></div>}
     {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => setConfirm(undefined)}>
       <div className="modal-body">
         <p>{confirm.containers.map(c => c.name).join('、') || '没有可执行的容器'}</p>

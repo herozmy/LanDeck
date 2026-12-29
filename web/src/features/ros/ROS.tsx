@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { api, message, rosPath, type Audit, type ROSDashboard, type ROSRow, type ROSSystem, type ROSTraffic, type Service } from '../../shared/api';
-import { AuditLog } from '../../shared/audit';
+import { api, message, rosPath, type ROSDashboard, type ROSRow, type ROSSystem, type ROSTraffic, type Service } from '../../shared/api';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent } from '../../shared/metrics';
 import { rosBytes, rosOnlineLeases, rosRate, rosTemperature, rosUsage, withROSTraffic } from './data';
 import { formatBytes } from '../../shared/format';
@@ -71,9 +70,7 @@ export function ROS({ service, edit }: {
 }) {
   const [data, setData] = useState<ROSDashboard>();
   const [updatedAt, setUpdatedAt] = useState<number>();
-  const [entries, setEntries] = useState<Audit[]>([]);
   const [error, setError] = useState('');
-  const [auditError, setAuditError] = useState('');
   const [tab, setTab] = useState<(typeof tabs)[number]>(tabs[0]);
   const [query, setQuery] = useState('');
   const [leaseFilter, setLeaseFilter] = useState('all');
@@ -96,16 +93,15 @@ export function ROS({ service, edit }: {
     const controller = new AbortController();
     request.current = controller;
     const { signal } = controller;
-    await Promise.all([
-      api<ROSDashboard>(path + '/dashboard', 'GET', undefined, signal)
-        .then(value => { if (!signal.aborted) { setData(value); setUpdatedAt(Date.now()); setError(''); } })
-        .catch(e => { if (!signal.aborted) setError(message(e)); }),
-      api<Audit[]>('/api/audit?service_id=' + encodeURIComponent(service.id), 'GET', undefined, signal)
-        .then(value => { if (!signal.aborted) { setEntries(value); setAuditError(''); } })
-        .catch(e => { if (!signal.aborted) setAuditError(message(e)); }),
-    ]);
-    if (request.current === controller) request.current = null;
-  }, [path, service.id]);
+    try {
+      const dashboard = await api<ROSDashboard>(path + '/dashboard', 'GET', undefined, signal);
+      if (!signal.aborted) { setData(dashboard); setUpdatedAt(Date.now()); setError(''); }
+    } catch (e) {
+      if (!signal.aborted) setError(message(e));
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  }, [path]);
 
   useEffect(() => {
     void refresh();
@@ -298,11 +294,6 @@ export function ROS({ service, edit }: {
           ]} />}
         </section>
         <ROSTable searchable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} renderCard={row => <><div className="ros-log-meta"><span className="mono">{row.time || '—'}</span><span>{row.topics || '—'}</span></div><p className="ros-card-log">{row.message || '—'}</p></>} />
-        <section className="audit-card">
-          <h2 className="fnos-section-title">LanDeck 操作审计</h2>
-          {auditError && <p role="alert" className="status-note error">{auditError}</p>}
-          <AuditLog entries={entries} embedded />
-        </section>
       </>}
     {operation && <Modal small title={'确认' + operation.title} close={() => { if (!pending) setOperation(undefined); }}>
       <form onSubmit={e => { e.preventDefault(); void submit(operation); }}>

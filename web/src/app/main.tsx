@@ -4,7 +4,7 @@ import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type
 import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
-import { AuditLog, classifyAudit } from '../shared/audit';
+import { AuditLog } from '../shared/audit';
 import { serviceLinks } from '../shared/links';
 import { PVE, usePVETasks } from '../features/pve';
 import { HomeServices, SystemOverview } from '../features/overview';
@@ -171,17 +171,16 @@ function App() {
     setPaletteObjects([]);
     setLayout(false);
     setWidgetError('');
-    await Promise.all([load(), loadWidgets(), loadAudit()]);
+    await Promise.all([load(), loadWidgets()]);
     setPanelVersion(version => version + 1);
   }
-  const loadAudit = useCallback(async () => {
+  async function loadAudit() {
     setAuditLoading(true);
     setAuditError('');
     try { setEntries(await api<Audit[]>('/api/audit')); }
     catch (e) { setAuditError(message(e)); }
     finally { setAuditLoading(false); }
-  }, []);
-  useEffect(() => { if (view === 'pve') void loadAudit(); }, [view, loadAudit]);
+  }
   useEffect(() => {
     const sync = () => setHash(window.location.hash);
     window.addEventListener('hashchange', sync);
@@ -409,11 +408,8 @@ function App() {
         <FNOS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)}
           onDirtyChange={onComposeDirtyChange} />
       : view === 'pve' && loaded ?
-        <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm}
-          add={() => add('pve')} auditChanged={() => void loadAudit()}
-          entries={current ? entries.filter(entry => entry.service_id === current.id && classifyAudit(entry, services) === 'pve') : []} />
+        <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm} add={() => add('pve')} />
       : <DeviceEmpty view={view} loaded={loaded} error={error} configured={!!devices.length} add={add} />}
-      {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
     <Toasts toasts={toasts} />
     {settings === 'menu' && <SettingsModal version={version} dark={dark} setTheme={setThemeChoice} services={services}
@@ -430,7 +426,7 @@ function App() {
     {settings === 'notify' && <TelegramNotifyModal close={closeSettings} />}
     {settings === 'backup' && <ConfigBackupModal close={closeSettings} onImported={refreshImportedConfig}
       blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
-    {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
+    {form && <ServiceForm initial={form} close={() => setForm(undefined)}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); toast('服务已保存'); void load();
       if (form.id && form.id !== current?.id) return;
