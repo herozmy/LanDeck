@@ -175,7 +175,7 @@ function ServiceCard({ widget, mobile, service, feed, edit, open, controls, sort
       <div><span className="device-type">{devices[type]}</span><h3>{widget.title}</h3></div>
       {status}
     </div>
-    <p className="service-kpi">{deviceKPI(service, feed)}</p>
+    <div className="device-strip-metrics desktop-device-metrics">{deviceMetrics(service, feed)}</div>
     <div className="device-foot">
       {host}
       <Icon name="arrow" size={17} />

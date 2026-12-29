@@ -1997,11 +1997,9 @@ test('header selects adapter pages on desktop and mobile while device cards link
     });
     const mobile = viewportWidth < 768;
     if (!mobile) {
-      await until(() => document.querySelector('.core-card[data-adapter=pve] .service-kpi')?.textContent === '1 / 2 实例运行' &&
-        document.querySelector('.core-card[data-adapter=fnos] .service-kpi')?.textContent === '1 存储池 · 1 / 2 容器' &&
-        document.querySelector('.core-card[data-adapter=ros] .service-kpi')?.textContent === '1 / 1 接口运行', 'desktop KPIs unchanged');
-      assert.equal(document.querySelectorAll('.core-card .device-head + .service-kpi + .device-foot').length, 3);
-      assert.equal(document.querySelector('.device-strip-head, .device-strip-metrics'), null);
+      await until(() => document.querySelectorAll('.desktop-device-metrics [role=meter]').length === 9, 'desktop metrics loaded');
+      assert.equal(document.querySelectorAll('.core-card .device-head + .desktop-device-metrics + .device-foot').length, 3);
+      assert.equal(document.querySelector('.device-strip-head, .service-kpi'), null);
     }
     const names = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS' };
     const nav = () => document.querySelector(mobile ? '.mobile-dock' : '.app-header .nav-tabs');
@@ -2033,10 +2031,10 @@ test('header selects adapter pages on desktop and mobile while device cards link
   }
 });
 
-test('mobile device strips share each poll with widgets and aggregate online PVE nodes only', async t => {
+for (const viewportWidth of [1440, 1024, 768, 767]) test(`device strips at ${viewportWidth}px share each poll with widgets and aggregate online PVE nodes only`, async t => {
   const probe = { status: 'online', latency_ms: 12, checked_at: '2026-12-09T10:00:00Z' };
   const { document, calls, intervals } = fixture(t, '#/', {
-    viewportWidth: 767, mirrorDesktopToMobile: true,
+    viewportWidth, mirrorDesktopToMobile: true,
     initialServices: [{ ...testServices[0], probe, probe_history: [probe] }, nasService, routerService],
     initialWidgets: { trigger: 'always', customized: true, widgets: [
       { id: 'node', kind: 'pve_node', title: '节点', span: '1', service_id: 'pve-1' },
@@ -2050,10 +2048,18 @@ test('mobile device strips share each poll with widgets and aggregate online PVE
   });
   await until(() => document.querySelectorAll('.device-strip-metrics [role=meter]').length === 9, 'all three strips loaded');
   const cards = [...document.querySelectorAll('.core-card')];
-  assert.deepEqual(cards.map(card => card.querySelector('.device-strip-head h3').textContent),
+  const mobile = viewportWidth < 768;
+  assert.deepEqual(cards.map(card => card.querySelector(mobile ? '.device-strip-head h3' : '.device-head h3').textContent),
     [testServices[0].name, nasService.name, routerService.name]);
   assert.equal(cards[0].querySelector('.probe-state').textContent, '在线 · 12 ms');
-  assert.equal(document.querySelector('.core-card :is(.service-kpi, .device-foot, .probe-history)'), null);
+  assert.equal(document.querySelector('.core-card .service-kpi'), null);
+  assert.equal(document.querySelectorAll('.desktop-device-metrics').length, mobile ? 0 : 3);
+  assert.equal(document.querySelectorAll('.core-card .device-foot').length, mobile ? 0 : 3);
+  assert.equal(cards[0].querySelectorAll('.device-open .probe-history').length, mobile ? 0 : 1);
+  for (const card of cards) {
+    assert.ok(card.querySelector('.device-open'));
+    assert.ok(card.querySelector('.card-edit'));
+  }
   for (const [i, expected] of [
     [['CPU', '30%', '30'], ['内存', '25%', '25'], ['实例', '2 / 3', '67']],
     [['CPU', '13%', '13'], ['存储', '3 / 8 GiB', '38'], ['容器', '1 / 2', '50']],
@@ -2073,18 +2079,18 @@ test('mobile device strips share each poll with widgets and aggregate online PVE
   assert.ok(![...intervals.values()].some(timer => timer.ms === 2_000), 'no traffic polling for device strips');
 });
 
-test('mobile strips omit meters while loading, without credentials or after a failed refresh', async t => {
+for (const viewportWidth of [1440, 768, 390]) test(`device strips at ${viewportWidth}px omit meters while loading, without credentials or after a failed refresh`, async t => {
   const { promise, resolve } = Promise.withResolvers();
   const { document, calls, intervals, failNextDashboard } = fixture(t, '#/', {
-    viewportWidth: 390, mirrorDesktopToMobile: true,
+    viewportWidth, mirrorDesktopToMobile: true,
     initialServices: [testServices[0], nasService, { ...routerService, has_credential: false,
       probe: { status: 'offline', latency_ms: 0, checked_at: '2026-12-09T10:00:00Z' } }],
     extraFNOS: () => promise,
   });
   const metrics = type => document.querySelector(`[data-adapter=${type}] .device-strip-metrics`);
   await until(() => metrics('pve')?.querySelector('[role=meter]'), 'initial PVE snapshot');
-  assert.equal(metrics('fnos').textContent, '正在读取设备…');
-  assert.equal(metrics('ros').textContent, '尚未配置凭证');
+  assert.equal(metrics('fnos').querySelector('p[role=status]')?.textContent, '正在读取设备…');
+  assert.equal(metrics('ros').querySelector('p[role=status]')?.textContent, '尚未配置凭证');
   assert.equal(document.querySelector('[data-adapter=ros] .probe-state.offline').textContent, '离线');
   assert.equal(document.querySelectorAll('.core-card [role=meter]').length, 3);
   resolve({ data: { ...nasDashboard, warnings: { storage: '无法读取存储池' } } });
@@ -2093,8 +2099,9 @@ test('mobile strips omit meters while loading, without credentials or after a fa
   failNextDashboard();
   for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
   await until(() => metrics('pve').textContent === '设备状态不可用', 'stale PVE metrics replaced');
+  assert.equal(metrics('pve').querySelector('p[role=status]')?.textContent, '设备状态不可用');
   assert.equal(metrics('pve').querySelector('[role=meter]'), null);
-  assert.equal(document.querySelector('[data-adapter=pve] .probe-state.warn').textContent, '异常');
+  if (viewportWidth < 768) assert.equal(document.querySelector('[data-adapter=pve] .probe-state.warn').textContent, '异常');
   assert.ok(!calls.some(call => call.url.includes('/ros/')));
 });
 
