@@ -202,6 +202,9 @@ export interface FNOSDisk {
 export interface FNOSContainer {
   id: string; name: string; image: string; image_id?: string; state: string; status: string; project?: string; locked: boolean;
 }
+export interface FNOSLogSnapshot {
+  container_id: string; tail: number; logs: string; lines: number; truncated: boolean; fetched_at: string;
+}
 export interface FNOSDashboard {
   host: FNOSHost; pools: FNOSPool[]; disks: FNOSDisk[]; containers: FNOSContainer[];
   warnings?: Partial<Record<'cpu' | 'memory' | 'uptime' | 'storage' | 'pool_state' | 'disks' | 'smart' | 'docker', string>>;

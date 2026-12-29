@@ -3384,6 +3384,69 @@ test('fnOS select-all preserves hidden rows and batch start targets only stopped
   await until(() => !panel.querySelector('.batch-bar') && !header().checked, 'completion clears selection');
 });
 
+for (const viewportWidth of [1280, 390]) {
+  test('fnOS locked container logs, filtering and retry at ' + viewportWidth, async t => {
+    const tails = [];
+    const { document, window } = fixture(t, '#/fnos/nas-1', { viewportWidth, initialServices: [nasService],
+      extraFNOS: ({ url, method }) => {
+        if (url.endsWith('/dashboard')) return { data: nasDashboard };
+        assert.equal(method, 'GET');
+        const tail = tails.length ? 500 : 200;
+        assert.equal(url, '/api/services/nas-1/fnos/containers/' + nasDockerID + '/logs?tail=' + tail);
+        tails.push(tail);
+        if (tails.length === 2) return { status: 502, data: { error: '日志鉴权失败' } };
+        const logs = tails.length === 4 ? '' : 'ready\nERROR [a]\nerror [b]';
+        return { data: { container_id: nasDockerID, logs, tail, lines: logs ? 3 : 0, truncated: tail === 500,
+          fetched_at: nasDashboard.collected_at } };
+      } });
+    await until(() => document.querySelector('.fnos-panel'), 'NAS ready');
+    const panel = document.querySelector('.fnos-panel');
+    button(panel, 'Docker 容器').click();
+    await until(() => panel.querySelector('.fnos-docker tbody tr'), 'containers ready');
+    if (viewportWidth === 390) {
+      button(await openGuestSheet(panel.querySelector('.vm-card')), '查看日志').click();
+    } else {
+      button(panel, 'WebNAS 更多操作').click();
+      await until(() => panel.querySelector('[role=menu]'), 'desktop menu');
+      button(panel.querySelector('[role=menu]'), '查看日志').click();
+    }
+    await until(() => document.querySelector('dialog[open] pre'), 'container logs loaded');
+    assert.equal(document.querySelector('.action-sheet'), null);
+    const dialog = document.querySelector('dialog');
+    assert.match(dialog.textContent, /容器日志.*WebNAS/);
+    const search = dialog.querySelector('input[type=search]');
+    setField(window, search, 'error');
+    await until(() => dialog.textContent.includes('命中 2 行'), 'case-insensitive local filter');
+    assert.equal(dialog.querySelector('pre').textContent, 'ERROR [a]\nerror [b]');
+    assert.equal(dialog.querySelectorAll('mark').length, 2);
+    let copied;
+    document.execCommand = command => {
+      assert.equal(command, 'copy');
+      copied = window.getSelection().toString();
+      return true;
+    };
+    button(dialog, '复制日志').click();
+    await until(() => copied === 'ERROR [a]\nerror [b]', 'copy visible lines without clipboard API');
+    setField(window, search, 'missing');
+    await until(() => dialog.textContent.includes('没有匹配的日志'), 'no filter matches');
+    assert.ok(button(dialog, '复制日志').disabled);
+    setField(window, search, '');
+    const select = dialog.querySelector('select');
+    assert.deepEqual([...select.options].map(option => option.value), ['100', '200', '500', '1000']);
+    select.value = '500';
+    select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await until(() => dialog.querySelector('[role=alert]')?.textContent.includes('日志鉴权失败'), 'request failed');
+    assert.equal(dialog.querySelector('pre'), null);
+    button(dialog, '重试').click();
+    await until(() => dialog.querySelector('pre') && dialog.textContent.includes('已截断'), 'retry loaded');
+    button(dialog, '刷新').click();
+    await until(() => dialog.textContent.includes('暂无日志'), 'empty snapshot');
+    assert.deepEqual(tails, [200, 500, 500, 500]);
+    button(dialog, '关闭').click();
+    await until(() => !document.querySelector('dialog'), 'logs closed');
+  });
+}
+
 test('mobile container cards open compact sheets without intercepting selection or selected text', async t => {
   const { document, window } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
     extraFNOS: ({ url }) => {

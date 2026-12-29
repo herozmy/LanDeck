@@ -8,6 +8,7 @@ import { serviceLinks } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { FNOSCompose } from './FNOSCompose';
+import { FNOSContainerLogs } from './FNOSContainerLogs';
 import { FNOSImages } from './FNOSImages';
 
 const actions: Record<FNOSPower | 'lock' | 'unlock', string> = {
@@ -64,6 +65,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
   const [search, setSearch] = useState('');
   const [pendingRows, setPendingRows] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const [logs, setLogs] = useState<FNOSContainer>();
   const [sheet, setSheet] = useState<FNOSContainer>();
   const [confirm, setConfirm] = useState<{ containers: FNOSContainer[]; action: keyof typeof actions }>();
   const { toasts, push: toast } = useToasts();
@@ -182,6 +184,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
           : <button className="op-btn warn" disabled={!!error || container.locked} title={lockedTitle}
               onClick={() => setConfirm({ containers: [container], action: 'restart' })}>{container.locked ? '重启（锁定）' : '重启'}</button>}
       <OverflowMenu label={container.name + ' 更多操作'} items={[
+        { label: '查看日志', run: () => setLogs(container) },
         ...(isRunning ? [{ label: container.locked ? '停止（锁定）' : '停止容器', danger: true,
           disabled: !!busy || !!error || container.locked, title: lockedTitle,
           run: () => setConfirm({ containers: [container], action: 'stop' as const }) }] : []),
@@ -313,6 +316,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
     {tab === 'images' && <FNOSImages key={service.id} service={service} toast={toast} changed={refresh} />}
     {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} toast={toast} active={tab === 'compose'}
       onDirtyChange={onDirtyChange} changed={refresh} /></div>}
+    {logs && <FNOSContainerLogs path={path} container={logs} close={() => setLogs(undefined)} />}
     {confirm && <Modal small title={'确认' + actions[confirm.action]} close={() => setConfirm(undefined)}>
       <div className="modal-body">
         <p>{confirm.containers.map(c => c.name).join('、') || '没有可执行的容器'}</p>
@@ -340,6 +344,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
       <button type="button" className="sheet-btn" disabled={!!error || !!pendingRows[sheet.id]}
         onClick={() => confirmSheet(sheet.locked ? 'unlock' : 'lock')}>
         {sheet.locked ? '解除核心锁定' : '核心锁定'}</button>
+      <button type="button" className="sheet-btn" onClick={() => { setSheet(undefined); setLogs(sheet); }}>查看日志</button>
       {sheet.state === 'running' &&
         <button type="button" className="sheet-btn danger" disabled={!!error || sheet.locked || !!pendingRows[sheet.id]}
           onClick={() => confirmSheet('stop')}>{sheet.locked ? '停止（锁定）' : '停止容器'}</button>}

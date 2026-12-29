@@ -23,6 +23,9 @@ import (
 const fnosMaxMessage = 8 << 20
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+var errFNOSWebSocketAuth = errors.New("飞牛 WebSocket 鉴权失败")
+var errFNOSMessageLimit = errors.New("飞牛 WebSocket 消息过大")
+
 type fnosSocket struct {
 	net.Conn
 	reader *bufio.Reader
@@ -47,9 +50,27 @@ func wsHeaderHas(h http.Header, key, token string) bool {
 
 type fnosDial func(context.Context, string, string) (net.Conn, error)
 
+type fnosHTTPStatus int
+
+func (status fnosHTTPStatus) Error() string {
+	return fmt.Sprintf("飞牛接口返回 HTTP %d", status)
+}
+
+type fnosStreamRequest struct {
+	path, rawQuery, cookie string
+	upgrade                bool
+	readOK                 func(io.Reader) error
+}
+
 func dialFNOS(ctx context.Context, address string, insecure bool, dial fnosDial) (*fnosSocket, error) {
-	u, err := url.Parse(address)
-	if err != nil || !validURL(address, false) {
+	req := fnosStreamRequest{path: "/websocket", rawQuery: "type=main", upgrade: true}
+	return req.open(ctx, address, insecure, dial)
+}
+
+// open returns a validated WebSocket or consumes an HTTP 200 via readOK and closes the connection.
+func (r fnosStreamRequest) open(ctx context.Context, baseURL string, insecure bool, dial fnosDial) (*fnosSocket, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || !validURL(baseURL, false) {
 		return nil, errors.New("飞牛地址无效")
 	}
 	port := u.Port()
@@ -87,15 +108,20 @@ func dialFNOS(ctx context.Context, address string, insecure bool, dial fnosDial)
 	}()
 	deadline, _ := handshakeCtx.Deadline()
 	_ = conn.SetDeadline(deadline)
-	var nonce [16]byte
-	rand.Read(nonce[:])
-	key := base64.StdEncoding.EncodeToString(nonce[:])
 	req := &http.Request{Method: http.MethodGet, Host: u.Host,
-		URL: &url.URL{Path: "/websocket", RawQuery: "type=main"}, Header: http.Header{
-			"Connection": {"Upgrade"}, "Upgrade": {"websocket"},
-			"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key},
-			"Origin": {u.Scheme + "://" + u.Host},
-		}}
+		URL: &url.URL{Path: r.path, RawQuery: r.rawQuery}, Header: make(http.Header)}
+	if r.upgrade {
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(nonce[:]))
+		req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	}
+	if r.cookie != "" {
+		req.Header.Set("Cookie", r.cookie)
+	}
 	if err := req.Write(conn); err != nil {
 		return nil, errors.New("无法发送飞牛 WebSocket 握手")
 	}
@@ -105,12 +131,25 @@ func dialFNOS(ctx context.Context, address string, insecure bool, dial fnosDial)
 	if err != nil {
 		return nil, errors.New("无法读取飞牛 WebSocket 握手")
 	}
-	if res.StatusCode != http.StatusSwitchingProtocols {
-		return nil, fmt.Errorf("飞牛 WebSocket 握手返回 HTTP %d", res.StatusCode)
+	if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w（HTTP %d）", errFNOSWebSocketAuth, res.StatusCode)
 	}
+	if res.StatusCode == http.StatusOK && r.readOK != nil {
+		// Lift the handshake header cap. Close the connection without draining a large body.
+		limited.N = 1 << 62
+		deadline, _ := ctx.Deadline()
+		_ = conn.SetDeadline(deadline)
+		return nil, r.readOK(res.Body)
+	}
+	if !r.upgrade || res.StatusCode != http.StatusSwitchingProtocols {
+		return nil, fnosHTTPStatus(res.StatusCode)
+	}
+	key := req.Header.Get("Sec-WebSocket-Key")
+	origins := res.Header.Values("Origin")
 	if !wsHeaderHas(res.Header, "Upgrade", "websocket") || !wsHeaderHas(res.Header, "Connection", "upgrade") ||
-		res.Header.Get("Sec-WebSocket-Accept") != wsAccept(key) || res.Header.Get("Sec-WebSocket-Extensions") != "" ||
-		res.Header.Get("Sec-WebSocket-Protocol") != "" {
+		(len(origins) != 0 && !slices.Equal(origins, req.Header.Values("Origin"))) ||
+		!slices.Equal(res.Header.Values("Sec-WebSocket-Accept"), []string{wsAccept(key)}) ||
+		res.Header.Get("Sec-WebSocket-Extensions") != "" || res.Header.Get("Sec-WebSocket-Protocol") != "" {
 		return nil, errors.New("飞牛 WebSocket 握手无效")
 	}
 	limited.N = 1 << 62
@@ -146,6 +185,10 @@ func (s *fnosSocket) writeFrame(op byte, body []byte) error {
 }
 
 func (s *fnosSocket) readMessage() ([]byte, error) {
+	return s.readMessageLimit(fnosMaxMessage, false)
+}
+
+func (s *fnosSocket) readMessageLimit(limit int, logs bool) ([]byte, error) {
 	var message []byte
 	fragmented := false
 	for {
@@ -176,21 +219,31 @@ func (s *fnosSocket) readMessage() ([]byte, error) {
 				return nil, errors.New("飞牛 WebSocket 帧长度无效")
 			}
 		}
-		if size > uint64(fnosMaxMessage-len(message)) && op < 8 {
-			return nil, errors.New("飞牛 WebSocket 消息过大")
-		}
 		switch op {
-		case 0, 1:
+		case 0, 1, 2:
+			if op == 2 && !logs {
+				return nil, errors.New("飞牛 WebSocket 帧类型无效")
+			}
 			if (op == 0) != fragmented {
 				return nil, errors.New("飞牛 WebSocket 分片无效")
 			}
 			start := len(message)
+			oversized := size > uint64(limit-start)
+			if oversized {
+				if !logs {
+					return nil, errFNOSMessageLimit
+				}
+				size = uint64(limit - start)
+			}
 			message = slices.Grow(message, int(size))[:start+int(size)]
 			if _, err := io.ReadFull(s.reader, message[start:]); err != nil {
 				return nil, err
 			}
+			if oversized {
+				return message, errFNOSMessageLimit
+			}
 			if fin {
-				if !utf8.Valid(message) {
+				if !logs && !utf8.Valid(message) {
 					return nil, errors.New("飞牛 WebSocket 文本编码无效")
 				}
 				return message, nil

@@ -733,6 +733,24 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 .fnos-docker th:nth-child(4) { width: 190px; }
 .fnos-docker th:nth-child(5) { width: 220px; }
 
+/* Container logs */
+.fnos-logs .modal-body { gap: 12px; }
+.fnos-log-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.fnos-log-tools select { width: auto; }
+.fnos-log-tools input { flex: 1 1 180px; min-width: 0; }
+.fnos-logs pre { min-height: 120px; height: min(56dvh, 580px); overflow: auto; overscroll-behavior: contain;
+  padding: 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); color: var(--text);
+  font-size: 13px; line-height: 1.6; tab-size: 4; white-space: pre; }
+.fnos-logs mark { color: var(--amber-ink); background: var(--amber-soft); font-weight: 700; }
+.fnos-log-info { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: var(--text-3); font-size: 12px; }
+@media (max-width: 767px) {
+  .fnos-logs .modal-body { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  .fnos-log-tools input { flex-basis: 100%; }
+  .fnos-log-tools select { flex: 1; }
+  .fnos-logs .btn, .fnos-log-tools select, .fnos-log-tools input { min-height: 44px; }
+  .fnos-logs pre { flex: 1; }
+}
+
 /* Compose manager */
 .fnos-compose { min-width: 0; display: grid; gap: 16px; }
 .compose-fields { display: grid; gap: 12px; }

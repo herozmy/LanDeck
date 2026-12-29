@@ -104,6 +104,7 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/pve/test", a.testPVE)
 	api.HandleFunc("POST /api/fnos/test", a.testFNOS)
 	api.HandleFunc("GET /api/services/{id}/fnos/dashboard", a.dashboardFNOS)
+	api.HandleFunc("GET /api/services/{id}/fnos/containers/{container}/logs", a.logsFNOS)
 	api.HandleFunc("POST /api/services/{id}/fnos/containers/{container}/power", a.powerFNOS)
 	api.HandleFunc("PUT /api/services/{id}/fnos/containers/{container}/lock", a.lockFNOS)
 	api.HandleFunc("GET /api/services/{id}/fnos/compose", a.listFNOSCompose)
