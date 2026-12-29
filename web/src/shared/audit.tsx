@@ -13,7 +13,7 @@ function adapterCategory(service: Service) {
 
 export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory {
   const { action, service_id, target = '' } = entry;
-  if (!service_id || ['notify_config', 'notify_test', 'notify', 'config_import'].includes(action)) return 'landeck';
+  if (!service_id || ['notify_config', 'notify_test', 'notify', 'config_import', 'update_apply', 'update_rollback'].includes(action)) return 'landeck';
   const service = services?.find(s => s.id === service_id);
   if (service) return adapterCategory(service);
 
@@ -32,6 +32,7 @@ const auditActionNames: Record<string, string> = {
   image_upgrade: '升级 Docker 镜像', image_remove: '删除 Docker 镜像', image_prune: '清理未使用镜像', compose_mkdir: '新建 NAS 子目录',
   notify_config: '保存通知配置', notify_test: '测试通知', notify: '故障通知',
   config_import: '导入配置',
+  update_apply: '热更新 LanDeck', update_rollback: '恢复镜像版本',
 };
 
 export function auditActionLabel(entry: Audit) {

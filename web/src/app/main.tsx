@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type DashboardData, type FNOSDashboard, type Node, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type ROSDashboard, type Service, type ServiceDraft, type SystemInfo } from '../shared/api';
+import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type DashboardData, type FNOSDashboard, type HealthInfo, type Node, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type ROSDashboard, type Service, type ServiceDraft, type SystemInfo } from '../shared/api';
 import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
@@ -88,8 +88,10 @@ function App() {
   const [error, setError] = useState('');
   const [auditError, setAuditError] = useState('');
   const [settings, setSettings] = useState<SettingsPage>();
-  const [version, setVersion] = useState('');
+  const [health, setHealth] = useState<HealthInfo>();
   const settingsRef = useRef<HTMLButtonElement>(null);
+  const settingsBusy = useRef(false);
+  const onSettingsBusyChange = useCallback((busy: boolean) => { settingsBusy.current = busy; }, []);
   const [auditLoading, setAuditLoading] = useState(false);
   const { toasts, push: toast } = useToasts();
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -144,7 +146,8 @@ function App() {
     }
   }
   function openSettings(page: SettingsPage) {
-    if (!settings) setVersion('');
+    if (settingsBusy.current) return;
+    if (!settings) setHealth(undefined);
     setSettings(page);
     if (page === 'audit') void loadAudit();
   }
@@ -152,8 +155,8 @@ function App() {
   useEffect(() => {
     if (!settingsOpen) return;
     const controller = new AbortController();
-    void api<{ version?: string }>('/api/health', 'GET', undefined, controller.signal)
-      .then(data => { if (!controller.signal.aborted) setVersion(data.version?.trim() ?? ''); })
+    void api<HealthInfo>('/api/health', 'GET', undefined, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setHealth(data); })
       .catch(() => {});
     return () => controller.abort();
   }, [settingsOpen]);
@@ -162,7 +165,7 @@ function App() {
     if (!settings && settingsWasOpen.current) settingsRef.current?.focus();
     settingsWasOpen.current = !!settings;
   }, [settings]);
-  function closeSettings() { setSettings(undefined); }
+  function closeSettings() { if (!settingsBusy.current) setSettings(undefined); }
   function openAudit() { openSettings('audit'); }
   async function refreshImportedConfig() {
     paletteLoadedAt.current = 0;
@@ -410,9 +413,11 @@ function App() {
       : <DeviceEmpty view={view} loaded={loaded} error={error} configured={!!devices.length} add={add} />}
     </main>
     <Toasts toasts={toasts} />
-    {settings && <SettingsModal version={version} dark={dark} setTheme={setThemeChoice} services={services} mobile={mobile}
+    {settings && <SettingsModal version={health?.version?.trim() ?? ''} imageVersion={health?.image_version} hotUpdated={health?.hot_updated}
+      dark={dark} setTheme={setThemeChoice} services={services} mobile={mobile}
       saving={ordering} error={orderError} reorder={reorder} edit={service => { closeSettings(); setForm(service); }}
-      activeTab={settings} onTabChange={openSettings} close={closeSettings} entries={entries} auditLoading={auditLoading} auditError={auditError}
+      activeTab={settings} onTabChange={openSettings} close={closeSettings} onBusyChange={onSettingsBusyChange}
+      entries={entries} auditLoading={auditLoading} auditError={auditError}
       onImported={refreshImportedConfig}
       blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
     {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}

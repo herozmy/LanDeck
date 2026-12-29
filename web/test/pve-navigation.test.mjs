@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { JSDOM } from 'jsdom';
+import { JSDOM, VirtualConsole } from 'jsdom';
 
 const dist = new URL('../dist/', import.meta.url);
 const html = readFileSync(new URL('index.html', dist), 'utf8');
@@ -16,10 +16,14 @@ const testServices = [
 
 function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
   widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
-  health = { status: 'ok', version: '1.2.3' },
+  health = { status: 'ok', version: '1.2.3' }, extraUpdate, captureNavigation = false,
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
-  const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
+  const jsdomErrors = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', error => jsdomErrors.push(error));
+  const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only',
+    ...(captureNavigation ? { virtualConsole } : {}) });
   t.after(() => window.close());
   const { document } = window;
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
@@ -80,7 +84,9 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
     let data;
     let status = 200;
     if (url === '/api/health') {
-      data = await health;
+      data = await (typeof health === 'function' ? health() : health);
+    } else if (extraUpdate && url.startsWith('/api/update/')) {
+      ({ data, status = 200 } = await extraUpdate({ url, method, payload }));
     } else if (backup && url === '/api/config/export') {
       data = backup;
     } else if (backup && url === '/api/config/import') {
@@ -173,7 +179,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
   };
   for (const [key, value] of Object.entries(initialStorage)) window.localStorage.setItem(key, value);
   window.eval(bundle);
-  return { window, document, intervals, deadlines, guests, calls, widgetLayout: () => structuredClone(widgetLayout), failNextDashboard: () => { failDashboard = true; } };
+  return { window, document, intervals, deadlines, guests, calls, jsdomErrors, widgetLayout: () => structuredClone(widgetLayout), failNextDashboard: () => { failDashboard = true; } };
 }
 
 async function until(check, name) {
@@ -901,6 +907,219 @@ test('settings remain usable while the version request is pending or fails', asy
   await until(() => document.documentElement.classList.contains('dark'), 'theme changes after health fails');
   assert.equal(settings.querySelector('footer, [role=alert]'), null);
   assert.doesNotMatch(document.body.textContent, /版本读取失败/);
+});
+
+const availableUpdate = {
+  current_version: '1.2.3', image_version: '1.2.3', hot_updated: false, latest_version: '1.2.4', latest_tag: 'v1.2.4',
+  has_update: true, release_url: 'https://github.com/herozmy/LanDeck/releases/tag/v1.2.4',
+  notes: '修复与改进\n<script>window.updateInjected = true</script>', published_at: '2026-12-29T12:00:00Z',
+  asset_name: 'landeck-v1.2.4-linux-amd64', asset_size: 1024, supported: true, unsupported_reason: '',
+};
+
+async function fireUpdateTimer(deadlines, ms) {
+  await until(() => [...deadlines.values()].some(timer => timer.ms === ms), 'update timer ' + ms + ' scheduled');
+  const [id, timer] = [...deadlines].find(([, timer]) => timer.ms === ms);
+  deadlines.delete(id);
+  timer.callback();
+  await delay(10);
+}
+
+test('settings check updates on demand and show the up-to-date state', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { document, calls } = fixture(t, '#/', { extraUpdate: async () => {
+    await promise;
+    return { data: { ...availableUpdate, latest_version: '1.2.3', has_update: false } };
+  } });
+  t.after(resolve);
+  const settings = await openSettings(document);
+  await until(() => settings.textContent.includes('当前版本 v1.2.3'), 'current version loaded');
+  assert.equal(calls.filter(call => call.url.startsWith('/api/update/')).length, 0);
+  button(settings, '检查更新').click();
+  await until(() => settings.textContent.includes('正在检查…'), 'checking feedback');
+  assert.equal(button(settings, '正在检查…').disabled, true);
+  resolve();
+  await until(() => settings.textContent.includes('当前已是最新版本'), 'up-to-date feedback');
+  assert.equal(button(settings, '检查更新').disabled, false);
+  assert.equal(settings.querySelector('.settings-version').textContent, 'LanDeck v1.2.3');
+  assert.ok(![...settings.querySelectorAll('button')].some(btn => /立即更新|恢复镜像版本/.test(btn.textContent)));
+  assert.deepEqual(calls.filter(call => call.url.startsWith('/api/update/')).map(call => call.method), ['GET']);
+});
+
+test('settings show release notes as text and require a safe HTTPS release link and supported asset', async t => {
+  let result = availableUpdate;
+  const { document, window, calls } = fixture(t, '#/', { extraUpdate: async () => ({ data: result }) });
+  const settings = await openSettings(document);
+  button(settings, '检查更新').click();
+  await until(() => settings.textContent.includes('发现新版本 v1.2.4'), 'available version');
+  assert.equal(settings.querySelector('.settings-update-notes').textContent, availableUpdate.notes);
+  assert.equal(settings.querySelector('.settings-update script'), null);
+  assert.equal(window.updateInjected, undefined);
+  const link = settings.querySelector('.settings-update a');
+  assert.equal(link.href, availableUpdate.release_url);
+  assert.equal(link.target, '_blank');
+  assert.match(link.rel, /noopener/);
+  assert.match(link.rel, /noreferrer/);
+  button(settings, '立即更新').click();
+  await until(() => settings.querySelector('[aria-label="确认热更新"]'), 'inline confirmation');
+  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  button(settings.querySelector('[aria-label="确认热更新"]'), '取消').click();
+  await until(() => !settings.querySelector('[aria-label="确认热更新"]'), 'confirmation cancelled');
+  for (const unsafe of ['javascript:alert(1)', 'http://github.com/release', 'https://user:password@github.com/release', '//evil.invalid']) {
+    result = { ...availableUpdate, release_url: unsafe, supported: false, unsupported_reason: '缺少当前平台二进制 · ' + unsafe };
+    button(settings, '检查更新').click();
+    await until(() => settings.textContent.includes('缺少当前平台二进制 · ' + unsafe), 'unsupported platform');
+    assert.equal(settings.querySelector('.settings-update a'), null);
+    assert.equal(button(settings, '立即更新').disabled, true);
+    await until(() => !button(settings, '检查更新').disabled, 'check can be repeated');
+  }
+});
+
+test('settings confirm updates, block dismissal and poll through old version and downtime before refreshing', async t => {
+  const { promise: downloading, resolve: finishDownload } = Promise.withResolvers();
+  let applied = false;
+  let phase = 'old';
+  const { document, window, calls, deadlines, jsdomErrors } = fixture(t, '#/', { captureNavigation: true,
+    health: () => {
+      if (applied && phase === 'offline') throw new Error('服务正在重启');
+      return applied && phase === 'ready' ? { status: 'ok', version: '1.2.4', hot_updated: true, image_version: '1.2.3' }
+        : { status: 'ok', version: '1.2.3' };
+    },
+    extraUpdate: async ({ url, payload }) => {
+      if (url.endsWith('/check')) return { data: availableUpdate };
+      assert.deepEqual(payload, { confirmed: true });
+      await downloading;
+      applied = true;
+      return { data: { ok: true, version: '1.2.4', restarting: true } };
+    },
+  });
+  t.after(finishDownload);
+  const settings = await openSettings(document);
+  button(settings, '检查更新').click();
+  await until(() => settings.textContent.includes('发现新版本'), 'update found');
+  button(settings, '立即更新').click();
+  await until(() => settings.querySelector('[aria-label="确认热更新"]'), 'update confirmation');
+  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  button(settings, '确认更新').click();
+  await until(() => settings.textContent.includes('正在下载并校验…'), 'download in progress');
+  const protectedModal = () => {
+    assert.ok(button(settings, '关闭').disabled);
+    for (const tab of settings.querySelectorAll('[role=tab]')) { assert.ok(tab.disabled); tab.click(); }
+    button(settings, '操作日志').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    assert.equal(button(settings, '常规与排序').getAttribute('aria-selected'), 'true');
+    assert.ok(button(settings, '编辑 第一台').disabled);
+    const event = new window.Event('cancel', { cancelable: true });
+    settings.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+    button(settings, '关闭').click();
+    assert.equal(document.querySelector('dialog[open]'), settings);
+    assert.equal(document.querySelectorAll('dialog').length, 1);
+  };
+  protectedModal();
+  finishDownload();
+  await until(() => settings.textContent.includes('正在重启服务…') && calls.filter(call => call.url === '/api/health').length >= 2, 'poll starts');
+  protectedModal();
+  assert.ok(!settings.textContent.includes('版本切换成功'));
+  phase = 'offline';
+  await fireUpdateTimer(deadlines, 1_000);
+  assert.ok(!settings.textContent.includes('版本切换成功'));
+  const healthCalls = calls.filter(call => call.url === '/api/health').length;
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal([...deadlines.values()].filter(timer => timer.ms === 1_000).length, 0);
+  assert.equal(calls.filter(call => call.url === '/api/health').length, healthCalls);
+  phase = 'ready';
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await until(() => settings.textContent.includes('版本切换成功'), 'new version ready');
+  assert.deepEqual(calls.filter(call => call.url === '/api/update/apply').map(call => JSON.parse(call.body)), [{ confirmed: true }]);
+  assert.equal(calls.filter(call => call.url === '/api/audit').length, 0);
+  await fireUpdateTimer(deadlines, 1_000);
+  assert.ok(jsdomErrors.some(error => /navigation/.test(error.message)), 'page refresh attempted after success');
+  assert.equal([...deadlines.values()].filter(timer => timer.ms === 30_000).length, 0, 'restart deadline cleaned');
+});
+
+test('settings show hot-update image identity and confirm rollback until the image is running', async t => {
+  let rollingBack = false;
+  let imageReady = false;
+  const { document, calls, deadlines } = fixture(t, '#/', {
+    viewportWidth: 390,
+    health: () => ({ status: 'ok', version: rollingBack ? '1.2.3' : '1.2.4', hot_updated: !imageReady, image_version: '1.2.3' }),
+    extraUpdate: async ({ url, payload }) => {
+      assert.equal(url, '/api/update/rollback');
+      assert.deepEqual(payload, { confirmed: true });
+      rollingBack = true;
+      return { data: { ok: true, version: '1.2.3', restarting: true } };
+    },
+  });
+  const settings = await openSettings(document);
+  await until(() => settings.textContent.includes('热更新（镜像 v1.2.3）'), 'image version displayed');
+  assert.equal(settings.querySelector('.settings-version').textContent, 'LanDeck v1.2.4 · 热更新');
+  button(settings, '恢复镜像版本').click();
+  await until(() => settings.querySelector('[aria-label="确认恢复镜像版本"]'), 'rollback confirmation');
+  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
+  button(settings, '确认恢复').click();
+  await until(() => calls.filter(call => call.url === '/api/health').length >= 2, 'rollback polls');
+  assert.ok(button(settings, '关闭').disabled);
+  assert.ok(!settings.textContent.includes('版本切换成功'), 'matching version must also exit hot-update mode');
+  imageReady = true;
+  await fireUpdateTimer(deadlines, 1_000);
+  await until(() => settings.textContent.includes('版本切换成功'), 'rollback ready');
+  assert.equal(calls.filter(call => call.url === '/api/update/rollback').length, 1);
+});
+
+for (const failure of ['check', 'apply', 'timeout']) {
+  test('settings release update guards and report ' + failure + ' failures', async t => {
+    const { document, window, deadlines } = fixture(t, '#/', { extraUpdate: async ({ url }) => {
+      if (url.endsWith('/' + failure)) return { data: { error: '更新暂不可用' }, status: 502 };
+      return { data: url.endsWith('/check') ? availableUpdate : { ok: true, version: '1.2.4', restarting: true } };
+    } });
+    const settings = await openSettings(document);
+    button(settings, '检查更新').click();
+    if (failure !== 'check') {
+      await until(() => settings.textContent.includes('发现新版本'), 'update found');
+      button(settings, '立即更新').click();
+      await until(() => settings.querySelector('[aria-label="确认热更新"]'), 'confirmation');
+      button(settings, '确认更新').click();
+    }
+    if (failure === 'timeout') {
+      await until(() => settings.textContent.includes('正在重启服务…'), 'waiting for restart');
+      await fireUpdateTimer(deadlines, 30_000);
+    }
+    await until(() => settings.querySelector('[role=alert]') && !button(settings, '关闭').disabled, 'error releases guard');
+    assert.match(settings.querySelector('[role=alert]').textContent, failure === 'timeout' ? /手动刷新/ : /更新暂不可用/);
+    assert.ok([...settings.querySelectorAll('[role=tab]')].every(tab => !tab.disabled));
+    settings.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    await until(() => !document.querySelector('dialog'), 'can close after error');
+    assert.equal([...deadlines.values()].filter(timer => timer.ms === 1_000).length, 0, 'poll timer cleaned');
+  });
+}
+
+test('closing settings aborts an outstanding update check', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  t.after(resolve);
+  const { document, calls } = fixture(t, '#/', { extraUpdate: async () => { await promise; return { data: availableUpdate }; } });
+  const settings = await openSettings(document);
+  button(settings, '检查更新').click();
+  await until(() => calls.some(call => call.url === '/api/update/check'), 'check pending');
+  const check = calls.find(call => call.url === '/api/update/check');
+  button(settings, '关闭').click();
+  await until(() => check.signal.aborted && !document.querySelector('dialog'), 'closing aborts check');
+  resolve();
+});
+
+test('update apply and rollback audit entries use the LanDeck category and Chinese action labels', async t => {
+  const auditEntries = ['update_apply', 'update_rollback'].map((action, i) => ({
+    id: 'update-' + i, time: '2026-12-29T12:00:00Z', service_id: 'pve-1', service_name: 'LanDeck', action, result: '已请求重启',
+  }));
+  const { document } = fixture(t, '#/', { auditEntries });
+  const settings = await openSettings(document);
+  button(settings, '操作日志').click();
+  await until(() => settings.querySelectorAll('.audit-row').length === 2, 'update audit loaded');
+  button(settings, 'LanDeck (2)').click();
+  await until(() => button(settings, 'LanDeck (2)').getAttribute('aria-pressed') === 'true', 'LanDeck category selected');
+  assert.equal(settings.querySelectorAll('.audit-row').length, 2);
+  assert.match(settings.textContent, /热更新 LanDeck/);
+  assert.match(settings.textContent, /恢复镜像版本/);
 });
 
 test('settings support independent native and touch service sorting', async t => {

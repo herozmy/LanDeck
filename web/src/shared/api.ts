@@ -40,6 +40,13 @@ export interface SystemInfo {
   uptime_seconds: number | null; cpu_cores: number; cpu_usage: number | null; loadavg: number[] | null;
   memory: Usage; disk: Usage & { path: string }; collected_at: string;
 }
+export interface HealthInfo { status: string; version: string; image_version?: string; hot_updated?: boolean }
+export interface UpdateInfo {
+  current_version: string; image_version: string; hot_updated: boolean; latest_version: string; latest_tag: string;
+  has_update: boolean; release_url: string; notes: string; published_at: string; asset_name: string; asset_size: number;
+  supported: boolean; unsupported_reason: string;
+}
+export interface UpdateAccepted { ok: boolean; version: string; restarting: boolean }
 export interface Guest {
   vmid: number; name: string; status: string; cpu: number; cpus: number;
   mem: number; maxmem: number; kind: 'qemu' | 'lxc'; locked: boolean;

@@ -30,12 +30,22 @@ func main() {
 		fmt.Println(version)
 		return
 	}
+	app.MaybeExecUpdatedBinary(version)
 
 	assets, err := fs.Sub(frontend, "web/dist")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := app.Run(assets, version); err != nil {
-		log.Fatal(err)
+	for {
+		restart, err := app.Run(assets, version)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if restart == nil {
+			return
+		}
+		if err := restart.Exec(); err != nil {
+			log.Printf("警告：更新重启失败，继续运行当前版本：%v", err)
+		}
 	}
 }

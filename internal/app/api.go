@@ -38,6 +38,9 @@ type app struct {
 	notifyStates     map[string]telegramNotificationState
 	telegramHTTP     *http.Client
 	botReload        chan struct{} // Closed and replaced under changeMu on every successful save.
+	updater          *updater
+	updateMu         sync.Mutex
+	restart          chan *RestartRequest
 }
 
 func newApp(s *store) *app {
@@ -50,6 +53,8 @@ func newApp(s *store) *app {
 		composeTasks: map[string]*fnosComposeTask{},
 		notifyStates: map[string]telegramNotificationState{},
 		botReload:    make(chan struct{}),
+		updater:      newUpdater(),
+		restart:      make(chan *RestartRequest, 1),
 	}
 	return a
 }
@@ -69,8 +74,11 @@ func (a *app) taskInterrupted(err error) bool {
 func (a *app) routes(static http.Handler) http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		send(w, 200, map[string]string{"status": "ok", "version": a.version})
+		send(w, 200, a.health())
 	})
+	api.HandleFunc("GET /api/update/check", a.checkUpdate)
+	api.HandleFunc("POST /api/update/apply", a.applyUpdate)
+	api.HandleFunc("POST /api/update/rollback", a.rollbackUpdate)
 	api.HandleFunc("GET /api/config/export", a.exportConfig)
 	api.HandleFunc("POST /api/config/import", a.importConfig)
 	api.HandleFunc("GET /api/services", a.listServices)

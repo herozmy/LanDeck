@@ -83,6 +83,10 @@ func listenAddress() string {
 	return env("LANDECK_ADDR", "HOMELABLE_ADDR", "0.0.0.0:8080")
 }
 
+func dataDirectory() string {
+	return env("LANDECK_DATA_DIR", "HOMELABLE_DATA_DIR", "./data")
+}
+
 func frontendHandler(assets fs.FS) http.Handler {
 	files := http.FileServerFS(assets)
 	// Vite's default eight-character hash can itself contain '-' and '_'.
@@ -99,25 +103,30 @@ func frontendHandler(assets fs.FS) http.Handler {
 }
 
 // Run starts the HTTP server with the embedded frontend and version.
-func Run(assets fs.FS, version string) error {
+func Run(assets fs.FS, version string) (*RestartRequest, error) {
+	return run(assets, version, newApp)
+}
+
+func run(assets fs.FS, version string, createApp func(*store) *app) (*RestartRequest, error) {
 	if _, err := fs.Stat(assets, "index.html"); err != nil {
-		return fmt.Errorf("前端尚未构建，请先在 web 目录运行 npm run build: %w", err)
+		return nil, fmt.Errorf("前端尚未构建，请先在 web 目录运行 npm run build: %w", err)
 	}
-	st, err := openStore(env("LANDECK_DATA_DIR", "HOMELABLE_DATA_DIR", "./data"))
+	st, err := openStore(dataDirectory())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer st.close()
 
 	addr := listenAddress()
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	a := newApp(st)
+	a := createApp(st)
 	a.version = version
 	a.ctx = ctx
 	var watchers sync.WaitGroup
@@ -138,18 +147,20 @@ func Run(assets fs.FS, version string) error {
 	}()
 
 	var serveErr error
+	var restart *RestartRequest
 	listenFailed := false
 	select {
 	case serveErr = <-result:
 		if !errors.Is(serveErr, http.ErrServerClosed) {
 			listenFailed = true
 		}
+	case restart = <-a.restart:
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdown); err != nil {
-			_ = server.Close()
-		}
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdown); err != nil {
+		_ = server.Close()
 	}
 	stop()
 	watchers.Wait()
@@ -159,10 +170,15 @@ func Run(assets fs.FS, version string) error {
 	select {
 	case <-tasksDone:
 	case <-time.After(5 * time.Second):
-		log.Print("后台飞牛任务仍在退出，继续关闭")
+		if restart != nil {
+			log.Print("等待后台飞牛任务退出后再更新重启")
+			<-tasksDone
+		} else {
+			log.Print("后台飞牛任务仍在退出，继续关闭")
+		}
 	}
 	if listenFailed {
-		return serveErr
+		return nil, serveErr
 	}
-	return nil
+	return restart, nil
 }
