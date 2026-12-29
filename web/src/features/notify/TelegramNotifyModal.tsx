@@ -28,6 +28,10 @@ function toDraft(config: TelegramNotifyConfig): TelegramNotifyDraft {
 }
 
 export function TelegramNotifyModal({ close }: { close: () => void }) {
+  return <Modal title="Telegram 通知" close={close} className="notify-modal"><TelegramNotifyPanel /></Modal>;
+}
+
+export function TelegramNotifyPanel() {
   const [form, setForm] = useState<TelegramNotifyDraft>(blank);
   const [hasToken, setHasToken] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -77,8 +81,9 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
     finally { setTesting(false); }
   }
 
-  return <Modal title="Telegram 通知" subtitle="故障提醒与 Bot 双向命令可独立启用" close={close} className="notify-modal">
+  return <>
     <div className="modal-body notify-body">
+      <p className="field-help">故障提醒与 Bot 双向命令可独立启用</p>
       {loading ? <p className="empty compact" role="status">正在读取通知配置…</p> : <>
         {error && <p className="status-note error" role="alert">{error}</p>}
         {notice && <p className="status-note success" role="status">{notice}</p>}
@@ -127,5 +132,5 @@ export function TelegramNotifyModal({ close }: { close: () => void }) {
         <button type="button" className="btn primary" disabled={saving || testing} onClick={() => void save()}>{saving ? '正在保存…' : '保存'}</button>
       </div>
     </div>}
-  </Modal>;
+  </>;
 }

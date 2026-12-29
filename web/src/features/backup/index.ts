@@ -1,1 +1,1 @@
-export { ConfigBackupModal } from './ConfigBackupModal';
+export { ConfigBackupModal, ConfigBackupPanel } from './ConfigBackupModal';

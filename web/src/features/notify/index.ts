@@ -1,1 +1,1 @@
-export { TelegramNotifyModal } from './TelegramNotifyModal';
+export { TelegramNotifyModal, TelegramNotifyPanel } from './TelegramNotifyModal';

@@ -14,7 +14,8 @@ const testServices = [
 ].map((service, sort_order) => ({ ...service, sort_order, adapter_type: 'pve', url: 'https://pve.invalid:8006',
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
-function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
+function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
+  widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   health = { status: 'ok', version: '1.2.3' },
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
@@ -70,6 +71,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
   const calls = [];
   let failDashboard = false;
   let systemReads = 0;
+  let imported = false;
   let notifyConfig = { enabled: false, commands_enabled: false, allow_control: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true, has_token: true };
   window.fetch = async (url, options) => {
     const { method, body } = options;
@@ -82,10 +84,13 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
     } else if (backup && url === '/api/config/export') {
       data = backup;
     } else if (backup && url === '/api/config/import') {
+      if (holdImport) await holdImport;
+      if (importFailure) throw new window.Error(importFailure);
       const replace = payload.mode === 'replace';
       const incoming = payload.config.services.map(s => ({ ...s, has_credential: s.id === 'pve-1' }));
       services = replace ? incoming : [...services, ...incoming.filter(s => !services.some(old => old.id === s.id))];
       widgetLayout = payload.config.overview_widgets;
+      imported = true;
       data = { added_services: 1, skipped_services: replace ? 0 : 1, replaced_services: replace ? 1 : 0,
         need_credentials_count: 1, groups_count: 3, locks_count: 1 };
     } else if (url === '/api/notify/telegram') {
@@ -105,6 +110,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
         status = 201;
       } else {
         if (holdCatalog) await holdCatalog;
+        if (imported && holdImportedConfig) await holdImportedConfig;
         data = services;
       }
     } else if (method === 'DELETE' && /^\/api\/services\/[^/]+$/.test(url)) {
@@ -131,6 +137,8 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
       if (method === 'POST' && !groups.includes(payload.name)) groups.push(payload.name);
       data = groups;
     } else if (url === '/api/audit' || url.startsWith('/api/audit?')) {
+      if (holdAudit) await holdAudit;
+      if (auditFailure) throw new window.Error(auditFailure);
       const serviceID = new URL(url, window.location.href).searchParams.get('service_id');
       data = serviceID ? auditEntries.filter(entry => entry.service_id === serviceID) : auditEntries;
     } else if (url === '/api/system') {
@@ -191,6 +199,7 @@ function assertHostPanelAfter(element) {
 }
 
 async function openSettings(document) {
+  await until(() => document.querySelector('.nav-actions'), 'navigation loaded');
   button(document.querySelector('.nav-actions'), '设置').click();
   await until(() => document.querySelector('.settings-modal[open]'), 'settings opened');
   return document.querySelector('.settings-modal');
@@ -198,8 +207,7 @@ async function openSettings(document) {
 
 async function openSorting(document) {
   const settings = await openSettings(document);
-  button(settings, '服务排序').click();
-  await until(() => settings.querySelector('.service-order'), 'service order expanded');
+  await until(() => settings.querySelector('.service-order'), 'service order displayed directly');
   return settings;
 }
 
@@ -287,8 +295,10 @@ test('overview lists services in order, keeps system polling and opens audit fro
   await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'settings show the server version');
   assert.deepEqual(calls.filter(c => c.url === '/api/health').map(c => c.method), ['GET']);
   assert.equal(settings.querySelector('h2').textContent, '设置');
-  assert.deepEqual([...settings.querySelectorAll('button.settings-row')].map(row => row.textContent),
-    ['服务排序', '操作日志', 'Telegram 通知', '备份与迁移']);
+  assert.deepEqual([...settings.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
+    ['常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']);
+  assert.equal(button(settings, '常规与排序').getAttribute('aria-selected'), 'true');
+  assert.equal(settings.querySelectorAll('.service-order li').length, 2);
   button(settings, '浅色').click();
   await until(() => !document.documentElement.classList.contains('dark'), 'light theme enabled');
   assert.equal(window.localStorage.getItem('landeck-theme'), 'light');
@@ -301,11 +311,14 @@ test('overview lists services in order, keeps system polling and opens audit fro
   polls.forEach(poll => poll.callback());
   await until(() => system().textContent.includes('20%'), 'system poll refreshed the CPU KPI');
   const audit = button(settings, '操作日志');
-  assert.equal(audit.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(audit.getAttribute('role'), 'tab');
   audit.click();
   await until(() => document.querySelector('dialog[open] .audit-row'), 'audit fetched and displayed in a modal');
   const dialog = document.querySelector('dialog[open]');
-  assert.equal(dialog.querySelector('h2').textContent, '操作日志');
+  assert.equal(dialog, settings);
+  assert.equal(dialog.querySelector('h2').textContent, '设置');
+  assert.equal(audit.getAttribute('aria-selected'), 'true');
+  assert.equal(document.querySelectorAll('dialog').length, 1);
   assert.match(dialog.textContent, /第一台.*已开启核心锁定/);
   assert.match(dialog.textContent, /第二台.*重启（Telegram）.*PVE 已受理/);
   assert.equal(calls.filter(call => call.url === '/api/audit').length, 1);
@@ -337,6 +350,98 @@ async function openAudit(document) {
   await until(() => document.querySelector('dialog[open] .audit-head'), 'audit loaded');
   return document.querySelector('dialog[open]');
 }
+
+for (const viewportWidth of [1024, 390]) {
+  test(`settings use one accessible dialog and fetch audit only on its tab at ${viewportWidth}px`, async t => {
+    const { document, window, calls } = fixture(t, '#/', { viewportWidth, mirrorDesktopToMobile: true });
+    await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+    const settings = await openSettings(document);
+    await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
+    const nav = settings.querySelector('[role=tablist]');
+    assert.equal(nav.getAttribute('aria-label'), '设置分类');
+    assert.equal(nav.getAttribute('aria-orientation'), viewportWidth < 768 ? 'horizontal' : 'vertical');
+    let visitedAudit = false;
+    for (const label of ['常规与排序', 'Telegram 通知', '备份与迁移', '常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']) {
+      const tab = button(nav, label);
+      tab.click();
+      await until(() => tab.getAttribute('aria-selected') === 'true', label + ' selected');
+      assert.equal(document.querySelector('dialog[open]'), settings, 'dialog is not remounted');
+      assert.equal(document.querySelectorAll('dialog').length, 1);
+      assert.equal(settings.querySelector('footer').textContent, 'LanDeck v1.2.3');
+      assert.equal(settings.querySelectorAll('[role=tab][aria-selected=true]').length, 1);
+      assert.equal(settings.querySelectorAll('[role=tab][tabindex="0"]').length, 1);
+      const panel = document.getElementById(tab.getAttribute('aria-controls'));
+      assert.equal(panel.getAttribute('role'), 'tabpanel');
+      assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
+      assert.equal(panel.hidden, false);
+      assert.equal(settings.querySelectorAll('[role=tabpanel]:not([hidden])').length, 1);
+      visitedAudit ||= label === '操作日志';
+      assert.deepEqual(auditURLs(calls), visitedAudit ? ['/api/audit'] : []);
+    }
+    assert.equal(calls.filter(call => call.url === '/api/health').length, 1, 'tab switches do not refetch the version');
+    assert.equal(document.querySelector('.notify-modal, .backup-modal'), null, 'panels do not mount nested modals');
+    button(nav, '常规与排序').click();
+    await until(() => settings.querySelector('.drag-handle'), 'sorting visible');
+    const general = button(nav, '常规与排序');
+    general.focus();
+    general.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await until(() => button(nav, '备份与迁移').getAttribute('aria-selected') === 'true', 'End selects last tab');
+    assert.equal(document.activeElement, button(nav, '备份与迁移'));
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    await until(() => general.getAttribute('aria-selected') === 'true', 'Home selects first tab');
+    assert.equal(document.activeElement, general);
+    general.dispatchEvent(new window.KeyboardEvent('keydown', { key: viewportWidth < 768 ? 'ArrowLeft' : 'ArrowUp', bubbles: true, cancelable: true }));
+    await until(() => button(nav, '备份与迁移').getAttribute('aria-selected') === 'true', 'arrow keys wrap tabs');
+    assert.equal(document.activeElement, button(nav, '备份与迁移'));
+    button(settings, '关闭').click();
+    await until(() => !document.querySelector('dialog'), 'settings closed');
+    assert.equal(document.activeElement, button(document.querySelector('.nav-actions'), '设置'));
+  });
+}
+
+for (const auditFailure of ['', '审计暂不可用']) {
+  test(`audit tab preserves loading and ${auditFailure ? 'error' : 'empty'} states`, async t => {
+    const { promise: holdAudit, resolve } = Promise.withResolvers();
+    t.after(resolve);
+    const { document, calls } = fixture(t, '#/', { holdAudit, auditFailure });
+    const settings = await openSettings(document);
+    assert.deepEqual(auditURLs(calls), []);
+    button(settings, '操作日志').click();
+    await until(() => settings.querySelector('[role=status]')?.textContent === '正在读取日志…', 'audit loading shown');
+    assert.equal(settings.querySelector('.audit-head'), null);
+    resolve();
+    if (auditFailure) {
+      await until(() => settings.querySelector('[role=alert]')?.textContent === '日志读取失败 · 审计暂不可用', 'audit error shown');
+      assert.equal(settings.querySelector('.audit-head'), null);
+    } else {
+      await until(() => settings.textContent.includes('暂无该分类操作记录'), 'empty audit shown');
+      assert.ok(button(settings, 'LanDeck (0)'));
+    }
+    assert.equal(document.querySelectorAll('dialog').length, 1);
+  });
+}
+
+test('Ctrl/Cmd+K opens unified settings directly on audit with the version footer', async t => {
+  const { document, window, calls } = fixture(t);
+  await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+  for (const [index, modifier] of ['ctrlKey', 'metaKey'].entries()) {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', [modifier]: true, bubbles: true }));
+    await until(() => document.querySelector('.palette'), 'command palette opened');
+    const command = [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '查看操作日志');
+    assert.ok(command);
+    command.click();
+    await until(() => document.querySelector('.settings-modal[open] .audit-head'), 'audit opened directly');
+    const settings = document.querySelector('.settings-modal');
+    assert.equal(button(settings, '操作日志').getAttribute('aria-selected'), 'true');
+    assert.equal(settings.querySelector('.service-order'), null);
+    assert.equal(document.querySelectorAll('dialog').length, 1);
+    assert.equal(document.querySelector('.palette'), null);
+    assert.equal(calls.filter(call => call.url === '/api/audit').length, index + 1);
+    await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'direct entry version loaded');
+    button(settings, '关闭').click();
+    await until(() => !document.querySelector('dialog'), 'settings closed');
+  }
+});
 
 test('global audit filters by system action, service adapter and deleted service history', async t => {
   const wiki = { ...testServices[0], id: 'wiki', name: '文档', adapter_type: 'none' };
@@ -560,11 +665,13 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   assert.deepEqual([...header.querySelectorAll('nav button')].map(btn => btn.textContent), ['总览']);
   assert.deepEqual([...header.querySelectorAll('.nav-actions button')].map(btn => btn.getAttribute('aria-label')), ['搜索', '添加服务', '设置']);
   const settings = await openSettings(document);
-  assert.ok(button(settings, '服务排序').disabled);
+  assert.match(settings.querySelector('.service-order').textContent, /暂无服务/);
+  assert.equal(settings.querySelector('.drag-handle'), null);
   button(settings, 'Telegram 通知').click();
-  await until(() => document.querySelector('.notify-modal[open] h2')?.textContent === 'Telegram 通知', 'notifications open without services');
+  await until(() => settings.querySelector('.notify-body input'), 'notifications open without services');
+  assert.equal(button(settings, 'Telegram 通知').getAttribute('aria-selected'), 'true');
   assert.equal(document.querySelectorAll('dialog[open]').length, 1);
-  button(document.querySelector('.notify-modal'), '关闭').click();
+  button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'notifications close');
   const adapter = () => document.querySelector('dialog[open] select[aria-label="适配器类型"]');
   for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['添加普通服务', 'none']]) {
@@ -579,7 +686,8 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   assert.equal(header.querySelector('.nav-current'), null);
   assert.equal(header.querySelectorAll('.nav-actions button').length, 3);
   button(document.querySelector('.welcome'), '从备份导入配置').click();
-  await until(() => document.querySelector('.backup-modal[open]'), 'mobile restore opens backup settings');
+  await until(() => document.querySelector('.settings-modal[open] .backup-body'), 'mobile restore opens backup settings');
+  assert.equal(button(document.querySelector('.settings-modal'), '备份与迁移').getAttribute('aria-selected'), 'true');
 });
 
 test('setup remains available when the empty catalog cannot load its widget layout', async t => {
@@ -817,10 +925,10 @@ test('settings support independent native and touch service sorting', async t =>
   drag(last, 'dragover');
   await until(() => last.dataset.drop === 'after', 'native drag shows drop indicator');
   drag(last, 'drop');
-  await until(() => ids(settings).join() === 'pve-2,wiki,pve-1' && !button(settings, '服务排序').disabled, 'native drop updates order');
+  await until(() => ids(settings).join() === 'pve-2,wiki,pve-1' && !settings.querySelector('.drag-handle').disabled, 'native drop updates order');
   assert.deepEqual(cards(), ['pve-1', 'pve-2', 'wiki']);
-  button(settings, '服务排序').click();
-  await until(() => !settings.querySelector('.drag-handle'), 'collapse hides handles');
+  button(settings, '备份与迁移').click();
+  await until(() => !settings.querySelector('.drag-handle'), 'switching tabs hides handles');
   button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'closed settings');
   const choices = await openNavigation(document, 'PVE');
@@ -843,7 +951,7 @@ test('settings support independent native and touch service sorting', async t =>
   pointer('pointermove', 106);
   await until(() => target.dataset.drop === 'before', 'touch drag shows drop indicator');
   pointer('pointerup', 106);
-  await until(() => ids(mobile).join() === 'pve-1,pve-2,wiki' && !button(mobile, '服务排序').disabled, 'touch drop updates order');
+  await until(() => ids(mobile).join() === 'pve-1,pve-2,wiki' && !mobile.querySelector('.drag-handle').disabled, 'touch drop updates order');
   assert.deepEqual(ids(mobile), cards());
   assert.deepEqual(puts(), [['pve-2', 'wiki', 'pve-1'], ['pve-1', 'pve-2', 'wiki']]);
   assert.ok(!calls.some(call => call.url === '/api/overview/widgets' && call.method === 'PUT'));
@@ -1328,6 +1436,9 @@ test('migrated PVE defaults render and bind to the legacy pinned service', async
   assert.ok(!calls.some(call => call.url === '/api/services/pve-1/pve/nodes'));
   button(document.querySelector('[data-kind=pve_audit]'), '查看全部 →').click();
   await until(() => document.querySelector('dialog[open] .audit-row')?.textContent.includes('创建快照'), 'audit drawer opened');
+  assert.equal(button(document.querySelector('.settings-modal'), '操作日志').getAttribute('aria-selected'), 'true');
+  assert.equal(document.querySelectorAll('dialog').length, 1);
+  assert.equal(calls.filter(call => call.url === '/api/audit').length, 1);
   button(document.querySelector('dialog[open]'), '关闭').click();
   await until(() => !document.querySelector('dialog[open]'), 'audit drawer closed');
   button(nodeCard, '进入控制台 →').click();
@@ -3435,10 +3546,12 @@ const backup = {
 };
 
 async function openBackup(document) {
-  button(await openSettings(document), '备份与迁移').click();
-  await until(() => document.querySelector('.backup-modal[open] h2')?.textContent === '备份与迁移', 'backup modal opens');
-  assert.equal(document.querySelector('.settings-modal'), null);
-  return document.querySelector('.backup-modal[open]');
+  const settings = await openSettings(document);
+  button(settings, '备份与迁移').click();
+  await until(() => settings.querySelector('.backup-body'), 'backup panel opens');
+  assert.equal(button(settings, '备份与迁移').getAttribute('aria-selected'), 'true');
+  assert.equal(document.querySelectorAll('dialog').length, 1);
+  return settings;
 }
 
 test('backup opens from settings and Ctrl/Cmd+K and downloads a dated JSON export', async t => {
@@ -3457,17 +3570,70 @@ test('backup opens from settings and Ctrl/Cmd+K and downloads a dated JSON expor
   assert.equal(blob.size, Buffer.byteLength(JSON.stringify(backup)));
   assert.equal(revoked, download.href);
   for (const modifier of ['ctrlKey', 'metaKey']) {
-    button(document.querySelector('.backup-modal[open]'), '取消').click();
+    button(document.querySelector('.settings-modal[open]'), '取消').click();
     await until(() => !document.querySelector('dialog[open]'), 'backup closed');
     window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'k', [modifier]: true, bubbles: true }));
     await until(() => document.querySelector('.palette'), 'command palette opened');
     const command = [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '备份与迁移');
     assert.ok(command, 'missing backup command');
     command.click();
-    await until(() => document.querySelector('.backup-modal[open] h2')?.textContent === '备份与迁移', 'command opens backup');
+    await until(() => document.querySelector('.settings-modal[open] .backup-body'), 'command opens backup');
+    assert.equal(button(document.querySelector('.settings-modal'), '备份与迁移').getAttribute('aria-selected'), 'true');
     assert.ok(!document.querySelector('.palette'));
   }
 });
+
+for (const importFailure of ['', '导入暂不可用']) {
+  test(`backup import blocks closing and tab changes until ${importFailure ? 'failure' : 'refresh completes'}`, async t => {
+    const { promise: holdImport, resolve: releaseImport } = Promise.withResolvers();
+    const { promise: holdImportedConfig, resolve: releaseConfig } = Promise.withResolvers();
+    t.after(() => { releaseImport(); releaseConfig(); });
+    const { window, document, calls } = fixture(t, '#/', { backup, holdImport, holdImportedConfig, importFailure });
+    await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+    const settings = await openBackup(document);
+    const picker = settings.querySelector('input[type=file]');
+    Object.defineProperty(picker, 'files', { value: [new File([JSON.stringify(backup)], 'migration.json')] });
+    picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await until(() => settings.querySelector('.backup-preview'), 'backup preview loaded');
+    const assertProtected = () => {
+      assert.ok(button(settings, '关闭').disabled);
+      assert.ok(button(settings, settings.querySelector('.success') ? '完成' : '取消').disabled);
+      for (const tab of settings.querySelectorAll('[role=tab]')) {
+        assert.ok(tab.disabled);
+        tab.click();
+      }
+      const event = new window.Event('cancel', { cancelable: true });
+      settings.dispatchEvent(event);
+      assert.ok(event.defaultPrevented, 'native Escape dismissal is prevented');
+      settings.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      button(settings, '关闭').click();
+      button(settings, '常规与排序').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      assert.equal(button(settings, '备份与迁移').getAttribute('aria-selected'), 'true');
+      assert.equal(document.querySelector('dialog[open]'), settings);
+      assert.equal(document.querySelectorAll('dialog').length, 1);
+      assert.deepEqual(auditURLs(calls), []);
+    };
+    button(settings, '合并导入').click();
+    await until(() => calls.some(call => call.url === '/api/config/import'), 'import started');
+    assertProtected();
+    assert.equal(button(settings, '正在导入…').disabled, true);
+    releaseImport();
+    if (importFailure) {
+      await until(() => settings.querySelector('[role=alert]')?.textContent.includes(importFailure) && !button(settings, '关闭').disabled, 'failure releases the busy guard');
+      assert.equal(button(settings, '合并导入').disabled, false, 'failed import can be retried');
+    } else {
+      await until(() => settings.querySelector('.success')?.textContent.includes('导入成功'), 'server accepted import');
+      assertProtected();
+      releaseConfig();
+      await until(() => !button(settings, '关闭').disabled, 'guard lasts through configuration refresh');
+    }
+    assert.ok([...settings.querySelectorAll('[role=tab]')].every(tab => !tab.disabled));
+    button(settings, '常规与排序').click();
+    await until(() => settings.querySelector('.service-order'), 'tab switching restored');
+    settings.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    await until(() => !document.querySelector('dialog'), 'Escape closing restored');
+  });
+}
 
 for (const mode of ['merge', 'replace']) {
   test(`backup previews local JSON, confirms ${mode} and refreshes services and home layout`, async t => {
@@ -3525,20 +3691,23 @@ for (const mode of ['merge', 'replace']) {
   });
 }
 
-test('Telegram notification modal opens from settings and the command palette, saves and tests', async t => {
+test('Telegram notification panel opens from settings and the command palette, saves and tests', async t => {
   const app = fixture(t);
   const { document, window, calls } = app;
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
   const header = document.querySelector('.app-header');
   assert.doesNotMatch(document.querySelector('.topbar').textContent, /通知/);
   assert.doesNotMatch(header.querySelector('nav').textContent, /通知/);
-  const notify = button(await openSettings(document), 'Telegram 通知');
+  const settings = await openSettings(document);
+  const notify = button(settings, 'Telegram 通知');
   notify.focus();
   notify.click();
-  await until(() => document.querySelector('.notify-modal[open] input[type="password"]'), 'notification form loaded');
-  assert.equal(document.querySelector('.settings-modal'), null);
+  await until(() => settings.querySelector('.notify-body input[type="password"]'), 'notification form loaded');
   const dialog = document.querySelector('dialog[open]');
-  assert.equal(dialog.querySelector('h2').textContent, 'Telegram 通知');
+  assert.equal(dialog, settings);
+  assert.equal(document.querySelectorAll('dialog').length, 1);
+  assert.equal(dialog.querySelector('h2').textContent, '设置');
+  assert.equal(notify.getAttribute('aria-selected'), 'true');
   assert.match(dialog.textContent, /默认使用官方地址；如无法直连可填写自建反代地址。/);
   const field = label => [...dialog.querySelectorAll('label')].find(item => item.textContent.trim().startsWith(label))?.querySelector('input');
   const type = (input, value) => {
@@ -3575,7 +3744,8 @@ test('Telegram notification modal opens from settings and the command palette, s
   const notifyCommand = [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '配置 Telegram 通知');
   assert.ok(notifyCommand, 'missing Telegram command');
   notifyCommand.click();
-  await until(() => document.querySelector('dialog[open] h2')?.textContent === 'Telegram 通知', 'command palette opens notification modal');
+  await until(() => document.querySelector('.settings-modal[open] .notify-body'), 'command palette opens notification panel');
+  assert.equal(button(document.querySelector('.settings-modal'), 'Telegram 通知').getAttribute('aria-selected'), 'true');
 });
 
 test('Telegram bot commands work independently of alerts, restore controls and clear them on disable', async t => {
@@ -3583,8 +3753,8 @@ test('Telegram bot commands work independently of alerts, restore controls and c
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
   const open = async () => {
     button(await openSettings(document), 'Telegram 通知').click();
-    await until(() => document.querySelector('.notify-modal[open] input[type="password"]'), 'bot config loaded');
-    const dialog = document.querySelector('.notify-modal[open]');
+    await until(() => document.querySelector('.settings-modal[open] .notify-body input[type="password"]'), 'bot config loaded');
+    const dialog = document.querySelector('.settings-modal[open]');
     const field = text => [...dialog.querySelectorAll('label')].find(label => label.textContent.trim().startsWith(text)).querySelector('input');
     return { dialog, commands: field('启用 Telegram Bot 双向命令'), control: field('允许通过 Bot 执行设备控制'), chat: field('Chat ID') };
   };

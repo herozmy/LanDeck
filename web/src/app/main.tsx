@@ -4,7 +4,6 @@ import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type
 import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
-import { AuditLog } from '../shared/audit';
 import { serviceLinks } from '../shared/links';
 import { PVE, usePVETasks } from '../features/pve';
 import { HomeServices, SystemOverview } from '../features/overview';
@@ -12,8 +11,6 @@ import { TopNav } from '../layout/TopNav';
 import { SettingsModal, type SettingsPage } from '../features/settings/SettingsModal';
 import { FNOS } from '../features/fnos';
 import { ROS } from '../features/ros';
-import { TelegramNotifyModal } from '../features/notify';
-import { ConfigBackupModal } from '../features/backup';
 import './styles.css';
 
 const refreshInterval = 15_000;
@@ -147,18 +144,19 @@ function App() {
     }
   }
   function openSettings(page: SettingsPage) {
+    if (!settings) setVersion('');
     setSettings(page);
-    if (page === 'menu') setVersion('');
     if (page === 'audit') void loadAudit();
   }
+  const settingsOpen = !!settings;
   useEffect(() => {
-    if (settings !== 'menu') return;
+    if (!settingsOpen) return;
     const controller = new AbortController();
     void api<{ version?: string }>('/api/health', 'GET', undefined, controller.signal)
       .then(data => { if (!controller.signal.aborted) setVersion(data.version?.trim() ?? ''); })
       .catch(() => {});
     return () => controller.abort();
-  }, [settings]);
+  }, [settingsOpen]);
   const settingsWasOpen = useRef(false);
   useLayoutEffect(() => {
     if (!settings && settingsWasOpen.current) settingsRef.current?.focus();
@@ -390,7 +388,7 @@ function App() {
     <a className="skip-link" href="#content" onClick={e => { e.preventDefault(); document.getElementById('content')?.focus(); }}>跳到主要内容</a>
     <TopNav services={services} view={view} activeID={current?.id}
       loaded={loaded} error={!!error} mobile={mobile} browse={browse} open={openService} add={add}
-      search={() => setPaletteOpen(true)} settings={() => openSettings('menu')} settingsRef={settingsRef} />
+      search={() => setPaletteOpen(true)} settings={() => openSettings('general')} settingsRef={settingsRef} />
     <main id="content" className="main" tabIndex={-1}>
       {overview ? <>
         {error && <p role="alert" className="status-note error mb-3">{error}</p>}
@@ -412,20 +410,12 @@ function App() {
       : <DeviceEmpty view={view} loaded={loaded} error={error} configured={!!devices.length} add={add} />}
     </main>
     <Toasts toasts={toasts} />
-    {settings === 'menu' && <SettingsModal version={version} dark={dark} setTheme={setThemeChoice} services={services}
+    {settings && <SettingsModal version={version} dark={dark} setTheme={setThemeChoice} services={services} mobile={mobile}
       saving={ordering} error={orderError} reorder={reorder} edit={service => { closeSettings(); setForm(service); }}
-      open={openSettings} close={closeSettings} />}
-    {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}
-    {settings === 'audit' && <Modal small title="操作日志" close={closeSettings}>
-      <div className="modal-body">
-        {auditLoading && <p className="note-right" role="status">正在读取日志…</p>}
-        {auditError && <p className="status-note error" role="alert">日志读取失败 · {auditError}</p>}
-        {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} services={services} embedded />}
-      </div>
-    </Modal>}
-    {settings === 'notify' && <TelegramNotifyModal close={closeSettings} />}
-    {settings === 'backup' && <ConfigBackupModal close={closeSettings} onImported={refreshImportedConfig}
+      activeTab={settings} onTabChange={openSettings} close={closeSettings} entries={entries} auditLoading={auditLoading} auditError={auditError}
+      onImported={refreshImportedConfig}
       blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
+    {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); toast('服务已保存'); void load();

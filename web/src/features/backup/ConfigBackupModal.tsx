@@ -14,6 +14,16 @@ function isBackup(value: Partial<ConfigBackup> | null): value is ConfigBackup {
 export function ConfigBackupModal({ close, onImported, blocked }: {
   close: () => void; onImported: () => Promise<void>; blocked: string;
 }) {
+  const [busy, setBusy] = useState(false);
+  const dismiss = () => { if (!busy) close(); };
+  return <Modal title="备份与迁移" className="backup-modal" close={dismiss} closeDisabled={busy}>
+    <ConfigBackupPanel close={dismiss} onImported={onImported} blocked={blocked} onBusyChange={setBusy} />
+  </Modal>;
+}
+
+export function ConfigBackupPanel({ close, onImported, blocked, onBusyChange }: {
+  close?: () => void; onImported: () => Promise<void>; blocked: string; onBusyChange?: (busy: boolean) => void;
+}) {
   const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<{ name: string; config: ConfigBackup }>();
   const [mode, setMode] = useState<'merge' | 'replace'>('merge');
@@ -54,17 +64,17 @@ export function ConfigBackupModal({ close, onImported, blocked }: {
     if (!canImport) return;
     const body = { mode, confirmed: replace && confirmed, config };
     if (new Blob([JSON.stringify(body)]).size > maxBytes) { setError('导入请求超过 512 KiB，请减少备份内容。'); return; }
-    setBusy('import'); setError('');
+    setBusy('import'); onBusyChange?.(true); setError('');
     try {
       const summary = await api<ConfigImportSummary>('/api/config/import', 'POST', body);
       setResult(summary); setFile(undefined); setConfirmed(false); setMode('merge');
       await onImported();
     } catch (e) { setError('导入失败：' + message(e)); }
-    finally { setBusy(undefined); }
+    finally { setBusy(undefined); onBusyChange?.(false); }
   }
 
-  return <Modal title="备份与迁移" className="backup-modal" close={() => { if (busy !== 'import') close(); }}>
-    <div className="modal-body">
+  return <>
+    <div className="modal-body backup-body">
       <section className="backup-export">
         <div><h3>导出配置</h3><p>仅导出脱敏配置，不含任何密码、Token 与 <code>master.key</code>。</p></div>
         <button className="btn" disabled={!!busy} onClick={download}>{busy === 'export' ? '正在导出…' : '下载 JSON'}</button>
@@ -110,10 +120,10 @@ export function ConfigBackupModal({ close, onImported, blocked }: {
       </section>
     </div>
     <div className="modal-foot justify-end">
-      <button className="btn" disabled={busy === 'import'} onClick={close}>{result ? '完成' : '取消'}</button>
+      {close && <button className="btn" disabled={busy === 'import'} onClick={close}>{result ? '完成' : '取消'}</button>}
       {!result && <button className={'btn ' + (replace ? 'danger' : 'primary')} disabled={!canImport} onClick={submit}>
         {busy === 'import' ? '正在导入…' : replace ? '确认覆盖导入' : '合并导入'}
       </button>}
     </div>
-  </Modal>;
+  </>;
 }
