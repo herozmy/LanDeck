@@ -1063,6 +1063,7 @@ test('mobile PVE sheet follows polling, hides invalid power actions and clears o
   assert.ok(button(sheet, '开机（锁定）').disabled);
 
   const select = document.querySelector('.node-controls select');
+  assert.equal(select.closest('.node-controls').classList.contains('single-node'), false);
   select.value = 'other';
   select.dispatchEvent(new window.Event('change', { bubbles: true }));
   await until(() => !select.disabled && !document.querySelector('.sheet-backdrop, .vm-card'), 'offline node clears sheet');
@@ -1081,6 +1082,7 @@ test('mobile PVE starts directly and keeps lock controls available while power i
     return { data: { locked: payload.locked } };
   } });
   await until(() => document.querySelectorAll('.vm-card').length === 2, 'PVE cards render');
+  assert.ok(document.querySelector('.node-controls.single-node select'), 'single-node picker stays in the DOM');
   const card = document.querySelectorAll('.vm-card')[1];
   button(await openGuestSheet(card), '开机').click();
   await until(() => card.querySelector('.badge.starting'), 'start submitted without confirmation');
@@ -1763,7 +1765,10 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   await until(() => document.querySelector('.fnos-panel')?.textContent.includes('已连接'), 'dashboard connected');
   const panel = document.querySelector('.fnos-panel');
   assert.ok(![...panel.querySelectorAll('.topbar button')].some(node => node.textContent === '删除'), 'no delete button in fnOS header');
-  assert.match(panel.querySelector('.page-sub').textContent, /nas.invalid:5666 · 1.2.1000 · nas.local/);
+  const subtitles = panel.querySelectorAll('.topbar .page-sub');
+  assert.equal(subtitles.length, 1);
+  assert.match(subtitles[0].textContent, /nas.invalid:5666 · 1.2.1000 · nas.local/);
+  assert.match(subtitles[0].querySelector('.freshness').textContent, /更新于/);
   assert.deepEqual([...panel.querySelectorAll('.stats .stat-v')].map(n => n.textContent), ['12.5%', '25.0%', '1 个', '1 / 2']);
   assert.match(panel.querySelector('.stats').textContent, /4 核 · 55 °C/);
   assert.ok([...panel.querySelectorAll('.stats .stat-sub')].some(n => n.textContent === '负载 1.17 / 0.58 / 0.51'));
@@ -2123,6 +2128,7 @@ test('PVE API connection completes with an empty node list and an unconfigured P
   const { document } = fixture(t, '#/pve', { pveNodes: [] });
   await until(() => document.querySelector('.page-h .badge')?.textContent === '已连接', 'node API responded');
   assert.match(document.querySelector('.node-controls').textContent, /暂无节点/);
+  assert.equal(document.querySelector('.node-controls.single-node'), null);
   const empty = fixture(t, '#/pve', { initialServices: [] });
   await until(() => empty.document.querySelector('.empty h2'), 'PVE setup');
   assert.equal(empty.document.querySelector('.page-h').textContent, 'PVE 虚拟化控制');

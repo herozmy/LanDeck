@@ -206,8 +206,9 @@ export function FNOS({ service, edit, onDirtyChange }: {
         <h1 className="page-h">{service.name} <span className="auth-chip">fnOS</span>
           <ConnectionBadge connected={!!data} error={error} loading={loading} />
         </h1>
-        <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
-        {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
+        <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}{' '}
+          {data && <Freshness at={data.collected_at} error={error || undefined} />}
+        </p>
       </div></div>
       <div className="actions">
         <button className="btn" disabled={loading || pending} onClick={refresh}>刷新</button>
@@ -219,7 +220,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
     <section className="stats" aria-label="NAS 概况">
       <NASStat label="CPU" value={host?.cpu_usage == null ? '—' : percent(host.cpu_usage)}>
         {host?.cpu_usage != null && <Meter value={host.cpu_usage} label="CPU 使用率" color="green" />}
-        <p className="stat-sub">{[host?.cpu_cores ? host.cpu_cores + ' 核' : undefined, host?.cpu_temp == null ? undefined : temperature(host.cpu_temp)].filter(Boolean).join(' · ') || '—'}</p>
+        <p className="stat-sub fnos-cpu-info">{[host?.cpu_cores ? host.cpu_cores + ' 核' : undefined, host?.cpu_temp == null ? undefined : temperature(host.cpu_temp)].filter(Boolean).join(' · ') || '—'}</p>
         <p className="stat-sub">负载 {formatLoadavg(host?.loadavg)}</p>
         {host?.uptime_seconds != null && <p className="stat-sub">运行 {uptime(host.uptime_seconds)}</p>}
         {warnings.cpu && <p className="stat-sub">{warnings.cpu}</p>}

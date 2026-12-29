@@ -277,7 +277,7 @@ export function PVE({ service, edit, add, enhanced }: {
     {syncing && <div className="progress-track" aria-hidden="true"><div className="progress-bar" /></div>}
     {!service ? <section className="empty"><h2>接入 Proxmox VE</h2><p>添加服务并选择 PVE 适配器，即可管理节点和实例。</p>
       <button className="btn primary" onClick={add}>添加 PVE 服务</button></section> : <>
-      <div className="node-controls">
+      <div className={'node-controls' + (nodes.length === 1 ? ' single-node' : '')}>
         <label>宿主机节点<select value={selected} disabled={loading || !nodes.length} onChange={e => {
           selectNode(e.target.value); setManagement(undefined); setSnapshot(undefined); void refresh(e.target.value);
         }}>

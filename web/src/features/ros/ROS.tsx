@@ -196,7 +196,7 @@ export function ROS({ service, edit }: {
     <header className="topbar">
       <div className="page-heading"><div>
         <h1 className="page-h">{service.name} <span className="auth-chip">RouterOS</span>
-          <ConnectionBadge connected={!!data} error={error} />
+          <ConnectionBadge connected={!!data} error={error} loading={!data && !error} />
         </h1>
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
