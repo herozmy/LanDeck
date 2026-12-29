@@ -153,7 +153,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, audit
     } else if (url.endsWith('/power')) {
       status = 202;
       data = { status: 'accepted' };
-    } else if (extraPVE && url.startsWith('/api/services/') && url.includes('/nodes/pve/')) {
+    } else if (extraPVE && url.startsWith('/api/services/') && url.includes('/pve/nodes/')) {
       ({ data, status = 200 } = await extraPVE({ url, method, payload }));
     } else {
       throw new window.Error('Unexpected fetch: ' + url);
@@ -258,7 +258,7 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.match(shell.querySelector('.summary-metrics').textContent, /0 \/ 2 在线.*平均延迟.*0 核心锁定/);
   assert.deepEqual([...system().querySelectorAll('[role="meter"]')].map(node => node.getAttribute('aria-valuenow')), ['10', '25', '6']);
   assert.match(system().querySelector('.host-name').textContent, /landeck-test · 192\.168\.1\.20 · 运行 1 小时/);
-  await until(() => shell.querySelector('.service-kpi').textContent === '1 / 2 实例运行', 'PVE instance KPI loaded');
+  await until(() => shell.querySelector('.device-strip-metrics')?.textContent.includes('实例1 / 2'), 'PVE instance count loaded');
   const card = shell.querySelector('.core-card');
   assert.equal(card.dataset.adapter, 'pve');
   assert.equal(card.querySelector('.probe-state').textContent, '待探活');
@@ -1749,7 +1749,7 @@ test('Bento picker binds only fnOS services and renders all four NAS cards', asy
     initialStorage: { 'landeck-theme': 'dark' }, initialServices: [...testServices, nasService, second],
     initialPins: [nasService.id], auditEntries: [nasAudit],
     initialWidgets: { trigger: 'always', widgets: [], customized: true }, extraFNOS: () => ({ data: nasDashboard }) });
-  await until(() => document.querySelector('.service-kpi')?.textContent === '1 存储池 · 1 / 2 容器', 'NAS KPI renders');
+  await until(() => document.querySelector('.device-strip-metrics')?.textContent.includes('容器1 / 2'), 'NAS container count renders');
   button(document, '调整布局').click();
   await until(() => document.querySelector('.widget-add:not(:disabled)'), 'widgets can be edited');
   const dialog = () => document.querySelector('dialog[open]');
@@ -1846,6 +1846,13 @@ test('header selects adapter pages on desktop and mobile while device cards link
       viewportWidth, initialServices, mirrorDesktopToMobile: true, extraFNOS: () => ({ data: nasDashboard }), extraROS: () => ({ data: rosDashboard }),
     });
     const mobile = viewportWidth < 768;
+    if (!mobile) {
+      await until(() => document.querySelector('.core-card[data-adapter=pve] .service-kpi')?.textContent === '1 / 2 实例运行' &&
+        document.querySelector('.core-card[data-adapter=fnos] .service-kpi')?.textContent === '1 存储池 · 1 / 2 容器' &&
+        document.querySelector('.core-card[data-adapter=ros] .service-kpi')?.textContent === '1 / 1 接口运行', 'desktop KPIs unchanged');
+      assert.equal(document.querySelectorAll('.core-card .device-head + .service-kpi + .device-foot').length, 3);
+      assert.equal(document.querySelector('.device-strip-head, .device-strip-metrics'), null);
+    }
     const names = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS' };
     const nav = () => document.querySelector(mobile ? '.mobile-dock' : '.app-header .nav-tabs');
     for (const service of initialServices) {
@@ -1874,6 +1881,98 @@ test('header selects adapter pages on desktop and mobile while device cards link
     button(document.querySelector('.nav-actions'), '添加服务').click();
     await until(() => document.querySelector('.service-modal[open] .service-fields'), 'header add works from control page');
   }
+});
+
+test('mobile device strips share each poll with widgets and aggregate online PVE nodes only', async t => {
+  const probe = { status: 'online', latency_ms: 12, checked_at: '2026-12-09T10:00:00Z' };
+  const { document, calls, intervals } = fixture(t, '#/', {
+    viewportWidth: 767, mirrorDesktopToMobile: true,
+    initialServices: [{ ...testServices[0], probe, probe_history: [probe] }, nasService, routerService],
+    initialWidgets: { trigger: 'always', customized: true, widgets: [
+      { id: 'node', kind: 'pve_node', title: '节点', span: '1', service_id: 'pve-1' },
+      { id: 'nas', kind: 'fnos_storage', title: '存储池', span: '1', service_id: nasService.id },
+      { id: 'ros', kind: 'ros_host', title: '路由资源', span: '1', service_id: routerService.id },
+    ] },
+    pveNodes: [{ node: 'pve', status: 'online' }, { node: 'second', status: 'online' }, { node: 'third', status: 'offline' }],
+    extraPVE: () => ({ data: { host: { cpu: .6, memory: { used: 10, total: 30 } }, guests: [{ vmid: 102, status: 'running' }] } }),
+    extraFNOS: () => ({ data: { ...nasDashboard, pools: [...nasDashboard.pools, { id: 'vol2', used: 2 ** 31, total: 2 ** 32 }] } }),
+    extraROS: () => ({ data: rosDashboard }),
+  });
+  await until(() => document.querySelectorAll('.device-strip-metrics [role=meter]').length === 9, 'all three strips loaded');
+  const cards = [...document.querySelectorAll('.core-card')];
+  assert.deepEqual(cards.map(card => card.querySelector('.device-strip-head h3').textContent),
+    [testServices[0].name, nasService.name, routerService.name]);
+  assert.equal(cards[0].querySelector('.probe-state').textContent, '在线 · 12 ms');
+  assert.equal(document.querySelector('.core-card :is(.service-kpi, .device-foot, .probe-history)'), null);
+  for (const [i, expected] of [
+    [['CPU', '30%', '30'], ['内存', '25%', '25'], ['实例', '2 / 3', '67']],
+    [['CPU', '13%', '13'], ['存储', '3 / 8 GiB', '38'], ['容器', '1 / 2', '50']],
+    [['CPU', '14%', '14'], ['内存', '50%', '50'], ['接口', '1 / 1', '100']],
+  ].entries()) {
+    const metrics = cards[i].querySelectorAll('.device-strip-metrics > .host-metric');
+    assert.deepEqual([...metrics].map(metric => [metric.querySelector('span').textContent, metric.querySelector('strong').textContent,
+      metric.querySelector('[role=meter]').getAttribute('aria-valuenow')]), expected);
+  }
+  const poll = ['/api/services', '/api/system', '/api/services/pve-1/pve/nodes', '/api/services/pve-1/pve/nodes/pve',
+    '/api/services/pve-1/pve/nodes/second', '/api/services/nas-1/fnos/dashboard', '/api/services/edge/ros/dashboard'];
+  assert.deepEqual(calls.map(call => call.url).sort(), ['/api/overview/widgets', ...poll].sort());
+  const before = calls.length;
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => document.querySelector('.host-strip').textContent.includes('20%'), 'next overview poll');
+  assert.deepEqual(calls.slice(before).map(call => call.url).sort(), poll.sort());
+  assert.ok(![...intervals.values()].some(timer => timer.ms === 2_000), 'no traffic polling for device strips');
+});
+
+test('mobile strips omit meters while loading, without credentials or after a failed refresh', async t => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { document, calls, intervals, failNextDashboard } = fixture(t, '#/', {
+    viewportWidth: 390, mirrorDesktopToMobile: true,
+    initialServices: [testServices[0], nasService, { ...routerService, has_credential: false,
+      probe: { status: 'offline', latency_ms: 0, checked_at: '2026-12-09T10:00:00Z' } }],
+    extraFNOS: () => promise,
+  });
+  const metrics = type => document.querySelector(`[data-adapter=${type}] .device-strip-metrics`);
+  await until(() => metrics('pve')?.querySelector('[role=meter]'), 'initial PVE snapshot');
+  assert.equal(metrics('fnos').textContent, '正在读取设备…');
+  assert.equal(metrics('ros').textContent, '尚未配置凭证');
+  assert.equal(document.querySelector('[data-adapter=ros] .probe-state.offline').textContent, '离线');
+  assert.equal(document.querySelectorAll('.core-card [role=meter]').length, 3);
+  resolve({ data: { ...nasDashboard, warnings: { storage: '无法读取存储池' } } });
+  await until(() => metrics('fnos').textContent.includes('存储—'), 'unavailable pool usage');
+  assert.equal(metrics('fnos').querySelectorAll('[role=meter]').length, 2);
+  failNextDashboard();
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => metrics('pve').textContent === '设备状态不可用', 'stale PVE metrics replaced');
+  assert.equal(metrics('pve').querySelector('[role=meter]'), null);
+  assert.equal(document.querySelector('[data-adapter=pve] .probe-state.warn').textContent, '异常');
+  assert.ok(!calls.some(call => call.url.includes('/ros/')));
+});
+
+test('mobile device strips separate service editing, layout controls and opening the selected console', async t => {
+  const { document, window, widgetLayout } = fixture(t, '#/', { viewportWidth: 390, mirrorDesktopToMobile: true });
+  const grid = () => document.querySelector('.service-grid');
+  await until(() => grid()?.querySelector('.device-strip-head'), 'device strip ready');
+  button(grid().firstElementChild, '编辑').click();
+  await until(() => document.querySelector('.service-modal input[required]')?.value === '第一台', 'first service editor');
+  assert.equal(window.location.hash, '#/');
+  button(document.querySelector('.service-modal'), '关闭').click();
+  await until(() => !document.querySelector('dialog[open]'), 'service editor closed');
+  button(document, '调整布局').click();
+  await until(() => grid().querySelector('.widget-tools'), 'layout tools replace navigation');
+  assert.equal(grid().querySelector('.device-open, .card-edit'), null);
+  assert.ok(button(grid(), '编辑：第一台'));
+  button(grid(), '移动 第一台').click();
+  await until(() => button(grid(), '移动 第一台').getAttribute('aria-pressed') === 'true', 'selected strip');
+  button(grid(), '移动 第二台').click();
+  await until(() => grid().firstElementChild.id === 'service-card-pve-2', 'reordered strips');
+  button(grid(), '移出首页：第一台').click();
+  await until(() => grid().children.length === 1, 'first service removed from mobile only');
+  assert.deepEqual(widgetLayout().mobile_widgets.map(widget => widget.service_id), ['pve-2']);
+  assert.equal(widgetLayout().widgets.length, 2);
+  button(document, '完成布局').click();
+  await until(() => grid().querySelector('.device-open'), 'navigation restored');
+  button(grid(), 'PVE 控制').click();
+  await until(() => window.location.hash === '#/pve/pve-2' && document.querySelector('.node-controls'), 'PVE console opens');
 });
 
 test('device Web UI uses safe primary links and only strips the RouterOS API suffix from local paths', async t => {

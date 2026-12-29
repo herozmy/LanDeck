@@ -74,7 +74,10 @@ function resolveService(widget: OverviewWidget, services: Service[], defaultPVE?
     : isPVE(widget.kind) ? defaultPVE : undefined;
 }
 
-export type Feed = { guests?: DashboardData['guests']; node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string; updatedAt?: number };
+export type Feed = {
+  clusterHost?: Pick<DashboardData['host'], 'cpu' | 'memory'>; guests?: DashboardData['guests'];
+  node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; audit?: Audit[]; error?: string; updatedAt?: number;
+};
 type Source = [type: 'cluster' | 'node' | 'audit' | 'fnos' | 'ros', id: string, node?: string];
 const sourceKey = (source: Source) => JSON.stringify(source);
 
@@ -153,7 +156,14 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
             if (!online.length) publish(key, { error: 'PVE 没有在线节点' });
             else {
               const snapshots = await Promise.all(online.map(dashboardFor));
-              publish(key, { guests: snapshots.flatMap(snapshot => snapshot.guests) });
+              let cpu = 0;
+              const memory = { used: 0, total: 0 };
+              for (const { host } of snapshots) {
+                cpu += host.cpu;
+                memory.used += host.memory.used;
+                memory.total += host.memory.total;
+              }
+              publish(key, { clusterHost: { cpu: cpu / snapshots.length, memory }, guests: snapshots.flatMap(snapshot => snapshot.guests) });
             }
             return;
           }

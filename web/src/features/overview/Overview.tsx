@@ -5,7 +5,8 @@ import { Icon } from '../../shared/Icon';
 import { serviceLinks, webURL } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
 import { useReorder } from '../../shared/hooks/useReorder';
-import { runningContainers } from '../fnos/data';
+import { poolUsage, runningContainers } from '../fnos/data';
+import { rosUsage } from '../ros/data';
 import { type Feed, useWidgetFeeds, WidgetCard, WidgetEditor, WidgetPicker } from './OverviewWidgets';
 
 const bytes = (value: number, unit: number) => (value / unit).toFixed(1).replace(/\.0$/, '');
@@ -16,15 +17,16 @@ function usageText(usage?: Usage) {
   return bytes(usage.used, unit) + ' / ' + bytes(usage.total, unit) + ' ' + label;
 }
 
+function metric(label: string, value: string, ratio?: number, detail?: string, tone?: 'usage' | 'health') {
+  return <div className="host-metric" title={detail || value}>
+    <span>{label}</span><strong>{value}</strong>
+    {ratio !== undefined && <Meter value={ratio} label={label} tone={tone} />}
+  </div>;
+}
+
 export function SystemOverview({ system, error }: { system?: SystemInfo; error: string }) {
   const cpu = system?.cpu_usage;
   const info = [system?.hostname, system?.ip, system?.uptime_seconds != null && '运行 ' + uptime(system.uptime_seconds)].filter(Boolean).join(' · ');
-  function metric(label: string, value: string, ratio?: number, detail?: string) {
-    return <div className="host-metric" title={detail || value}>
-      <span>{label}</span><strong>{value}</strong>
-      {ratio !== undefined && <Meter value={ratio} label={label} />}
-    </div>;
-  }
   const { memory, disk } = system ?? {};
   return <section className="system-panel" id="host-metrics" aria-label="LanDeck 宿主机">
     {error && <p className="status-note error" role="status">本机信息刷新失败 · {error}</p>}
@@ -73,8 +75,48 @@ function deviceKPI(service: Service, feed?: Feed) {
   return '正在读取设备…';
 }
 
-function ServiceCard({ widget, service, feed, edit, open, controls, sortProps }: {
-  widget: OverviewWidget; service: Service; feed?: Feed; edit: () => void; open: () => void;
+function percentMetric(label: string, ratio?: number | null) {
+  return ratio != null && Number.isFinite(ratio) ? metric(label, Math.round(ratio * 100) + '%', ratio) : metric(label, '—');
+}
+
+function runningMetric(label: string, running: number, total: number) {
+  return metric(label, running + ' / ' + total, total ? running / total : undefined, undefined, 'health');
+}
+
+function deviceMetrics(service: Service, feed?: Feed) {
+  if (!service.has_credential || !feed || feed.error) return <p role="status">{deviceKPI(service, feed)}</p>;
+  const { clusterHost, guests, nas, router } = feed;
+  if (clusterHost && guests) {
+    const { cpu, memory } = clusterHost;
+    return <>
+      {percentMetric('CPU', cpu)}
+      {percentMetric('内存', memory.total ? memory.used / memory.total : undefined)}
+      {runningMetric('实例', guests.filter(guest => guest.status === 'running').length, guests.length)}
+    </>;
+  }
+  if (nas) {
+    const storage = nas.warnings?.storage ? undefined : poolUsage(nas);
+    return <>
+      {percentMetric('CPU', nas.warnings?.cpu ? undefined : nas.host.cpu_usage)}
+      {metric('存储', usageText(storage), storage?.total ? storage.used / storage.total : undefined)}
+      {nas.warnings?.docker ? metric('容器', '—') : runningMetric('容器', runningContainers(nas), nas.containers.length)}
+    </>;
+  }
+  if (router) {
+    const { resource } = router.system;
+    const memory = rosUsage(resource, 'total-memory', 'free-memory');
+    const cpu = resource['cpu-load'];
+    return <>
+      {percentMetric('CPU', cpu ? Number(cpu) / 100 : undefined)}
+      {percentMetric('内存', memory && memory.used / memory.total)}
+      {router.warnings.includes('无法读取 /interface') ? metric('接口', '—')
+        : runningMetric('接口', router.interfaces.filter(row => row.running === 'true').length, router.interfaces.length)}
+    </>;
+  }
+}
+
+function ServiceCard({ widget, mobile, service, feed, edit, open, controls, sortProps }: {
+  widget: OverviewWidget; mobile: boolean; service: Service; feed?: Feed; edit: () => void; open: () => void;
   controls?: ReactNode; sortProps?: React.ComponentProps<'article'>;
 }) {
   const type = service.adapter_type;
@@ -109,6 +151,23 @@ function ServiceCard({ widget, service, feed, edit, open, controls, sortProps }:
   }
   const label = type === 'fnos' ? 'NAS 控制' : devices[type] + ' 控制';
   const address = webURL(service.url);
+  const host = <span className="mono service-url" title={service.url}>{address ? new URL(address).host : service.url}</span>;
+  const opener = !controls && <button className="device-open" aria-label={label} title={service.description || label} onClick={open}>
+    {!mobile && <ProbeHistory service={service} />}
+  </button>;
+  if (mobile) return <article className="service-card core-card" data-adapter={type} {...props}>
+    {controls}
+    <div className="device-strip-head">
+      <Icon name={type} size={14} />
+      <h3 title={widget.title}>{widget.title}</h3>
+      {host}
+      {feed?.error && probe?.status !== 'offline'
+        ? <span className="probe-state warn"><span className="dot" />异常</span> : status}
+    </div>
+    <div className="device-strip-metrics">{deviceMetrics(service, feed)}</div>
+    {opener}
+    {editor}
+  </article>;
   return <article className="service-card core-card" data-adapter={type} {...props}>
     {controls}
     <div className="device-head">
@@ -118,12 +177,10 @@ function ServiceCard({ widget, service, feed, edit, open, controls, sortProps }:
     </div>
     <p className="service-kpi">{deviceKPI(service, feed)}</p>
     <div className="device-foot">
-      <span className="mono service-url" title={service.url}>{address ? new URL(address).host : service.url}</span>
+      {host}
       <Icon name="arrow" size={17} />
     </div>
-    {!controls && <button className="device-open" aria-label={label} title={service.description || label} onClick={open}>
-      <ProbeHistory service={service} />
-    </button>}
+    {opener}
     {editor}
   </article>;
 }
@@ -312,7 +369,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
     </div>;
     if (widget.kind === 'service_card') {
       const service = byID.get(widget.service_id!)!;
-      return <ServiceCard key={id} widget={widget} service={service} feed={readWidget(widget).feed}
+      return <ServiceCard key={id} widget={widget} mobile={mobile} service={service} feed={readWidget(widget).feed}
         edit={() => edit(service)} open={() => openDevice(service)} sortProps={sortProps} controls={tools} />;
     }
     return <WidgetCard key={id} widget={widget} mobile={mobile} {...readWidget(widget)} services={services} system={system} systemError={systemError}
