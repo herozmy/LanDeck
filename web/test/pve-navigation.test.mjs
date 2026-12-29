@@ -302,7 +302,8 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.deepEqual(calls.filter(c => c.url === '/api/health').map(c => c.method), ['GET']);
   assert.equal(settings.querySelector('h2').textContent, '设置');
   assert.deepEqual([...settings.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
-    ['常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']);
+    ['常规与排序', '操作日志', 'Telegram 通知', '备份与迁移', '版本与更新']);
+  assert.equal(settings.querySelector('.settings-update'), null);
   assert.equal(button(settings, '常规与排序').getAttribute('aria-selected'), 'true');
   assert.equal(settings.querySelectorAll('.service-order li').length, 2);
   button(settings, '浅色').click();
@@ -367,7 +368,7 @@ for (const viewportWidth of [1024, 390]) {
     assert.equal(nav.getAttribute('aria-label'), '设置分类');
     assert.equal(nav.getAttribute('aria-orientation'), viewportWidth < 768 ? 'horizontal' : 'vertical');
     let visitedAudit = false;
-    for (const label of ['常规与排序', 'Telegram 通知', '备份与迁移', '常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']) {
+    for (const label of ['常规与排序', 'Telegram 通知', '备份与迁移', '版本与更新', '常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']) {
       const tab = button(nav, label);
       tab.click();
       await until(() => tab.getAttribute('aria-selected') === 'true', label + ' selected');
@@ -391,14 +392,14 @@ for (const viewportWidth of [1024, 390]) {
     const general = button(nav, '常规与排序');
     general.focus();
     general.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
-    await until(() => button(nav, '备份与迁移').getAttribute('aria-selected') === 'true', 'End selects last tab');
-    assert.equal(document.activeElement, button(nav, '备份与迁移'));
+    await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'End selects last tab');
+    assert.equal(document.activeElement, button(nav, '版本与更新'));
     document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
     await until(() => general.getAttribute('aria-selected') === 'true', 'Home selects first tab');
     assert.equal(document.activeElement, general);
     general.dispatchEvent(new window.KeyboardEvent('keydown', { key: viewportWidth < 768 ? 'ArrowLeft' : 'ArrowUp', bubbles: true, cancelable: true }));
-    await until(() => button(nav, '备份与迁移').getAttribute('aria-selected') === 'true', 'arrow keys wrap tabs');
-    assert.equal(document.activeElement, button(nav, '备份与迁移'));
+    await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'arrow keys wrap tabs');
+    assert.equal(document.activeElement, button(nav, '版本与更新'));
     button(settings, '关闭').click();
     await until(() => !document.querySelector('dialog'), 'settings closed');
     assert.equal(document.activeElement, button(document.querySelector('.nav-actions'), '设置'));
@@ -924,6 +925,22 @@ async function fireUpdateTimer(deadlines, ms) {
   await delay(10);
 }
 
+async function openUpdate(document, entry = 'tab') {
+  const settings = await openSettings(document);
+  const tab = button(settings, '版本与更新');
+  if (entry === 'footer') {
+    await until(() => settings.querySelector('.settings-version button'), 'version button loaded');
+    settings.querySelector('.settings-version button').click();
+    assert.equal(document.activeElement, tab);
+  } else {
+    tab.click();
+  }
+  await until(() => settings.querySelector('[role=tabpanel]:not([hidden]) .settings-update'), 'update panel shown');
+  assert.equal(tab.getAttribute('aria-selected'), 'true');
+  assert.equal(settings.querySelector('.theme-switch, .service-order'), null);
+  return settings;
+}
+
 test('settings check updates on demand and show the up-to-date state', async t => {
   const { promise, resolve } = Promise.withResolvers();
   const { document, calls } = fixture(t, '#/', { extraUpdate: async () => {
@@ -931,7 +948,7 @@ test('settings check updates on demand and show the up-to-date state', async t =
     return { data: { ...availableUpdate, latest_version: '1.2.3', has_update: false } };
   } });
   t.after(resolve);
-  const settings = await openSettings(document);
+  const settings = await openUpdate(document, 'footer');
   await until(() => settings.textContent.includes('当前版本 v1.2.3'), 'current version loaded');
   assert.equal(calls.filter(call => call.url.startsWith('/api/update/')).length, 0);
   button(settings, '检查更新').click();
@@ -948,7 +965,7 @@ test('settings check updates on demand and show the up-to-date state', async t =
 test('settings show release notes as text and require a safe HTTPS release link and supported asset', async t => {
   let result = availableUpdate;
   const { document, window, calls } = fixture(t, '#/', { extraUpdate: async () => ({ data: result }) });
-  const settings = await openSettings(document);
+  const settings = await openUpdate(document);
   button(settings, '检查更新').click();
   await until(() => settings.textContent.includes('发现新版本 v1.2.4'), 'available version');
   assert.equal(settings.querySelector('.settings-update-notes').textContent, availableUpdate.notes);
@@ -993,7 +1010,7 @@ test('settings confirm updates, block dismissal and poll through old version and
     },
   });
   t.after(finishDownload);
-  const settings = await openSettings(document);
+  const settings = await openUpdate(document);
   button(settings, '检查更新').click();
   await until(() => settings.textContent.includes('发现新版本'), 'update found');
   button(settings, '立即更新').click();
@@ -1005,8 +1022,9 @@ test('settings confirm updates, block dismissal and poll through old version and
     assert.ok(button(settings, '关闭').disabled);
     for (const tab of settings.querySelectorAll('[role=tab]')) { assert.ok(tab.disabled); tab.click(); }
     button(settings, '操作日志').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-    assert.equal(button(settings, '常规与排序').getAttribute('aria-selected'), 'true');
-    assert.ok(button(settings, '编辑 第一台').disabled);
+    assert.equal(button(settings, '版本与更新').getAttribute('aria-selected'), 'true');
+    assert.ok(button(settings, 'LanDeck v1.2.3').disabled);
+    assert.equal(settings.querySelector('.service-order'), null);
     const event = new window.Event('cancel', { cancelable: true });
     settings.dispatchEvent(event);
     assert.ok(event.defaultPrevented);
@@ -1051,7 +1069,7 @@ test('settings show hot-update image identity and confirm rollback until the ima
       return { data: { ok: true, version: '1.2.3', restarting: true } };
     },
   });
-  const settings = await openSettings(document);
+  const settings = await openUpdate(document, 'footer');
   await until(() => settings.textContent.includes('热更新（镜像 v1.2.3）'), 'image version displayed');
   assert.equal(settings.querySelector('.settings-version').textContent, 'LanDeck v1.2.4 · 热更新');
   button(settings, '恢复镜像版本').click();
@@ -1073,7 +1091,7 @@ for (const failure of ['check', 'apply', 'timeout']) {
       if (url.endsWith('/' + failure)) return { data: { error: '更新暂不可用' }, status: 502 };
       return { data: url.endsWith('/check') ? availableUpdate : { ok: true, version: '1.2.4', restarting: true } };
     } });
-    const settings = await openSettings(document);
+    const settings = await openUpdate(document);
     button(settings, '检查更新').click();
     if (failure !== 'check') {
       await until(() => settings.textContent.includes('发现新版本'), 'update found');
@@ -1098,7 +1116,7 @@ test('closing settings aborts an outstanding update check', async t => {
   const { promise, resolve } = Promise.withResolvers();
   t.after(resolve);
   const { document, calls } = fixture(t, '#/', { extraUpdate: async () => { await promise; return { data: availableUpdate }; } });
-  const settings = await openSettings(document);
+  const settings = await openUpdate(document);
   button(settings, '检查更新').click();
   await until(() => calls.some(call => call.url === '/api/update/check'), 'check pending');
   const check = calls.find(call => call.url === '/api/update/check');
@@ -3816,6 +3834,7 @@ for (const importFailure of ['', '导入暂不可用']) {
     await until(() => settings.querySelector('.backup-preview'), 'backup preview loaded');
     const assertProtected = () => {
       assert.ok(button(settings, '关闭').disabled);
+      assert.ok(button(settings, 'LanDeck v1.2.3').disabled);
       assert.ok(button(settings, settings.querySelector('.success') ? '完成' : '取消').disabled);
       for (const tab of settings.querySelectorAll('[role=tab]')) {
         assert.ok(tab.disabled);

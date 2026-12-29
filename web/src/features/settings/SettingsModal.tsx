@@ -8,13 +8,14 @@ import { webURL } from '../../shared/links';
 import { ConfigBackupPanel } from '../backup';
 import { TelegramNotifyPanel } from '../notify';
 
-export type SettingsPage = 'general' | 'audit' | 'notify' | 'backup';
+export type SettingsPage = 'general' | 'audit' | 'notify' | 'backup' | 'update';
 
 const tabs = [
   { id: 'general', label: '常规与排序', icon: 'settings' },
   { id: 'audit', label: '操作日志', icon: 'history' },
   { id: 'notify', label: 'Telegram 通知', icon: 'send' },
   { id: 'backup', label: '备份与迁移', icon: 'backup' },
+  { id: 'update', label: '版本与更新', icon: 'refresh' },
 ] as const;
 
 export function SettingsModal({ version, imageVersion, hotUpdated = false, dark, setTheme, services, saving, error, reorder, edit, close, mobile,
@@ -171,6 +172,23 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
               <button aria-pressed={!dark} onClick={() => setTheme('light')}>浅色</button>
             </div>
           </div>
+          <section className="service-order" aria-label="服务排序">
+            <h3><Icon name="sort" />服务排序</h3>
+            {!services.length ? <p>暂无服务，添加服务后可在此调整排序。</p> : <>
+              <p id={hint} aria-live="polite">{saving ? '正在保存排序…' : sort.picked ? '选择要移动到的位置' : '拖动手柄或依次点选两项。首页布局单独保存。'}</p>
+              {error && <p className="status-note error" role="alert">{error}</p>}
+              <ul ref={sort.container}>{services.map(service => {
+                const status = serviceStatus(service);
+                return <li key={service.id} data-service-id={service.id} {...sort.item(service.id)}>
+                  <button className="drag-handle" aria-describedby={hint} aria-label={'移动 ' + service.name} {...sort.handle(service.id)}>⋮⋮</button>
+                  <span className={status.className} title={status.label}><span className="dot" /></span>
+                  <span className="order-name">{service.name}</span>
+                  <button className="icon-action" aria-label={'编辑 ' + service.name} disabled={saving || busy} onClick={() => edit(service)}><Icon name="edit" size={16} /></button>
+                </li>;
+              })}</ul>
+            </>}
+          </section>
+        </div> : tab.id === 'update' ? <div className="modal-body">
           <section className="settings-update" aria-labelledby={id + '-update-title'} aria-busy={stage === 'download' || stage === 'restart'}>
             <h3 id={id + '-update-title'}>版本与更新</h3>
             <p>当前版本 {currentVersion ? 'v' + currentVersion.replace(/^v/, '') : '读取中…'}
@@ -202,22 +220,6 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
               {stage === 'download' ? '正在下载并校验…' : stage === 'restart' ? '正在重启服务…' : '版本切换成功，正在刷新页面…'}</p>}
             {updateError && <p className="status-note error" role="alert">{updateError}</p>}
           </section>
-          <section className="service-order" aria-label="服务排序">
-            <h3><Icon name="sort" />服务排序</h3>
-            {!services.length ? <p>暂无服务，添加服务后可在此调整排序。</p> : <>
-              <p id={hint} aria-live="polite">{saving ? '正在保存排序…' : sort.picked ? '选择要移动到的位置' : '拖动手柄或依次点选两项。首页布局单独保存。'}</p>
-              {error && <p className="status-note error" role="alert">{error}</p>}
-              <ul ref={sort.container}>{services.map(service => {
-                const status = serviceStatus(service);
-                return <li key={service.id} data-service-id={service.id} {...sort.item(service.id)}>
-                  <button className="drag-handle" aria-describedby={hint} aria-label={'移动 ' + service.name} {...sort.handle(service.id)}>⋮⋮</button>
-                  <span className={status.className} title={status.label}><span className="dot" /></span>
-                  <span className="order-name">{service.name}</span>
-                  <button className="icon-action" aria-label={'编辑 ' + service.name} disabled={saving || busy} onClick={() => edit(service)}><Icon name="edit" size={16} /></button>
-                </li>;
-              })}</ul>
-            </>}
-          </section>
         </div> : tab.id === 'audit' ? <div className="modal-body">
           {auditLoading && <p className="note-right" role="status">正在读取日志…</p>}
           {auditError && <p className="status-note error" role="alert">日志读取失败 · {auditError}</p>}
@@ -225,7 +227,12 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
         </div> : tab.id === 'notify' ? <TelegramNotifyPanel />
           : <ConfigBackupPanel close={dismiss} onImported={onImported} blocked={blocked} onBusyChange={setBackupBusy} />)}
       </section>)}
-      {version && <footer className="settings-version">LanDeck v{version}{isHotUpdated && ' · 热更新'}</footer>}
+      {version && <footer className="settings-version">
+        <button type="button" disabled={busy} onClick={() => {
+          changeTab('update');
+          document.getElementById(id + '-tab-update')?.focus();
+        }}>LanDeck v{version}{isHotUpdated && ' · 热更新'}</button>
+      </footer>}
     </div>
   </Modal>;
 }
