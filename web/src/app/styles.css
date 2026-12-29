@@ -261,6 +261,8 @@ td.mono { white-space: nowrap; }
   .service-card:not(:hover,:focus-within):has(a, .device-open) .card-edit { opacity: 0; pointer-events: none; }
 }
 .system-panel { margin-top: 26px; border-top: 1px solid var(--border); padding-top: 16px; }
+.home-shell .system-panel { margin: 0 0 16px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--glass); backdrop-filter: blur(16px); }
 .host-strip, .host-name, .host-metric { display: flex; align-items: center; color: var(--text-3); gap: 8px; min-width: 0; font-size: 12px; }
 .host-strip { gap: clamp(14px, 2vw, 32px); }
 .host-name { margin-inline-end: auto; }
@@ -835,9 +837,10 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   .core-card .card-edit { right: 36px; }
   .core-card .service-url { max-width: calc(100% - 64px); }
   .system-panel { margin-top: 18px; padding-top: 12px; }
-  .host-strip { display: grid; grid-template-columns: .7fr 1fr 1fr; align-items: start; gap: 12px 10px; }
+  .home-shell .system-panel { margin: 0 0 12px; padding: 8px 12px; }
+  .host-strip { display: grid; grid-template-columns: .7fr 1fr 1fr; align-items: start; gap: 6px 8px; }
   .host-name { grid-column: 1 / -1; }
-  .host-metric { display: grid; gap: 4px; font-size: 11px; overflow-wrap: anywhere; }
+  .host-metric { display: grid; gap: 2px; font-size: 11px; overflow-wrap: anywhere; }
   .host-metric .bar-bg { width: 100%; grid-row: 2; }
   .theme-switch button { min-height: 34px; }
 }

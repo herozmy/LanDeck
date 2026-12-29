@@ -340,6 +340,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
           <Icon name={layout ? 'check' : 'layout'} size={16} /></button>
       </div>
     </header>
+    <SystemOverview system={system} error={systemError} />
     {(dialog === 'alerts' || dialog === 'locks') && <Modal small title={dialog === 'alerts' ? '待处理' : '核心锁定'} close={() => setDialog(undefined)}>
       <div className="modal-body summary-details">
         {[...(dialog === 'alerts' ? alerts : locks)].map(([key, item]) => <button key={key} onClick={() => {

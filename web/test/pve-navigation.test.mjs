@@ -180,6 +180,13 @@ function button(scope, text) {
   return result;
 }
 
+function assertHostPanelAfter(element) {
+  const document = element.ownerDocument;
+  assert.equal(document.querySelectorAll('.system-panel').length, 1);
+  assert.equal(document.querySelectorAll('#host-metrics').length, 1);
+  assert.ok(element.nextElementSibling?.matches('#host-metrics.system-panel'));
+}
+
 async function openSettings(document) {
   button(document.querySelector('.nav-actions'), '设置').click();
   await until(() => document.querySelector('.settings-modal[open]'), 'settings opened');
@@ -226,8 +233,9 @@ async function fastTick(app) {
 }
 
 test('overview lists services in order, keeps system polling and opens audit from settings', async t => {
+  const { promise: holdCatalog, resolve: releaseCatalog } = Promise.withResolvers();
   const app = fixture(t, '#/', {
-    viewportWidth: 390, mirrorDesktopToMobile: true,
+    holdCatalog, viewportWidth: 390, mirrorDesktopToMobile: true,
     auditEntries: [
       { id: 'audit-1', time: '2026-12-09T10:00:00Z', service_name: '第一台', action: 'lock', result: '已开启核心锁定' },
       { id: 'audit-2', time: '2026-12-09T09:00:00Z', service_name: '第二台', source: 'telegram', action: 'reboot', result: 'PVE 已受理' },
@@ -235,11 +243,15 @@ test('overview lists services in order, keeps system polling and opens audit fro
   });
   const { window, document, intervals, calls } = app;
   const system = () => document.querySelector('.system-panel');
+  await until(() => document.querySelector('main [role=status]'), 'overview loading');
+  assertHostPanelAfter(document.querySelector('main [role=status]'));
+  releaseCatalog();
   await until(() => system()?.textContent.includes('10%') && document.querySelectorAll('.service-card').length === 2,
     'system information and all services loaded');
   const shell = document.querySelector('.home-shell');
-  assert.equal(system(), document.querySelector('main').lastElementChild);
   assert.equal(shell.querySelectorAll('.overview-summary').length, 1);
+  assertHostPanelAfter(shell.querySelector('.overview-summary'));
+  assert.ok(shell.querySelector('.system-panel ~ .service-grid'));
   assert.ok(!document.querySelector('.health-bar, .system-freshness, .freshness, .stats'));
   assert.doesNotMatch(document.body.textContent, /服务巡检|更新于/);
   assert.equal(shell.querySelector('.health-pill').textContent, '全部正常');
@@ -432,6 +444,7 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   const { document, window } = fixture(t, '#/', { initialServices: [], viewportWidth: 768 });
   await until(() => document.querySelector('.welcome'), 'empty catalog loaded');
   const welcome = document.querySelector('.welcome');
+  assertHostPanelAfter(welcome);
   assert.equal(welcome.querySelector('h1').textContent, '欢迎使用 LanDeck');
   assert.equal(welcome.querySelector('h2').textContent, '快速接入');
   assert.equal(document.querySelector('.home-empty, .service-options'), null);
@@ -472,6 +485,12 @@ test('setup remains available when the empty catalog cannot load its widget layo
   assert.match(document.querySelector('main [role=alert]').textContent, /布局暂不可用/);
   assert.ok(button(document, '接入 Proxmox VE'));
   assert.equal(document.querySelector('.home-empty'), null);
+});
+
+test('host metrics stay below the error when services have no loaded layout', async t => {
+  const { document } = fixture(t, '#/', { widgetFailure: '布局暂不可用' });
+  await until(() => document.querySelector('main [role=alert]'), 'layout failed');
+  assertHostPanelAfter(document.querySelector('main [role=alert]'));
 });
 
 test('device routes distinguish an unconfigured adapter from an unknown instance', async t => {
@@ -771,6 +790,7 @@ test('homepage layout saves columns, native and touch drag order, and unpins wit
   assert.deepEqual(cards(), ['service-card-pve-2', 'service-card-pve-1']);
   button(toolbar(), '调整布局').click();
   await until(() => document.querySelector('.home-shell .layout-columns'), 'layout controls revealed');
+  assert.ok(document.querySelector('.system-panel ~ .layout-bar ~ .service-grid'));
   const columns = document.querySelector('.layout-columns');
   assert.deepEqual([...columns.querySelectorAll('button')].map(item => item.textContent), ['2 列', '3 列', '自动']);
   for (const value of ['2', '3', 'auto', '3']) {

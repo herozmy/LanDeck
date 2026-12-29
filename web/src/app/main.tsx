@@ -358,6 +358,7 @@ function App() {
     finally { setRemoving(false); }
   }
 
+  const overviewReady = loaded && (!services.length || !!widgets);
   const themeLabel = dark ? '切换为浅色主题' : '切换为深色主题';
   const paletteItems: PaletteItem[] = [
     ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary ||
@@ -385,13 +386,13 @@ function App() {
       {overview ? <>
         {error && <p role="alert" className="status-note error mb-3">{error}</p>}
         {widgetLoadError && <p role="alert" className="status-note error mb-3">{widgetLoadError}</p>}
-        {loaded && (!services.length || widgets) ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
+        {overviewReady ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
           add={add} openBackup={() => openSettings('backup')} layout={layout} setLayout={setLayout} probing={probing} runProbes={runProbes}
           widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
           edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} />
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
-        <SystemOverview system={system} error={systemError} />
+        {(!overviewReady || !services.length) && <SystemOverview system={system} error={systemError} />}
       </> : view === 'ros' && current ?
         <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
       : view === 'fnos' && current ?
