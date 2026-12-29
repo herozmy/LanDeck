@@ -11,10 +11,10 @@ import { TelegramNotifyPanel } from '../notify';
 export type SettingsPage = 'general' | 'audit' | 'notify' | 'backup' | 'update';
 
 const tabs = [
-  { id: 'general', label: '常规与排序', icon: 'settings' },
-  { id: 'audit', label: '操作日志', icon: 'history' },
-  { id: 'notify', label: 'Telegram 通知', icon: 'send' },
-  { id: 'backup', label: '备份与迁移', icon: 'backup' },
+  { id: 'general', label: '常规与排序', icon: 'settings', subtitle: '深浅色外观 · 服务排序' },
+  { id: 'audit', label: '操作日志', icon: 'history', subtitle: '查看 LanDeck 与设备操作记录' },
+  { id: 'notify', label: 'Telegram 通知', icon: 'send', subtitle: '故障提醒与 Bot 双向命令' },
+  { id: 'backup', label: '备份与迁移', icon: 'backup', subtitle: '导出脱敏 JSON / 导入配置' },
   { id: 'update', label: '版本与更新', icon: 'refresh' },
 ] as const;
 
@@ -27,6 +27,9 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
   onImported: () => Promise<void>; blocked: string;
   onBusyChange: (busy: boolean) => void;
 }) {
+  const [mobileList, setMobileList] = useState(activeTab === 'general');
+  const showList = mobile && mobileList;
+  const active = tabs.find(tab => tab.id === activeTab)!;
   const [backupBusy, setBackupBusy] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo>();
   const [checking, setChecking] = useState(false);
@@ -39,6 +42,8 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
   const busy = backupBusy || stage !== '';
   const currentVersion = update?.current_version ?? version;
   const isHotUpdated = update?.hot_updated ?? hotUpdated;
+  const versionLabel = currentVersion ? '当前 v' + currentVersion.replace(/^v/, '') : '读取中…';
+  const updateLabel = update?.has_update ? '发现新版本 v' + update.latest_version.replace(/^v/, '') : versionLabel;
   const currentImage = update?.image_version ?? imageVersion;
   const releaseURL = webURL(update?.release_url ?? '');
   const id = useId();
@@ -48,6 +53,7 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
   useLayoutEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
   useEffect(() => () => { checkRequest.current?.abort(); updateRequest.current?.abort(); }, []);
   useEffect(() => { setConfirm(undefined); }, [activeTab]);
+  useEffect(() => { if (!mobile) setMobileList(activeTab === 'general'); }, [mobile, activeTab]);
 
   useEffect(() => {
     if (!restartTarget) return;
@@ -141,29 +147,45 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
   }
 
   function changeTab(tab: SettingsPage) {
-    if (busy || tab === activeTab) return;
+    if (busy || (!showList && tab === activeTab)) return;
+    if (mobile) setMobileList(false);
     sort.reset();
     onTabChange(tab);
   }
-  return <Modal className="settings-modal" title="设置" close={dismiss} closeDisabled={busy}>
-    <div className="settings-shell">
-      <nav className="settings-nav" role="tablist" aria-label="设置分类" aria-orientation={mobile ? 'horizontal' : 'vertical'}>
+  const back = mobile && !showList && <button type="button" className="settings-back" aria-label="返回设置列表"
+    autoFocus disabled={busy} onClick={() => { sort.reset(); setConfirm(undefined); setMobileList(true); }}>
+    <Icon name="right" />设置
+  </button>;
+  return <Modal className="settings-modal" title={mobile && !showList ? active.label : '设置'} leading={back} close={dismiss} closeDisabled={busy}>
+    <div className={showList ? 'settings-shell settings-ios-list' : 'settings-shell'}>
+      {showList && <nav aria-label="设置分类">
+        {[tabs.slice(0, 3), tabs.slice(3)].map(group => <div className="settings-ios-group" key={group[0].id}>
+          {group.map(tab => <button key={tab.id} type="button" className="settings-ios-row" disabled={busy}
+            autoFocus={tab.id === activeTab} aria-label={tab.label} aria-describedby={id + '-hint-' + tab.id} onClick={() => changeTab(tab.id)}>
+            <span className={'settings-ios-icon ' + tab.id}><Icon name={tab.icon} /></span>
+            <span className="settings-ios-label">{tab.label}
+              <small id={id + '-hint-' + tab.id}>{tab.id === 'update' ? updateLabel + (isHotUpdated ? ' · 热更新' : '') : tab.subtitle}</small>
+            </span>
+            {tab.id === 'update' && update?.has_update && <span className="dot" aria-hidden="true" />}
+            <Icon name="right" size={16} />
+          </button>)}
+        </div>)}
+      </nav>}
+      {!mobile && <nav className="settings-nav" role="tablist" aria-label="设置分类" aria-orientation="vertical">
         {tabs.map((tab, index) => <button key={tab.id} type="button" role="tab" id={id + '-tab-' + tab.id}
           aria-selected={activeTab === tab.id} aria-controls={id + '-panel-' + tab.id} tabIndex={activeTab === tab.id ? 0 : -1}
           disabled={busy} onClick={() => changeTab(tab.id)} onKeyDown={event => {
             if (busy) return;
-            const previous = mobile ? 'ArrowLeft' : 'ArrowUp';
-            const next = mobile ? 'ArrowRight' : 'ArrowDown';
             const destination = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : event.key === next ? (index + 1) % tabs.length : event.key === previous ? (index + tabs.length - 1) % tabs.length : -1;
+              : event.key === 'ArrowDown' ? (index + 1) % tabs.length : event.key === 'ArrowUp' ? (index + tabs.length - 1) % tabs.length : -1;
             if (destination < 0) return;
             event.preventDefault();
             changeTab(tabs[destination].id);
             document.getElementById(id + '-tab-' + tabs[destination].id)?.focus();
           }}><Icon name={tab.icon} size={17} />{tab.label}</button>)}
-      </nav>
-      {tabs.map(tab => <section key={tab.id} className="settings-pane" role="tabpanel" id={id + '-panel-' + tab.id}
-        aria-labelledby={id + '-tab-' + tab.id} hidden={activeTab !== tab.id} tabIndex={0}>
+      </nav>}
+      {!showList && (mobile ? [active] : tabs).map(tab => <section key={tab.id} className="settings-pane" id={id + '-panel-' + tab.id}
+        role={mobile ? undefined : 'tabpanel'} aria-labelledby={mobile ? undefined : id + '-tab-' + tab.id} hidden={activeTab !== tab.id} tabIndex={0}>
         {activeTab === tab.id && (tab.id === 'general' ? <div className="modal-body">
           <div className="settings-row">
             <Icon name={dark ? 'moon' : 'sun'} />外观主题
@@ -227,11 +249,11 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
         </div> : tab.id === 'notify' ? <TelegramNotifyPanel />
           : <ConfigBackupPanel close={dismiss} onImported={onImported} blocked={blocked} onBusyChange={setBackupBusy} />)}
       </section>)}
-      {version && <footer className="settings-version">
+      {version && (!mobile || showList) && <footer className="settings-version">
         <button type="button" disabled={busy} onClick={() => {
           changeTab('update');
           document.getElementById(id + '-tab-update')?.focus();
-        }}>LanDeck v{version}{isHotUpdated && ' · 热更新'}</button>
+        }}>LanDeck v{version.replace(/^v/, '')}{!mobile && isHotUpdated && ' · 热更新'}</button>
       </footer>}
     </div>
   </Modal>;

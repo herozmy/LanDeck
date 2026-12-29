@@ -213,7 +213,8 @@ async function openSettings(document) {
 
 async function openSorting(document) {
   const settings = await openSettings(document);
-  await until(() => settings.querySelector('.service-order'), 'service order displayed directly');
+  if (settings.querySelector('.settings-ios-list')) button(settings, '常规与排序').click();
+  await until(() => settings.querySelector('.service-order'), 'service order displayed');
   return settings;
 }
 
@@ -301,10 +302,11 @@ test('overview lists services in order, keeps system polling and opens audit fro
   await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'settings show the server version');
   assert.deepEqual(calls.filter(c => c.url === '/api/health').map(c => c.method), ['GET']);
   assert.equal(settings.querySelector('h2').textContent, '设置');
-  assert.deepEqual([...settings.querySelectorAll('[role=tab]')].map(tab => tab.textContent),
+  assert.deepEqual([...settings.querySelectorAll('.settings-ios-row')].map(row => row.getAttribute('aria-label')),
     ['常规与排序', '操作日志', 'Telegram 通知', '备份与迁移', '版本与更新']);
   assert.equal(settings.querySelector('.settings-update'), null);
-  assert.equal(button(settings, '常规与排序').getAttribute('aria-selected'), 'true');
+  button(settings, '常规与排序').click();
+  await until(() => settings.querySelector('.service-order'), 'general settings opened');
   assert.equal(settings.querySelectorAll('.service-order li').length, 2);
   button(settings, '浅色').click();
   await until(() => !document.documentElement.classList.contains('dark'), 'light theme enabled');
@@ -317,14 +319,13 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.equal(polls.length, 2, 'system and shared dashboard polling');
   polls.forEach(poll => poll.callback());
   await until(() => system().textContent.includes('20%'), 'system poll refreshed the CPU KPI');
-  const audit = button(settings, '操作日志');
-  assert.equal(audit.getAttribute('role'), 'tab');
-  audit.click();
+  await backToSettings(settings);
+  button(settings, '操作日志').click();
   await until(() => document.querySelector('dialog[open] .audit-row'), 'audit fetched and displayed in a modal');
   const dialog = document.querySelector('dialog[open]');
   assert.equal(dialog, settings);
-  assert.equal(dialog.querySelector('h2').textContent, '设置');
-  assert.equal(audit.getAttribute('aria-selected'), 'true');
+  assert.equal(dialog.querySelector('h2').textContent, '操作日志');
+  assert.ok(button(dialog, '返回设置列表'));
   assert.equal(document.querySelectorAll('dialog').length, 1);
   assert.match(dialog.textContent, /第一台.*已开启核心锁定/);
   assert.match(dialog.textContent, /第二台.*重启（Telegram）.*PVE 已受理/);
@@ -358,52 +359,137 @@ async function openAudit(document) {
   return document.querySelector('dialog[open]');
 }
 
-for (const viewportWidth of [1024, 390]) {
-  test(`settings use one accessible dialog and fetch audit only on its tab at ${viewportWidth}px`, async t => {
-    const { document, window, calls } = fixture(t, '#/', { viewportWidth, mirrorDesktopToMobile: true });
-    await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
-    const settings = await openSettings(document);
-    await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
-    const nav = settings.querySelector('[role=tablist]');
-    assert.equal(nav.getAttribute('aria-label'), '设置分类');
-    assert.equal(nav.getAttribute('aria-orientation'), viewportWidth < 768 ? 'horizontal' : 'vertical');
-    let visitedAudit = false;
-    for (const label of ['常规与排序', 'Telegram 通知', '备份与迁移', '版本与更新', '常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']) {
-      const tab = button(nav, label);
-      tab.click();
-      await until(() => tab.getAttribute('aria-selected') === 'true', label + ' selected');
-      assert.equal(document.querySelector('dialog[open]'), settings, 'dialog is not remounted');
-      assert.equal(document.querySelectorAll('dialog').length, 1);
-      assert.equal(settings.querySelector('footer').textContent, 'LanDeck v1.2.3');
-      assert.equal(settings.querySelectorAll('[role=tab][aria-selected=true]').length, 1);
-      assert.equal(settings.querySelectorAll('[role=tab][tabindex="0"]').length, 1);
-      const panel = document.getElementById(tab.getAttribute('aria-controls'));
-      assert.equal(panel.getAttribute('role'), 'tabpanel');
-      assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
-      assert.equal(panel.hidden, false);
-      assert.equal(settings.querySelectorAll('[role=tabpanel]:not([hidden])').length, 1);
-      visitedAudit ||= label === '操作日志';
-      assert.deepEqual(auditURLs(calls), visitedAudit ? ['/api/audit'] : []);
+test('desktop settings use one accessible dialog and fetch audit only on its tab', async t => {
+  const { document, window, calls } = fixture(t);
+  await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
+  const settings = await openSettings(document);
+  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
+  const nav = settings.querySelector('[role=tablist]');
+  assert.equal(nav.getAttribute('aria-label'), '设置分类');
+  assert.equal(nav.getAttribute('aria-orientation'), 'vertical');
+  let visitedAudit = false;
+  for (const label of ['常规与排序', 'Telegram 通知', '备份与迁移', '版本与更新', '常规与排序', '操作日志', 'Telegram 通知', '备份与迁移']) {
+    const tab = button(nav, label);
+    tab.click();
+    await until(() => tab.getAttribute('aria-selected') === 'true', label + ' selected');
+    assert.equal(document.querySelector('dialog[open]'), settings, 'dialog is not remounted');
+    assert.equal(document.querySelectorAll('dialog').length, 1);
+    assert.equal(settings.querySelector('footer').textContent, 'LanDeck v1.2.3');
+    assert.equal(settings.querySelectorAll('[role=tab][aria-selected=true]').length, 1);
+    assert.equal(settings.querySelectorAll('[role=tab][tabindex="0"]').length, 1);
+    const panel = document.getElementById(tab.getAttribute('aria-controls'));
+    assert.equal(panel.getAttribute('role'), 'tabpanel');
+    assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
+    assert.equal(panel.hidden, false);
+    assert.equal(settings.querySelectorAll('[role=tabpanel]:not([hidden])').length, 1);
+    visitedAudit ||= label === '操作日志';
+    assert.deepEqual(auditURLs(calls), visitedAudit ? ['/api/audit'] : []);
+  }
+  assert.equal(calls.filter(call => call.url === '/api/health').length, 1, 'tab switches do not refetch the version');
+  assert.equal(document.querySelector('.notify-modal, .backup-modal'), null, 'panels do not mount nested modals');
+  button(nav, '常规与排序').click();
+  await until(() => settings.querySelector('.drag-handle'), 'sorting visible');
+  const general = button(nav, '常规与排序');
+  general.focus();
+  general.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'End selects last tab');
+  assert.equal(document.activeElement, button(nav, '版本与更新'));
+  document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  await until(() => general.getAttribute('aria-selected') === 'true', 'Home selects first tab');
+  assert.equal(document.activeElement, general);
+  general.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+  await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'arrow keys wrap tabs');
+  assert.equal(document.activeElement, button(nav, '版本与更新'));
+  button(settings, '关闭').click();
+  await until(() => !document.querySelector('dialog'), 'settings closed');
+  assert.equal(document.activeElement, button(document.querySelector('.nav-actions'), '设置'));
+});
+
+async function backToSettings(settings) {
+  button(settings, '返回设置列表').click();
+  await until(() => settings.querySelectorAll('.settings-ios-group').length === 2, 'settings groups restored');
+  assert.equal(settings.querySelector('h2').textContent, '设置');
+  assert.equal(settings.querySelector('.settings-pane, .settings-back, .settings-nav, [role=tablist]'), null);
+}
+
+test('mobile settings drill into groups, refresh audit on entry and show update status', async t => {
+  const { document, window, calls } = fixture(t, '#/', { viewportWidth: 767,
+    health: { status: 'ok', version: '1.2.3', hot_updated: true },
+    extraUpdate: () => ({ data: { ...availableUpdate, hot_updated: true } }) });
+  const settings = await openSettings(document);
+  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
+  assert.equal(settings.querySelector('.settings-nav, [role=tablist], .settings-pane, .settings-back'), null);
+  assert.deepEqual([...settings.querySelectorAll('.settings-ios-group')].map(group =>
+    [...group.querySelectorAll('button')].map(row => row.getAttribute('aria-label'))),
+    [['常规与排序', '操作日志', 'Telegram 通知'], ['备份与迁移', '版本与更新']]);
+  assert.deepEqual([...settings.querySelectorAll('.settings-ios-row small')].map(el => el.textContent),
+    ['深浅色外观 · 服务排序', '查看 LanDeck 与设备操作记录', '故障提醒与 Bot 双向命令', '导出脱敏 JSON / 导入配置', '当前 v1.2.3 · 热更新']);
+  assert.deepEqual(auditURLs(calls), []);
+  for (const [label, selector] of [['常规与排序', '.service-order'], ['Telegram 通知', '.notify-body'], ['备份与迁移', '.backup-body'],
+    ['操作日志', '.audit-head'], ['操作日志', '.audit-head'], ['版本与更新', '.settings-update']]) {
+    button(settings, label).click();
+    await until(() => settings.querySelector(selector), label + ' opens');
+    assert.equal(settings.querySelector('h2').textContent, label);
+    assert.equal(settings.querySelector('.settings-ios-group, [role=tablist], [role=tabpanel]'), null);
+    assert.equal(document.querySelector('dialog[open]'), settings);
+    if (label === '版本与更新') {
+      button(settings, '检查更新').click();
+      await until(() => settings.textContent.includes('发现新版本'), 'new version available');
     }
-    assert.equal(calls.filter(call => call.url === '/api/health').length, 1, 'tab switches do not refetch the version');
-    assert.equal(document.querySelector('.notify-modal, .backup-modal'), null, 'panels do not mount nested modals');
-    button(nav, '常规与排序').click();
-    await until(() => settings.querySelector('.drag-handle'), 'sorting visible');
-    const general = button(nav, '常规与排序');
-    general.focus();
-    general.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
-    await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'End selects last tab');
-    assert.equal(document.activeElement, button(nav, '版本与更新'));
-    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
-    await until(() => general.getAttribute('aria-selected') === 'true', 'Home selects first tab');
-    assert.equal(document.activeElement, general);
-    general.dispatchEvent(new window.KeyboardEvent('keydown', { key: viewportWidth < 768 ? 'ArrowLeft' : 'ArrowUp', bubbles: true, cancelable: true }));
-    await until(() => button(nav, '版本与更新').getAttribute('aria-selected') === 'true', 'arrow keys wrap tabs');
-    assert.equal(document.activeElement, button(nav, '版本与更新'));
+    await backToSettings(settings);
+    assert.equal(document.activeElement, button(settings, label));
+  }
+  assert.deepEqual(auditURLs(calls), ['/api/audit', '/api/audit']);
+  assert.equal(calls.filter(call => call.url === '/api/health').length, 1);
+  const update = button(settings, '版本与更新');
+  assert.ok(update.querySelector('.dot'));
+  assert.equal(update.querySelector('small').textContent, '发现新版本 v1.2.4 · 热更新');
+  button(settings, 'LanDeck v1.2.3').click();
+  await until(() => settings.querySelector('.settings-update'), 'version footer reopens update');
+  await backToSettings(settings);
+  window.innerWidth = 768;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => settings.querySelector('.settings-nav') && settings.querySelector('.settings-update'), 'desktop panes restored');
+  assert.equal(button(settings, '版本与更新').getAttribute('aria-selected'), 'true');
+  assert.equal(settings.querySelector('.settings-ios-group, .settings-back'), null);
+});
+
+test('mobile overview and command palette open audit directly with a way back to settings', async t => {
+  const { document } = fixture(t, '#/', { viewportWidth: 390, mirrorDesktopToMobile: true,
+    initialWidgets: { trigger: 'sparse', customized: false, widgets: [] } });
+  await until(() => document.querySelector('[data-kind=pve_audit] .widget-footer button'), 'audit widget loaded');
+  for (const entry of ['widget', 'palette']) {
+    if (entry === 'widget') button(document.querySelector('[data-kind=pve_audit]'), '查看全部 →').click();
+    else {
+      button(document.querySelector('.nav-actions'), '搜索').click();
+      await until(() => document.querySelector('.palette-item'), 'command palette ready');
+      [...document.querySelectorAll('.palette-item')].find(item => item.querySelector('.palette-label')?.textContent === '查看操作日志').click();
+    }
+    await until(() => document.querySelector('.settings-modal[open] .audit-head'), 'audit opened directly');
+    const settings = document.querySelector('.settings-modal');
+    assert.equal(settings.querySelector('h2').textContent, '操作日志');
+    assert.equal(settings.querySelector('.settings-ios-group, .settings-nav'), null);
+    await backToSettings(settings);
     button(settings, '关闭').click();
     await until(() => !document.querySelector('dialog'), 'settings closed');
-    assert.equal(document.activeElement, button(document.querySelector('.nav-actions'), '设置'));
-  });
+  }
+});
+
+async function assertMobileSettingsBusy(window, settings, title) {
+  const width = window.innerWidth;
+  window.innerWidth = 390;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => settings.querySelector('.settings-back'), 'mobile subpage stays open');
+  assert.equal(settings.querySelector('h2').textContent, title);
+  for (const label of ['返回设置列表', '关闭']) {
+    const action = button(settings, label);
+    assert.ok(action.disabled);
+    action.click();
+  }
+  window.innerWidth = width;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => settings.querySelector('.settings-nav'), 'desktop navigation restored');
+  assert.equal(button(settings, title).getAttribute('aria-selected'), 'true');
 }
 
 for (const auditFailure of ['', '审计暂不可用']) {
@@ -694,7 +780,8 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   assert.equal(header.querySelectorAll('.nav-actions button').length, 3);
   button(document.querySelector('.welcome'), '从备份导入配置').click();
   await until(() => document.querySelector('.settings-modal[open] .backup-body'), 'mobile restore opens backup settings');
-  assert.equal(button(document.querySelector('.settings-modal'), '备份与迁移').getAttribute('aria-selected'), 'true');
+  assert.equal(document.querySelector('.settings-modal h2').textContent, '备份与迁移');
+  await backToSettings(document.querySelector('.settings-modal'));
 });
 
 test('setup remains available when the empty catalog cannot load its widget layout', async t => {
@@ -1033,6 +1120,7 @@ test('settings confirm updates, block dismissal and poll through old version and
     assert.equal(document.querySelectorAll('dialog').length, 1);
   };
   protectedModal();
+  await assertMobileSettingsBusy(window, settings, '版本与更新');
   finishDownload();
   await until(() => settings.textContent.includes('正在重启服务…') && calls.filter(call => call.url === '/api/health').length >= 2, 'poll starts');
   protectedModal();
@@ -1069,14 +1157,17 @@ test('settings show hot-update image identity and confirm rollback until the ima
       return { data: { ok: true, version: '1.2.3', restarting: true } };
     },
   });
-  const settings = await openUpdate(document, 'footer');
+  const settings = await openSettings(document);
+  await until(() => settings.querySelector('.settings-version button'), 'mobile version loaded');
+  assert.equal(button(settings, '版本与更新').querySelector('small').textContent, '当前 v1.2.4 · 热更新');
+  button(settings, 'LanDeck v1.2.4').click();
   await until(() => settings.textContent.includes('热更新（镜像 v1.2.3）'), 'image version displayed');
-  assert.equal(settings.querySelector('.settings-version').textContent, 'LanDeck v1.2.4 · 热更新');
   button(settings, '恢复镜像版本').click();
   await until(() => settings.querySelector('[aria-label="确认恢复镜像版本"]'), 'rollback confirmation');
   assert.equal(calls.filter(call => call.method === 'POST').length, 0);
   button(settings, '确认恢复').click();
   await until(() => calls.filter(call => call.url === '/api/health').length >= 2, 'rollback polls');
+  assert.ok(button(settings, '返回设置列表').disabled);
   assert.ok(button(settings, '关闭').disabled);
   assert.ok(!settings.textContent.includes('版本切换成功'), 'matching version must also exit hot-update mode');
   imageReady = true;
@@ -3891,6 +3982,13 @@ for (const importFailure of ['', '导入暂不可用']) {
     const { window, document, calls } = fixture(t, '#/', { backup, holdImport, holdImportedConfig, importFailure });
     await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
     const settings = await openBackup(document);
+    window.innerWidth = 390;
+    window.dispatchEvent(new window.Event('resize'));
+    await until(() => settings.querySelector('.settings-back'), 'mobile backup page shown');
+    await backToSettings(settings);
+    window.innerWidth = 768;
+    window.dispatchEvent(new window.Event('resize'));
+    await until(() => settings.querySelector('.backup-body'), 'desktop backup restored from mobile list');
     const picker = settings.querySelector('input[type=file]');
     Object.defineProperty(picker, 'files', { value: [new File([JSON.stringify(backup)], 'migration.json')] });
     picker.dispatchEvent(new window.Event('change', { bubbles: true }));
@@ -3917,6 +4015,7 @@ for (const importFailure of ['', '导入暂不可用']) {
     button(settings, '合并导入').click();
     await until(() => calls.some(call => call.url === '/api/config/import'), 'import started');
     assertProtected();
+    await assertMobileSettingsBusy(window, settings, '备份与迁移');
     assert.equal(button(settings, '正在导入…').disabled, true);
     releaseImport();
     if (importFailure) {
