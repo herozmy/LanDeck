@@ -1,23 +1,40 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 /* Toasts: bottom-right, auto-dismiss; complements top banners. */
-export interface Toast { id: number; text: string; kind: 'success' | 'error' }
+export interface Toast { id: number; text: string; kind: 'success' | 'error'; dismiss: () => void }
 let toastSeq = 0;
 export function useToasts() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const push = useCallback((text: string, kind: Toast['kind'] = 'success') => {
     const id = ++toastSeq;
-    setToasts(items => [...items.slice(-3), { id, text, kind }]);
-    window.setTimeout(() => setToasts(items => items.filter(item => item.id !== id)), 5_000);
+    const dismiss = () => setToasts(items => items.filter(item => item.id !== id));
+    setToasts(items => [...items.slice(-3), { id, text, kind, dismiss }]);
   }, []);
   return { toasts, push };
 }
+function ToastMessage({ toast }: { toast: Toast }) {
+  useEffect(() => {
+    let timer: number;
+    function schedule() {
+      window.clearTimeout(timer);
+      if (!document.hidden) timer = window.setTimeout(toast.dismiss, 5_000);
+    }
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [toast]);
+  return <p className={'toast ' + toast.kind} role="status">
+    <span aria-hidden="true">{toast.kind === 'success' ? '✓' : '⚠'}</span> {toast.text}
+  </p>;
+}
+
 export function Toasts({ toasts }: { toasts: Toast[] }) {
   if (!toasts.length) return null;
   return <div className="toasts" aria-live="polite">{toasts.map(toast =>
-    <p key={toast.id} className={'toast ' + toast.kind} role="status">
-      <span aria-hidden="true">{toast.kind === 'success' ? '✓' : '⚠'}</span> {toast.text}
-    </p>)}</div>;
+    <ToastMessage key={toast.id} toast={toast} />)}</div>;
 }
 
 /* Overflow (···) menu for secondary / dangerous actions. */

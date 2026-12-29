@@ -2,7 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api, formatLoadavg, message, powerNames, servicePath, type Audit, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from '../../shared/api';
 import { Modal } from '../../shared/Modal';
 import { AuditLog } from '../../shared/audit';
-import { Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
+import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { serviceLinks } from '../../shared/links';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
@@ -133,7 +133,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
       if (request.current.id !== id) return;
       selectNode(next?.node ?? '');
       setSnapshot(next && data ? { node: next.node, data } : undefined);
-      if (data) setUpdatedAt(Date.now());
+      setUpdatedAt(Date.now());
       setError('');
     } catch (e) {
       if (request.current.id === id) {
@@ -260,8 +260,10 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
 
   return <>
     <header className="topbar">
-      <div className="page-heading"><div><h1 className="page-h">PVE 虚拟化控制{service && ' · ' + service.name}
-        {host && <span className="auth-chip">已连接</span>}
+      <div className="page-heading"><div><h1 className="page-h">
+        {service ? <>{service.name} <span className="auth-chip">PVE</span>
+          <ConnectionBadge connected={updatedAt !== undefined} error={error} loading={loading} />
+        </> : 'PVE 虚拟化控制'}
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>

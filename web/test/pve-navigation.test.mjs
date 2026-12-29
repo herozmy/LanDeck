@@ -14,7 +14,7 @@ const testServices = [
 ].map((service, sort_order) => ({ ...service, sort_order, adapter_type: 'pve', url: 'https://pve.invalid:8006',
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
-function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
+function fixture(t, hash = '#/', { holdCatalog, holdSystem, widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only' });
@@ -115,6 +115,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], v
       services = payload.ids.map((id, sort_order) => ({ ...services.find(s => s.id === id), sort_order }));
       data = services;
     } else if (url === '/api/overview/widgets') {
+      if (widgetFailure) throw new window.Error(widgetFailure);
       if (method === 'PUT') {
         widgetLayout = { ...widgetLayout, ...payload };
         if (payload.widgets) widgetLayout.customized = true;
@@ -194,7 +195,7 @@ async function openSorting(document) {
 
 async function openNavigation(document, label) {
   const nav = document.querySelector('.nav-tabs');
-  (label ? button(nav, label) : nav.querySelector('.nav-current')).click();
+  button(nav, label).click();
   await until(() => nav.querySelector('.nav-popover'), 'navigation choices open');
   return nav.querySelector('.nav-popover');
 }
@@ -427,16 +428,20 @@ test('legacy group hashes return to the full overview and unknown PVE IDs fall b
   await until(() => pve.calls.some(call => call.url === '/api/services/pve-1/pve/nodes'), 'default PVE service loaded');
 });
 
-test('empty desktop and mobile navigation offer all adapters, search, add and settings without a sidebar', async t => {
+test('fresh installs show setup and backup actions, with only the desktop overview tab', async t => {
   const { document, window } = fixture(t, '#/', { initialServices: [], viewportWidth: 768 });
-  await until(() => document.querySelector('.home-empty strong')?.textContent === '首页暂未添加模块', 'empty catalog loaded');
+  await until(() => document.querySelector('.welcome'), 'empty catalog loaded');
+  const welcome = document.querySelector('.welcome');
+  assert.equal(welcome.querySelector('h1').textContent, '欢迎使用 LanDeck');
+  assert.equal(welcome.querySelector('h2').textContent, '快速接入');
+  assert.equal(document.querySelector('.home-empty, .service-options'), null);
   const header = document.querySelector('.app-header');
   assert.equal(header.querySelector('.brand').textContent, 'LanDeck');
   assert.equal(header.querySelector('.brand').tagName, 'BUTTON');
   assert.ok(header.querySelector('.brand .dot[aria-label=已连接]'));
   assert.equal(document.querySelector('aside, .sidebar, .sidebar-drawer'), null);
   assert.doesNotMatch(document.body.textContent, /服务操作/);
-  assert.deepEqual([...header.querySelectorAll('nav button')].map(btn => btn.textContent), ['总览', 'PVE', '飞牛 NAS', 'RouterOS']);
+  assert.deepEqual([...header.querySelectorAll('nav button')].map(btn => btn.textContent), ['总览']);
   assert.deepEqual([...header.querySelectorAll('.nav-actions button')].map(btn => btn.getAttribute('aria-label')), ['搜索', '添加服务', '设置']);
   const settings = await openSettings(document);
   assert.ok(button(settings, '服务排序').disabled);
@@ -445,17 +450,137 @@ test('empty desktop and mobile navigation offer all adapters, search, add and se
   assert.equal(document.querySelectorAll('dialog[open]').length, 1);
   button(document.querySelector('.notify-modal'), '关闭').click();
   await until(() => !document.querySelector('dialog'), 'notifications close');
-  button(header, 'PVE').click();
   const adapter = () => document.querySelector('dialog[open] select[aria-label="适配器类型"]');
-  await until(() => adapter()?.value === 'pve', 'missing adapter offers preselected new service');
-  button(document.querySelector('dialog'), '关闭').click();
+  for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['添加普通服务', 'none']]) {
+    button(welcome, name).click();
+    await until(() => adapter()?.value === type, name + ' selects the adapter');
+    button(document.querySelector('dialog'), '关闭').click();
+    await until(() => !document.querySelector('dialog'), 'setup closed');
+  }
   window.innerWidth = 767;
   window.dispatchEvent(new window.Event('resize'));
-  await until(() => header.querySelector('.nav-current'), 'compact navigation');
-  const choices = await openNavigation(document);
-  assert.deepEqual([...choices.querySelectorAll('button')].map(btn => btn.textContent), ['总览', '添加 PVE', '添加 飞牛 NAS', '添加 RouterOS']);
-  button(choices, '添加 飞牛 NAS').click();
-  await until(() => !header.querySelector('.nav-popover') && adapter()?.value === 'fnos', 'mobile add opens NAS setup');
+  await until(() => !document.querySelector('.nav-tabs'), 'no dock without adapters');
+  assert.equal(header.querySelector('.nav-current'), null);
+  assert.equal(header.querySelectorAll('.nav-actions button').length, 3);
+  button(document.querySelector('.welcome'), '从备份导入配置').click();
+  await until(() => document.querySelector('.backup-modal[open]'), 'mobile restore opens backup settings');
+});
+
+test('setup remains available when the empty catalog cannot load its widget layout', async t => {
+  const { document } = fixture(t, '#/', { initialServices: [], widgetFailure: '布局暂不可用' });
+  await until(() => document.querySelector('.welcome') && document.querySelector('main [role=alert]'), 'setup and warning');
+  assert.match(document.querySelector('main [role=alert]').textContent, /布局暂不可用/);
+  assert.ok(button(document, '接入 Proxmox VE'));
+  assert.equal(document.querySelector('.home-empty'), null);
+});
+
+test('device routes distinguish an unconfigured adapter from an unknown instance', async t => {
+  for (const [service, title, action, detail] of [
+    [nasService, '接入飞牛 NAS', '添加飞牛 NAS', /磁盘 SMART.*Docker 容器与 Compose/],
+    [routerService, '接入 RouterOS', '添加 RouterOS', /实时流量、DHCP 终端、路由表与防火墙规则/],
+  ]) {
+    const route = '#/' + service.adapter_type;
+    let release;
+    const holdCatalog = new Promise(resolve => { release = resolve; });
+    const { document, window } = fixture(t, route, { holdCatalog });
+    await until(() => document.querySelector('.empty.compact')?.textContent.includes('正在读取'), 'awaiting catalog');
+    assert.equal(document.querySelector('.empty button'), null);
+    release();
+    await until(() => document.querySelector('.empty h2')?.textContent === title, 'adapter guide');
+    assert.equal(window.location.hash, route);
+    assert.match(document.querySelector('.empty p').textContent, detail);
+    button(document.querySelector('.empty'), action).click();
+    await until(() => document.querySelector('.service-modal[open] select[aria-label="适配器类型"]')?.value === service.adapter_type,
+      'guide opens correct form');
+    const invalid = fixture(t, route + '/missing', { initialServices: [service] });
+    await until(() => invalid.document.querySelector('.empty')?.textContent.includes('服务不存在'), 'invalid ID warning');
+    assert.equal(invalid.document.querySelector('.empty button'), null);
+    assert.equal(invalid.window.location.hash, route + '/missing');
+  }
+});
+
+test('first device setup adds its dock tab, opens the saved device and removes it only after confirmation', async t => {
+  for (const [type, label, action] of [['fnos', '飞牛 NAS', '添加飞牛 NAS'], ['ros', 'RouterOS', '添加 RouterOS']]) {
+    const { document, window, calls } = fixture(t, '#/' + type, {
+      initialServices: [], viewportWidth: 390, extraFNOS: () => ({ data: nasDashboard }), extraROS: () => ({ data: rosDashboard }),
+    });
+    await until(() => document.querySelector('.empty .btn'), 'device setup ready');
+    assert.ok(!document.querySelector('nav'));
+    button(document.querySelector('.empty'), action).click();
+    const form = () => document.querySelector('dialog.service-modal[open]');
+    await until(form, 'new device form');
+    setField(window, form().querySelector('input[required]'), '测试设备');
+    setField(window, form().querySelector('input[inputmode=url]'), 'https://device.invalid');
+    setField(window, form().querySelector('input[autocomplete=off]'), 'test-user');
+    setField(window, form().querySelector('input[autocomplete=new-password]'), 'test-only');
+    button(form(), '保存服务').click();
+    await until(() => window.location.hash === '#/' + type + '/new-0' &&
+      document.querySelector('.page-h .badge')?.textContent === '已连接', 'saved device selected');
+    assert.equal(document.querySelector('.mobile-dock [aria-current=page]').textContent, label);
+    assert.equal(document.querySelectorAll('.mobile-dock button').length, 2);
+    assert.match(document.querySelector('.toast.success').textContent, /服务已保存/);
+    button(document.querySelector('.topbar'), '配置').click();
+    await until(form, 'edit device');
+    button(form(), '删除服务').click();
+    await until(() => document.querySelector('dialog.small-modal[open]'), 'confirm deletion');
+    assert.ok(!calls.some(call => call.method === 'DELETE'));
+    button(document.querySelector('dialog.small-modal'), '确认删除').click();
+    await until(() => document.querySelector('.welcome') && !document.querySelector('.mobile-dock'), 'last device removed');
+    assert.match(document.querySelector('.toasts').textContent, /服务已删除/);
+  }
+});
+
+test('ordinary services keep the module picker without adding a mobile dock', async t => {
+  const { document } = fixture(t, '#/', {
+    initialServices: [{ ...testServices[0], adapter_type: 'none' }], viewportWidth: 390,
+  });
+  await until(() => document.querySelector('.mobile-home-empty'), 'mobile layout is empty');
+  assert.equal(document.querySelector('.mobile-dock, .nav-current, .welcome'), null);
+  assert.ok(button(document, '从 PC 端复制一份'));
+});
+
+test('mobile dock switches instances, collapses on downward scroll and expands on return or navigation', async t => {
+  const { document, window } = fixture(t, '#/pve/pve-1', { viewportWidth: 320 });
+  await until(() => document.querySelector('.mobile-dock') && document.querySelector('tbody tr'), 'dock ready');
+  const dock = document.querySelector('nav.mobile-dock[aria-label="主导航"]');
+  assert.equal(document.querySelector('.app-header nav, .nav-current'), null);
+  assert.deepEqual([...dock.querySelectorAll('button')].map(item => item.textContent), ['总览', 'PVE']);
+  assert.equal(dock.querySelectorAll('button svg').length, 2);
+  const scroll = y => {
+    window.scrollY = y;
+    window.dispatchEvent(new window.Event('scroll'));
+  };
+  scroll(12); scroll(24);
+  await delay(10);
+  assert.ok(!dock.classList.contains('collapsed'));
+  scroll(25);
+  await until(() => dock.matches('.collapsed[inert]'), 'scroll distance exceeds 24px');
+  button(document, '展开导航栏').click();
+  await until(() => !dock.matches('.collapsed') && !document.querySelector('.dock-handle'), 'handle restores tabs');
+  scroll(30);
+  await delay(10);
+  assert.ok(!dock.matches('.collapsed'), 'a short scroll after expanding is ignored');
+  const choices = await openNavigation(document, 'PVE');
+  assert.equal(choices.querySelectorAll('.dot').length, 2);
+  assert.ok(button(choices, '第一台').querySelector('svg'));
+  assert.equal(button(choices, '第二台').querySelector('svg'), null);
+  scroll(110);
+  await delay(10);
+  assert.ok(!dock.matches('.collapsed'));
+  button(choices, '第二台').click();
+  await until(() => window.location.hash === '#/pve/pve-2' && !dock.querySelector('.nav-popover'), 'switch instance');
+  scroll(150);
+  await until(() => dock.matches('.collapsed'), 'collapse on new route');
+  scroll(149);
+  await until(() => !dock.matches('.collapsed'), 'one pixel upward reopens dock');
+  scroll(200);
+  await until(() => dock.matches('.collapsed'), 'collapse again');
+  window.location.hash = '#/';
+  await until(() => document.querySelector('.home-shell') && !dock.matches('.collapsed'), 'route restores tabs');
+  scroll(250);
+  await until(() => dock.matches('.collapsed'), 'overview collapses');
+  scroll(16);
+  await until(() => !dock.matches('.collapsed'), 'back at top');
 });
 
 test('saved groups can only be seen and reused in add and edit service forms', async t => {
@@ -492,7 +617,7 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   type(document.querySelector('.service-modal input[required]'), '家庭 Wiki');
   type(document.querySelector('.service-modal input[inputmode=url]'), 'http://wiki.invalid');
   button(document.querySelector('.service-modal'), '保存服务').click();
-  await until(() => !document.querySelector('.service-modal') && document.body.textContent.includes('服务已保存'), 'new service saved');
+  await until(() => !document.querySelector('.service-modal') && document.querySelector('.toast.success')?.textContent.includes('服务已保存') && document.querySelector('.home-empty'), 'new service saved');
   assert.ok(!document.querySelector('.service-card'));
   assert.match(document.querySelector('.home-empty').textContent, /首页暂未添加模块/);
   assert.ok(!calls.some(call => call.method === 'PUT' && call.url === '/api/overview/pins'));
@@ -564,7 +689,7 @@ test('settings support independent native and touch service sorting', async t =>
   assert.deepEqual([...choices.querySelectorAll('button')].map(btn => btn.textContent), ['第二台', '第一台']);
   window.innerWidth = 390;
   window.dispatchEvent(new window.Event('resize'));
-  await until(() => document.querySelector('.nav-current') && !document.querySelector('.nav-popover'), 'mobile menu starts closed');
+  await until(() => document.querySelector('.mobile-dock') && !document.querySelector('.nav-popover'), 'mobile menu starts closed');
   const mobile = await openSorting(document);
   assert.deepEqual(ids(mobile), ['pve-2', 'wiki', 'pve-1']);
   const handle = mobile.querySelector('[data-service-id="pve-1"] .drag-handle');
@@ -586,7 +711,7 @@ test('settings support independent native and touch service sorting', async t =>
   assert.ok(!calls.some(call => call.url === '/api/overview/widgets' && call.method === 'PUT'));
   button(mobile, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'closed mobile settings');
-  button(await openNavigation(document), '第二台').click();
+  button(await openNavigation(document, 'PVE'), '第二台').click();
   await until(() => window.location.hash === '#/pve/pve-2' && document.querySelector('tbody tr') &&
     !document.querySelector('.nav-popover'), 'mobile switches instances');
 });
@@ -942,6 +1067,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   dialog().querySelector('input[name=vmstate]').click();
   button(dialog(), '创建快照').click();
   await until(() => dialog().querySelectorAll('.pve-snapshot').length === 4, 'snapshot created while locked and list refreshed');
+  assert.match(dialog().querySelector('.toast.success').textContent, /创建快照已完成/);
   assert.deepEqual(JSON.parse(callsFor('POST', '/qemu/100/snapshots')[0].body), { snapname, description: '', vmstate: true });
 
   guests[0].locked = false;
@@ -952,7 +1078,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   await until(() => dialog().querySelector('.pve-confirm'), 'rollback confirmation is shown');
   assert.equal(callsFor('POST', '/base/rollback').length, 0);
   button(dialog(), '确认操作').click();
-  await until(() => callsFor('POST', '/base/rollback').length === 1 && dialog().textContent.includes('回滚快照已完成'), 'rollback confirmed');
+  await until(() => callsFor('POST', '/base/rollback').length === 1 && dialog().querySelector('.toasts')?.textContent.includes('回滚快照已完成'), 'rollback confirmed');
   assert.deepEqual(JSON.parse(callsFor('POST', '/base/rollback')[0].body), { confirmed: true });
   const disk = [...dialog().querySelectorAll('.pve-snapshot')].find(item => item.querySelector('strong').textContent === 'disk');
   button(disk, '删除').click();
@@ -977,6 +1103,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   dialog().querySelector('input[name=protected]').click();
   button(dialog(), '开始备份').click();
   await until(() => dialog().querySelector('.log-box')?.textContent === 'Starting backup', 'vzdump starts polling in modal');
+  assert.match(dialog().querySelector('.toasts').textContent, /vzdump 备份已提交/);
   assert.deepEqual(JSON.parse(callsFor('POST', '/qemu/100/backups')[0].body),
     { storage: 'local', mode: 'snapshot', compress: 'zstd', notes: '', protected: true });
   button(dialog(), '关闭').click();
@@ -1342,7 +1469,7 @@ test('fnOS Compose edits, saves and confirms deployment while preserving tab dra
   button(panel, 'Docker 容器').click(); button(panel, 'Docker Compose').click();
   assert.equal(document.querySelector('.compose-editor').value, updated);
   button(panel, '保存 Compose').click();
-  await until(() => panel.textContent.includes('Compose 已保存'), 'saved');
+  await until(() => panel.querySelector('.toast.success')?.textContent.includes('Compose 已保存'), 'saved');
   button(panel, '部署项目').click();
   await until(() => document.querySelector('dialog'), 'deploy confirmation');
   assert.equal(button(document.querySelector('dialog'), '确认').className, 'btn primary');
@@ -1538,8 +1665,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   assert.equal(button(row(), '启动（锁定）').disabled, true);
   setField(window, panel.querySelector('input[type=search]'), 'missing');
   await until(() => panel.textContent.includes('没有匹配的容器'), 'search filters Docker');
-  const menu = await openNavigation(document);
-  assert.equal(menu.querySelector('[aria-current=page]').textContent, nasService.name);
+  assert.equal(document.querySelector('.mobile-dock [aria-current=page]').textContent, '飞牛 NAS');
 });
 
 test('homepage runtime widgets list running items and refresh to empty states', async t => {
@@ -1701,17 +1827,23 @@ test('header selects adapter pages on desktop and mobile while device cards link
     });
     const mobile = viewportWidth < 768;
     const names = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS' };
-    const nav = async () => mobile ? await openNavigation(document) : document.querySelector('.nav-tabs');
+    const nav = () => document.querySelector(mobile ? '.mobile-dock' : '.app-header .nav-tabs');
     for (const service of initialServices) {
       const type = service.adapter_type;
       await until(() => document.getElementById('service-card-' + service.id), 'adapter card on overview');
       assert.ok(document.querySelector(`.core-card[data-adapter=${type}] .device-open`));
-      const label = mobile ? service.name : names[type];
-      button(await nav(), label).click();
+      const label = names[type];
+      assert.deepEqual([...nav().querySelectorAll('button')].map(btn => btn.textContent), ['总览', ...Object.values(names)]);
+      button(nav(), label).click();
       const page = type === 'pve' ? 'tbody tr' : '.' + type + '-panel';
       await until(() => window.location.hash === '#/' + type + '/' + service.id && document.querySelector(page) &&
         !document.querySelector('.nav-popover'), 'full adapter page opens');
-      const links = await nav();
+      await until(() => document.querySelector('.page-h .badge')?.textContent === '已连接', 'connected to ' + label);
+      const heading = document.querySelector('.page-h');
+      assert.ok(heading.textContent.startsWith(service.name));
+      assert.equal(heading.querySelector('.auth-chip').textContent, type === 'fnos' ? 'fnOS' : label);
+      assert.ok(heading.querySelector('.badge[role=status] .dot'));
+      const links = nav();
       assert.equal(button(links, label).getAttribute('aria-current'), 'page');
       button(links, '总览').click();
       await until(() => window.location.hash === '#/' && !document.querySelector('.nav-popover'), 'overview opens');
@@ -1722,6 +1854,65 @@ test('header selects adapter pages on desktop and mobile while device cards link
     button(document.querySelector('.nav-actions'), '添加服务').click();
     await until(() => document.querySelector('.service-modal[open] .service-fields'), 'header add works from control page');
   }
+});
+
+test('device Web UI uses safe primary links and only strips the RouterOS API suffix from local paths', async t => {
+  for (const [service, href] of [
+    [{ ...nasService, url: 'tcp://nas.invalid', external_url: 'https://nas-ui.invalid' }, 'https://nas-ui.invalid/'],
+    [{ ...routerService, url: 'https://router.invalid/rest/' }, 'https://router.invalid/'],
+    [{ ...routerService, url: 'https://router.invalid/proxy/rest?next=/rest' }, 'https://router.invalid/proxy?next=/rest'],
+    [{ ...routerService, url: 'tcp://edge.invalid', external_url: 'https://remote.invalid/rest' }, 'https://remote.invalid/rest'],
+    ...[testServices[0], nasService, routerService].map(item => [
+      { ...item, url: 'javascript:void(0)', external_url: 'https://user@host.invalid' }, undefined,
+    ]),
+  ]) {
+    const { document, window } = fixture(t, '#/' + service.adapter_type, {
+      initialServices: [service], extraROS: () => ({ data: rosDashboard }), extraFNOS: () => ({ data: nasDashboard }),
+    });
+    await until(() => document.querySelector('h1 .badge')?.textContent === '已连接', 'device ready');
+    const link = document.querySelector('.topbar .actions a');
+    assert.equal(link?.getAttribute('href'), href);
+    if (link) assert.ok(link.relList.contains('noreferrer'));
+    if (service.adapter_type !== 'pve') assert.equal(window.location.hash, '#/' + service.adapter_type + '/' + service.id);
+  }
+});
+
+test('PVE API connection completes with an empty node list and an unconfigured PVE retains its guide', async t => {
+  const { document } = fixture(t, '#/pve', { pveNodes: [] });
+  await until(() => document.querySelector('.page-h .badge')?.textContent === '已连接', 'node API responded');
+  assert.match(document.querySelector('.node-controls').textContent, /暂无节点/);
+  const empty = fixture(t, '#/pve', { initialServices: [] });
+  await until(() => empty.document.querySelector('.empty h2'), 'PVE setup');
+  assert.equal(empty.document.querySelector('.page-h').textContent, 'PVE 虚拟化控制');
+  assert.ok(button(empty.document, '添加 PVE 服务'));
+});
+
+test('connection failures keep the error banner alongside the header badge', async t => {
+  let finish;
+  const result = new Promise(resolve => { finish = resolve; });
+  const { document } = fixture(t, '#/ros/edge', { initialServices: [routerService], extraROS: () => result });
+  await until(() => document.querySelector('.page-h .badge .spinner'), 'connecting');
+  assert.equal(document.querySelector('.page-h .badge').textContent, '正在连接…');
+  finish({ status: 502, data: { error: '设备离线' } });
+  await until(() => document.querySelector('.page-h .badge.offline')?.textContent === '连接失败', 'connection error');
+  assert.ok(document.querySelector('.ros-panel .status-note.error[role=alert]'));
+});
+
+test('overview probe success disappears with its toast', async t => {
+  const { document, window, deadlines } = fixture(t);
+  await until(() => document.querySelector('.overview-summary'), 'overview ready');
+  button(document, '刷新服务').click();
+  await until(() => document.querySelector('.toasts .toast.success')?.textContent.includes('探活完成'), 'probe toast');
+  assert.equal(document.querySelector('.status-note.success'), null);
+  const timeout = () => [...deadlines.values()].find(timer => timer.ms === 5_000);
+  await until(timeout, 'toast timer started');
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  assert.equal(timeout(), undefined, 'toast timer pauses while hidden');
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  timeout().callback();
+  await until(() => !document.querySelector('.toasts'), 'toast dismissed');
 });
 
 test('summary counts locked objects once per target, without duplicating card and widget requests', async t => {
@@ -2637,11 +2828,12 @@ test('fnOS image removal and prune require confirmation and refresh after succes
   button(panel().querySelectorAll('tbody tr')[1], '删除').click();
   await until(dialog, 'remove dialog again'); button(dialog(), '确认删除').click();
   await until(() => !dialog() && panel().querySelectorAll('tbody tr').length === 1, 'delete refresh');
+  assert.match(document.querySelector('.toast.success').textContent, /镜像已删除/);
   button(panel(), '清理未使用镜像').click();
   await until(dialog, 'prune confirmation');
   assert.equal(calls.some(call => call.url.endsWith('/prune')), false);
   button(dialog(), '确认删除').click();
-  await until(() => !dialog() && panel().textContent.includes('未使用镜像清理完成'), 'pruned');
+  await until(() => !dialog() && document.querySelector('.toasts')?.textContent.includes('未使用镜像清理完成'), 'pruned');
 });
 
 test('fnOS image task polling errors do not block operations or replace a list error', async t => {

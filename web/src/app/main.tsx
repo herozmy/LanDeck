@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type DashboardData, type FNOSDashboard, type Node, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type ROSDashboard, type Service, type ServiceDraft, type SystemInfo } from '../shared/api';
-import { CommandPalette, type PaletteItem } from '../shared/ui';
+import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
 import { AuditLog } from '../shared/audit';
@@ -33,8 +33,32 @@ function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros'; s
   if (segment && !rest.length) {
     try { value = decodeURIComponent(segment); } catch { /* malformed fragment */ }
   }
-  if (page !== 'pve' && !value) return { view: 'services', selectedID: '', canonical: '#/' };
-  return { view: page, selectedID: value, canonical: page === 'pve' ? pveHash(value) : '#/' + page + '/' + encodeURIComponent(value) };
+  if (page !== 'pve' && !value && (segment || rest.length)) return { view: 'services', selectedID: '', canonical: '#/' };
+  return { view: page, selectedID: value, canonical: '#/' + page + (value ? '/' + encodeURIComponent(value) : '') };
+}
+
+const pageNames = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', services: '服务总览' };
+
+function DeviceEmpty({ view, loaded, error, configured, add }: {
+  view: 'pve' | 'fnos' | 'ros'; loaded: boolean; error: string; configured: boolean;
+  add: (adapter: Service['adapter_type']) => void;
+}) {
+  const name = pageNames[view];
+  const title = view === 'pve' ? 'PVE 虚拟化控制' : name + ' 控制';
+  const label = view === 'fnos' ? name : ' ' + name;
+  return <>
+    <header className="topbar"><div className="page-heading"><h1 className="page-h">{title}</h1></div></header>
+    {loaded && !error && !configured && view !== 'pve' ?
+      <section className="empty"><h2>接入{label}</h2>
+        <p>{view === 'ros'
+          ? '添加服务并选择 RouterOS 适配器，即可监控实时流量、DHCP 终端、路由表与防火墙规则。'
+          : '添加服务并选择飞牛 NAS 适配器，即可查看存储池、磁盘 SMART 并管理 Docker 容器与 Compose。'}</p>
+        <button className="btn primary" onClick={() => add(view)}>添加{label}</button>
+      </section>
+      : <p className="empty compact" role={error ? 'alert' : 'status'}>
+        {error || (loaded ? name + ' 服务不存在' : '正在读取' + label + ' 服务…')}
+      </p>}
+  </>;
 }
 
 function App() {
@@ -69,7 +93,7 @@ function App() {
   const [settings, setSettings] = useState<SettingsPage>();
   const settingsRef = useRef<HTMLButtonElement>(null);
   const [auditLoading, setAuditLoading] = useState(false);
-  const [notice, setNotice] = useState('');
+  const { toasts, push: toast } = useToasts();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteObjects, setPaletteObjects] = useState<PaletteItem[]>([]);
   const [paletteLoading, setPaletteLoading] = useState(false);
@@ -81,11 +105,10 @@ function App() {
     return theme === 'dark' || theme === 'light' ? theme : undefined;
   });
   const dark = themeChoice !== 'light';
-  const pve = services.filter(s => s.adapter_type === 'pve');
-  const current = pve.find(s => s.id === selectedID) ?? pve[0];
-  const router = services.find(s => s.adapter_type === 'ros' && s.id === selectedID);
-  const nas = services.find(s => s.adapter_type === 'fnos' && s.id === selectedID);
-  const resolvedHash = view === 'pve' && loaded && selectedID && current?.id !== selectedID ? pveHash() : canonical;
+  const devices = services.filter(s => s.adapter_type === view);
+  const current = devices.find(s => s.id === selectedID) ?? (!selectedID || view === 'pve' ? devices[0] : undefined);
+  const resolvedHash = view === 'pve' && loaded && selectedID && current?.id !== selectedID ? pveHash()
+    : !selectedID && view !== 'pve' && current ? '#/' + view + '/' + encodeURIComponent(current.id) : canonical;
 
   const load = useCallback(async (signal?: AbortSignal) => {
     if (orderPending.current) return;
@@ -137,7 +160,6 @@ function App() {
     paletteLoadedAt.current = 0;
     setPaletteObjects([]);
     setLayout(false);
-    setNotice('');
     setWidgetError('');
     await Promise.all([load(), loadWidgets(), loadAudit()]);
     setPanelVersion(version => version + 1);
@@ -210,12 +232,9 @@ function App() {
     if (themeChoice) localStorage.setItem('landeck-theme', themeChoice);
   }, [dark, themeChoice]);
   useEffect(() => {
-    const label = view === 'pve' ? (current ? 'PVE · ' + current.name : 'PVE')
-      : view === 'fnos' ? (nas ? '飞牛 NAS · ' + nas.name : '飞牛 NAS')
-      : view === 'ros' ? (router ? 'RouterOS · ' + router.name : 'RouterOS')
-      : '服务总览';
-    document.title = label + ' · LanDeck';
-  }, [view, current, nas, router]);
+    const label = pageNames[view];
+    document.title = label + (current ? ' · ' + current.name : '') + ' · LanDeck';
+  }, [view, current]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -312,11 +331,11 @@ function App() {
     }
   }
   async function runProbes() {
-    setProbing(true); setError(''); setNotice('');
+    setProbing(true); setError('');
     try {
       const results = await api<Service[]>('/api/probes', 'POST');
       await load();
-      setNotice('探活完成 · ' + results.filter(s => s.probe_type !== 'none').length + ' 项服务');
+      toast('探活完成 · ' + results.filter(s => s.probe_type !== 'none').length + ' 项服务');
     } catch (e) { setError(message(e)); }
     finally { setProbing(false); }
   }
@@ -334,7 +353,7 @@ function App() {
       });
       void loadWidgets();
       if ((view === 'fnos' || view === 'ros') && deleting.id === selectedID) browse();
-      setDeleting(undefined); setForm(current => current?.id === deleting.id ? undefined : current); setNotice('服务已删除');
+      setDeleting(undefined); setForm(current => current?.id === deleting.id ? undefined : current); toast('服务已删除');
     } catch (e) { setError(message(e)); }
     finally { setRemoving(false); }
   }
@@ -351,48 +370,40 @@ function App() {
     { id: 'cmd-refresh', label: '刷新服务探活', hint: '命令', group: '命令', run: () => void runProbes() },
     { id: 'cmd-add', label: '添加服务', hint: '命令', group: '命令', run: () => add() },
     { id: 'cmd-theme', label: themeLabel, hint: '命令', group: '命令', run: () => setThemeChoice(dark ? 'light' : 'dark') },
-    { id: 'cmd-layout', label: layout ? '完成布局' : '调整总览布局', hint: '命令', group: '命令',
-      run: () => { if (browse()) setLayout(active => !active); } },
+    ...(services.length ? [{ id: 'cmd-layout', label: layout ? '完成布局' : '调整总览布局', hint: '命令', group: '命令',
+      run: () => { if (browse()) setLayout(active => !active); } }] : []),
     { id: 'cmd-audit', label: '查看操作日志', hint: '命令', group: '命令', run: openAudit },
     { id: 'cmd-notify', label: '配置 Telegram 通知', hint: '命令', group: '命令', run: () => openSettings('notify') },
     { id: 'cmd-backup', label: '备份与迁移', hint: '命令', group: '命令', run: () => openSettings('backup') },
   ];
   return <div className="app">
     <a className="skip-link" href="#content" onClick={e => { e.preventDefault(); document.getElementById('content')?.focus(); }}>跳到主要内容</a>
-    <TopNav services={services} view={view} activeID={view === 'pve' ? current?.id : router?.id ?? nas?.id}
+    <TopNav services={services} view={view} activeID={current?.id}
       loaded={loaded} error={!!error} mobile={mobile} browse={browse} open={openService} add={add}
       search={() => setPaletteOpen(true)} settings={() => openSettings('menu')} settingsRef={settingsRef} />
     <main id="content" className="main" tabIndex={-1}>
       {overview ? <>
         {error && <p role="alert" className="status-note error mb-3">{error}</p>}
-        {notice && <p className="status-note success mb-3" role="status">{notice}</p>}
         {widgetLoadError && <p role="alert" className="status-note error mb-3">{widgetLoadError}</p>}
-        {loaded && widgets ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
-          layout={layout} setLayout={setLayout} probing={probing} runProbes={runProbes}
+        {loaded && (!services.length || widgets) ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
+          add={add} openBackup={() => openSettings('backup')} layout={layout} setLayout={setLayout} probing={probing} runProbes={runProbes}
           widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
           edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} />
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
         <SystemOverview system={system} error={systemError} />
-      </> : view === 'ros' ? router ?
-        <ROS key={router.id + '/' + panelVersion} service={router} edit={() => setForm(router)} />
-        : <>
-          <header className="topbar"><div className="page-heading"><h1 className="page-h">RouterOS 控制</h1></div></header>
-          <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? 'RouterOS 服务不存在' : '正在读取 RouterOS 服务…')}</p>
-        </> : view === 'fnos' ? nas ?
-        <FNOS key={nas.id + '/' + panelVersion} service={nas} edit={() => setForm(nas)}
+      </> : view === 'ros' && current ?
+        <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
+      : view === 'fnos' && current ?
+        <FNOS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)}
           onDirtyChange={onComposeDirtyChange} />
-        : <>
-          <header className="topbar"><div className="page-heading"><h1 className="page-h">飞牛 NAS 控制</h1></div></header>
-          <p className="empty compact" role={error ? 'alert' : 'status'}>{error || (loaded ? '飞牛 NAS 服务不存在' : '正在读取飞牛 NAS 服务…')}</p>
-        </> : !loaded ? <>
-        <header className="topbar"><div className="page-heading"><h1 className="page-h">PVE 虚拟化控制</h1></div></header>
-        <p className="empty compact" role={error ? 'alert' : 'status'}>{error || '正在读取 PVE 服务…'}</p>
-      </> :
-      <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm}
-        add={() => add('pve')} entries={entries} auditChanged={() => void loadAudit()} />}
+      : view === 'pve' && loaded ?
+        <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm}
+          add={() => add('pve')} entries={entries} auditChanged={() => void loadAudit()} />
+      : <DeviceEmpty view={view} loaded={loaded} error={error} configured={!!devices.length} add={add} />}
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
+    <Toasts toasts={toasts} />
     {settings === 'menu' && <SettingsModal dark={dark} setTheme={setThemeChoice} services={services}
       saving={ordering} error={orderError} reorder={reorder} edit={service => { closeSettings(); setForm(service); }}
       open={openSettings} close={closeSettings} />}
@@ -409,11 +420,12 @@ function App() {
       blocked={composeDirty.current ? '请先保存或放弃 Compose 修改，再导入配置。' : ordering || savingWidgets ? '请等待排序或布局保存完成。' : ''} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)} auditChanged={() => void loadAudit()}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
-      setForm(undefined); setNotice('服务已保存'); void load();
-      if (form.id && form.id !== (current && view === 'pve' ? current.id : selectedID)) return;
+      setForm(undefined); toast('服务已保存'); void load();
+      if (form.id && form.id !== current?.id) return;
       if (view === 'pve' && service.adapter_type === 'pve') {
         openPVE(service.id); setPanelVersion(version => version + 1);
       }
+      if (!form.id && !devices.length && view !== 'pve' && service.adapter_type === view) openService(service);
       if (form.id && (view === 'fnos' || view === 'ros')) {
         if (service.adapter_type === view) {
           setServices(items => items.map(item => item.id === service.id ? service : item));

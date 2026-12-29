@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, message, rosPath, type Audit, type ROSDashboard, type ROSRow, type ROSSystem, type ROSTraffic, type Service } from '../../shared/api';
 import { AuditLog } from '../../shared/audit';
-import { Freshness, lockTitle, Meter, percent } from '../../shared/metrics';
+import { ConnectionBadge, Freshness, lockTitle, Meter, percent } from '../../shared/metrics';
 import { rosBytes, rosOnlineLeases, rosRate, rosTemperature, rosUsage, withROSTraffic } from './data';
 import { formatBytes } from '../../shared/format';
+import { serviceLinks } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
 import { Toasts, useToasts } from '../../shared/ui';
+
+function routerWebURL(service: Service) {
+  const { primary } = serviceLinks(service);
+  if (!primary || service.external_url?.trim()) return primary;
+  const url = new URL(primary);
+  url.pathname = url.pathname.replace(/\/rest\/?$/, '');
+  return url.href;
+}
 
 const tabs = ['接口与流量', 'DHCP 终端', '路由与策略', '诊断与日志'] as const;
 const firewallKinds = ['filter', 'nat', 'mangle'] as const;
@@ -78,6 +87,7 @@ export function ROS({ service, edit }: {
   const request = useRef<AbortController>(null);
   const trafficRequest = useRef<AbortController>(null);
   const path = rosPath(service.id);
+  const web = routerWebURL(service);
 
   const refresh = useCallback(async () => {
     request.current?.abort();
@@ -157,7 +167,7 @@ export function ROS({ service, edit }: {
     const locked = row.locked === 'true';
     const disabled = row.disabled === 'true';
     return <div className="op-group" role="group" aria-label={label + ' 操作'}>
-      <button className={'op-btn ' + (disabled ? 'start' : 'danger danger-sep')}
+      <button className={'op-btn ' + (disabled ? 'start' : 'danger')}
         disabled={pending || !!error || locked || row.dynamic === 'true'} title={locked ? lockTitle : undefined}
         onClick={() => setOperation({ title: disabled ? '启用' : '禁用', target: label, path: base + '/toggle', method: 'POST', body: { disabled: !disabled } })}>{disabled ? '启用' : '禁用'}</button>
       <button className="op-btn" disabled={pending || !!error} aria-pressed={locked}
@@ -189,13 +199,15 @@ export function ROS({ service, edit }: {
   return <div className="ros-panel">
     <header className="topbar">
       <div className="page-heading"><div>
-        <h1 className="page-h">{service.name} <span className="auth-chip">RouterOS</span></h1>
+        <h1 className="page-h">{service.name} <span className="auth-chip">RouterOS</span>
+          <ConnectionBadge connected={!!data} error={error} />
+        </h1>
         <p className="page-sub">{[system?.identity, system?.model, resource.version, resource['architecture-name']].filter(Boolean).join(' · ') || service.url}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>
       </div></div>
       <div className="actions">
         <button className="btn" disabled={pending} onClick={() => void refresh()}>刷新</button>
         <button className="btn" onClick={edit}>配置</button>
-        <a className="btn" href={service.url.replace(/\/rest\/?$/, '')} target="_blank" rel="noreferrer">Web UI ↗</a>
+        {web && <a className="btn" href={web} target="_blank" rel="noreferrer">Web UI ↗</a>}
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
@@ -274,7 +286,7 @@ export function ROS({ service, edit }: {
           ['操作', row => row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])],
         ]} renderCard={row => <><div className="vm-card-top"><div><strong>{row.chain} · {row.action}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row.comment || '—'}</p></div>{badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')}</div><div className="ros-card-match mono">{[row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'}</div>{row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])}</>} />
       </> : <>
-        <section className="sec-box ros-section">
+        <section className="ros-section">
           <h2 className="fnos-section-title">快速 Ping</h2>
           <form className="ros-toolbar" onSubmit={e => void ping(e)}>
             <label>目标 IP 或主机名<input value={target} onChange={e => setTarget(e.target.value)} required maxLength={253} /></label>

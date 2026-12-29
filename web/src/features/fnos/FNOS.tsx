@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api, fnosPath, formatLoadavg, message, type Audit, type FNOSContainer, type FNOSDashboard,
   type FNOSDisk, type FNOSPower, type Service, type Usage } from '../../shared/api';
 import { AuditLog } from '../../shared/audit';
-import { Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
+import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { formatBytes } from '../../shared/format';
 import { abnormalContainer, poolUsage, runningContainers } from './data';
+import { serviceLinks } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { FNOSCompose } from './FNOSCompose';
@@ -215,14 +216,12 @@ export function FNOS({ service, edit, onDirtyChange }: {
     setConfirm({ containers: [sheet], action });
   }
 
+  const web = serviceLinks(service).primary;
   return <div className="fnos-panel">
     <header className="topbar">
       <div className="page-heading"><div>
         <h1 className="page-h">{service.name} <span className="auth-chip">fnOS</span>
-          <span className={'badge ' + (error ? 'offline' : !data ? 'stopped' : '')} role="status">
-            {loading ? <Spinner /> : <span className="dot" />}
-            {error ? '连接失败' : data ? '已连接' : '正在连接…'}
-          </span>
+          <ConnectionBadge connected={!!data} error={error} loading={loading} />
         </h1>
         <p className="page-sub">{[service.url, host?.version, host?.hostname].filter(Boolean).join(' · ')}</p>
         {data && <p className="page-sub"><Freshness at={data.collected_at} error={error || undefined} /></p>}
@@ -230,7 +229,7 @@ export function FNOS({ service, edit, onDirtyChange }: {
       <div className="actions">
         <button className="btn" disabled={loading || pending} onClick={() => { void refresh(); void refreshAudit(); }}>刷新</button>
         <button className="btn" onClick={edit}>配置</button>
-        <a className="btn" href={service.url} target="_blank" rel="noreferrer">Web UI ↗</a>
+        {web && <a className="btn" href={web} target="_blank" rel="noreferrer">Web UI ↗</a>}
       </div>
     </header>
     {error && <p className="status-note error mb-3" role="alert">{error}{data && ' · 显示上次读取的数据'}</p>}
@@ -321,8 +320,8 @@ export function FNOS({ service, edit, onDirtyChange }: {
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}
-    {tab === 'images' && <FNOSImages key={service.id} service={service} changed={() => { void refresh(); void refreshAudit(); }} />}
-    {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} active={tab === 'compose'}
+    {tab === 'images' && <FNOSImages key={service.id} service={service} toast={toast} changed={() => { void refresh(); void refreshAudit(); }} />}
+    {composeOpened && <div hidden={tab !== 'compose'}><FNOSCompose key={service.id} service={service} toast={toast} active={tab === 'compose'}
       onDirtyChange={onDirtyChange} changed={() => { void refresh(); void refreshAudit(); }} /></div>}
     {auditError && <p className="status-note error mb-3" role="alert">日志读取失败 · {auditError}</p>}
     <AuditLog entries={entries} />

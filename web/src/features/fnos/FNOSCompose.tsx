@@ -12,8 +12,8 @@ const projectActionNames: Record<string, string> = {
 };
 const example = ['services:', '  web:', '    image: nginx:alpine', '    ports:', '      - "8088:80"', '    restart: unless-stopped', ''].join('\n');
 
-export function FNOSCompose({ service, changed, active, onDirtyChange }: {
-  service: Service; changed: () => void; active: boolean; onDirtyChange?: (dirty: boolean) => void;
+export function FNOSCompose({ service, toast, changed, active, onDirtyChange }: {
+  toast: (message: string) => void; service: Service; changed: () => void; active: boolean; onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useState('');
@@ -25,7 +25,6 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [task, setTask] = useState<ComposeTask | null>(null);
   const [confirm, setConfirm] = useState<'deploy' | 'discard' | ProjectAction>();
   const [browse, setBrowse] = useState(false);
@@ -92,7 +91,7 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
 
   async function select(project: string) {
     const id = ++loadID.current;
-    setError(''); setNotice('');
+    setError('');
     if (!project) { setSelected(''); setName(''); setFolder(''); setContent(example); setSaved(example); setRevision(''); return; }
     setPending(true);
     try {
@@ -109,11 +108,11 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
   }
 
   async function save() {
-    setPending(true); setError(''); setNotice('');
+    setPending(true); setError('');
     try {
       const result = await api<{ revision: string }>(base + '/compose/' + encodeURIComponent(name), 'PUT',
         { content, revision, folder: selected ? '' : folder, create: !selected });
-      setRevision(result.revision); setSaved(content); setSelected(name); setNotice('Compose 已保存，可以部署。');
+      setRevision(result.revision); setSaved(content); setSelected(name); toast('Compose 已保存，可以部署。');
       changed();
       await refresh();
     } catch (e) { setError(message(e)); }
@@ -121,7 +120,7 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
   }
 
   async function deploy() {
-    setPending(true); setError(''); setNotice('');
+    setPending(true); setError('');
     try {
       await api(base + '/compose/' + encodeURIComponent(selected) + '/deploy', 'POST', { confirmed: true, revision });
       taskDone.current = false;
@@ -132,7 +131,7 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
   }
 
   async function power(action: Exclude<ProjectAction, 'pull'>) {
-    setPending(true); setError(''); setNotice('');
+    setPending(true); setError('');
     try {
       await api(base + '/compose/' + encodeURIComponent(selected) + '/power', 'POST', { action, confirmed: true });
       taskDone.current = false;
@@ -153,7 +152,6 @@ export function FNOSCompose({ service, changed, active, onDirtyChange }: {
     </div>
     {loading && <p role="status">正在读取 Compose 项目…</p>}
     {error && <p className="status-note error" role="alert">{error}</p>}
-    {notice && <p className="status-note success" role="status">{notice}</p>}
     {!selected && <div className="compose-fields">
       <label>项目名称<input value={name} disabled={busy} maxLength={128} pattern="[a-z0-9][a-z0-9_-]*" placeholder="my-app" onChange={e => setName(e.target.value)} /></label>
       <div className="compose-directory-field"><label>NAS 项目目录<input value={folder} disabled={busy} className="mono" placeholder="/vol1/1000/my-app" onChange={e => setFolder(e.target.value)} /></label><button className="btn" disabled={busy} onClick={() => setBrowse(true)}>浏览目录…</button></div>

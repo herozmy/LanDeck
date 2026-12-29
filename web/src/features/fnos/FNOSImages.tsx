@@ -71,7 +71,7 @@ export function ImageUpdateModal({ endpoint, revision, close, accepted }: {
   </Modal>;
 }
 
-export function FNOSImages({ service, changed }: { service: Service; changed: () => void }) {
+export function FNOSImages({ service, toast, changed }: { toast: (message: string) => void; service: Service; changed: () => void }) {
   const base = fnosPath(service.id);
   const [images, setImages] = useState<DockerImage[]>([]);
   const [loading, setLoading] = useState(true);
@@ -79,7 +79,6 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
   const [listError, setListError] = useState('');
   const [taskError, setTaskError] = useState('');
   const [modalError, setModalError] = useState('');
-  const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [upgrade, setUpgrade] = useState<DockerImage>();
@@ -128,10 +127,10 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
     setRemove(target);
   }
   async function deleteImages() {
-    if (!remove || pending) return; setPending(true); setModalError(''); setNotice('');
+    if (!remove || pending) return; setPending(true); setModalError('');
     try {
       await api(base + (remove === 'prune' ? '/images/prune' : '/images/' + encodeURIComponent(remove.id) + '/remove'), 'POST', { confirmed: true });
-      setNotice(remove === 'prune' ? '未使用镜像清理完成' : '镜像已删除'); showRemoval(undefined); changed(); await refresh();
+      toast(remove === 'prune' ? '未使用镜像清理完成' : '镜像已删除'); showRemoval(undefined); changed(); await refresh();
     } catch (e) {
       const failure = message(e);
       if (remove === 'prune') await refresh();
@@ -150,7 +149,6 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
     {loading && <p role="status">正在读取 Docker 镜像…</p>}
     {listError && <p className="status-note error" role="alert">{listError}</p>}
     {taskError && <p className="status-note warning" role="status">任务状态读取失败 · {taskError}</p>}
-    {notice && <p className="status-note success" role="status">{notice}</p>}
     {!!shown.length && <>
       <div className="table-wrap image-table"><table aria-label="Docker 镜像"><thead><tr><th>镜像 / Tag / ID</th><th>体积</th><th>关联容器</th><th>更新状态</th><th>操作</th></tr></thead>
         <tbody>{shown.map(image => <tr key={image.id}><td><p className="vm-name mono">{name(image)}</p><p className="vm-sub mono">{image.id}</p></td><td>{formatBytes(image.size)}</td>
@@ -164,7 +162,7 @@ export function FNOSImages({ service, changed }: { service: Service; changed: ()
     {!loading && !shown.length && <p className="empty compact" role="status">{images.length ? '没有匹配的镜像' : '暂无 Docker 镜像'}</p>}
     {task?.action === 'pull' && <section className="compose-task" aria-label="镜像更新日志"><p role="status">{task.done ? task.error ? '更新异常' : '更新请求已提交' : '正在更新镜像…'}</p>
       <p className="vm-sub">镜像实际下载和重建由飞牛后台执行，刷新列表查看进度。</p>{task.error && <p className="status-note error" role="alert">{task.error}</p>}<pre className="compose-logs" tabIndex={0}>{task.logs.join('\n') || '等待镜像更新日志…'}</pre></section>}
-    {upgrade && <ImageUpdateModal endpoint={base + '/images/' + encodeURIComponent(upgrade.id) + '/upgrade'} close={() => setUpgrade(undefined)} accepted={() => { setNotice('镜像更新已提交'); setTask({ project: upgrade.id, action: 'pull', done: false, logs: [] }); changed(); }} />}
+    {upgrade && <ImageUpdateModal endpoint={base + '/images/' + encodeURIComponent(upgrade.id) + '/upgrade'} close={() => setUpgrade(undefined)} accepted={() => { toast('镜像更新已提交'); setTask({ project: upgrade.id, action: 'pull', done: false, logs: [] }); changed(); }} />}
     {remove && <Modal small title={remove === 'prune' ? '确认清理未使用镜像' : '确认删除镜像'} close={() => { if (!pending) showRemoval(undefined); }}>
       <div className="modal-body"><p className="image-break">{remove === 'prune' ? '由飞牛清理未被容器使用的镜像。删除后需要重新下载，是否继续？' : name(remove) + '：删除后需要重新下载；关联的已停止容器可能无法再次启动。'}</p>
         {modalError && <p className="status-note error" role="alert">{modalError}</p>}</div>

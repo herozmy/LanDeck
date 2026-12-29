@@ -42,6 +42,13 @@ export function Freshness({ at, error, staleAfter = 30_000 }: {
   </span>;
 }
 
+export function ConnectionBadge({ connected, error, loading }: { connected: boolean; error: string; loading?: boolean }) {
+  return <span className={'badge ' + (error ? 'offline' : connected ? '' : 'stopped')} role="status">
+    {!error && (loading || !connected) ? <Spinner /> : <span className="dot" />}
+    {error ? '连接失败' : connected ? '已连接' : '正在连接…'}
+  </span>;
+}
+
 export function Spinner() {
   return <span className="spinner" aria-hidden="true" />;
 }

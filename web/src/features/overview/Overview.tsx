@@ -130,14 +130,34 @@ function ServiceCard({ widget, service, feed, edit, open, controls, sortProps }:
 
 const columnsKey = 'landeck-overview-columns';
 
-export function HomeServices({ mobile, services, layout, setLayout, probing, runProbes, edit, openPVE, openFNOS, openROS,
-  widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: {
+type HomeProps = {
   mobile: boolean; services: Service[]; layout: boolean; setLayout: (active: boolean) => void;
   probing: boolean; runProbes: () => void;
   edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
-  widgetLayout: OverviewWidgets; saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
+  saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
+};
+
+export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomeProps & {
+  add: (adapter?: Service['adapter_type']) => void; openBackup: () => void; widgetLayout?: OverviewWidgets;
 }) {
+  if (!props.services.length) return <section className="empty welcome">
+    <h1 className="page-h">欢迎使用 LanDeck</h1>
+    <h2>快速接入</h2>
+    <div className="welcome-actions">
+      <button className="btn" onClick={() => add('pve')}><Icon name="pve" />接入 Proxmox VE</button>
+      <button className="btn" onClick={() => add('fnos')}><Icon name="fnos" />接入飞牛 NAS</button>
+      <button className="btn" onClick={() => add('ros')}><Icon name="ros" />接入 RouterOS</button>
+      <button className="btn" onClick={() => add('none')}><Icon name="plus" />添加普通服务</button>
+    </div>
+    <button className="btn" onClick={openBackup}><Icon name="backup" />从备份导入配置</button>
+  </section>;
+
+  return widgetLayout && <HomeModules {...props} widgetLayout={widgetLayout} />;
+}
+
+function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, edit, openPVE, openFNOS, openROS,
+  widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: HomeProps & { widgetLayout: OverviewWidgets }) {
   const [localDesktopColumns] = useState<DesktopColumns>(() => {
     const stored = localStorage.getItem(columnsKey) ?? localStorage.getItem('homelable-overview-columns');
     return stored === '2' || stored === '3' ? stored : 'auto';

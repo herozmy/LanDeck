@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { api, formatTime, message, type Guest, type PVEAccepted, type PVEBackup, type PVESnapshot, type PVEStorage, type PVETask } from '../../shared/api';
+import { Toasts, useToasts } from '../../shared/ui';
 import { Modal } from '../../shared/Modal';
 
 type Tab = 'snapshots' | 'backups';
@@ -150,7 +151,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
   const [error, setError] = useState('');
-  const [feedback, setFeedback] = useState('');
+  const { toasts, push: toast } = useToasts();
   const [confirmation, setConfirmation] = useState<{ mutation: Mutation; detail: string }>();
   const guestPath = guest ? '/' + guest.kind + '/' + guest.vmid : '';
   const showSnapshots = guest && tab === 'snapshots';
@@ -165,11 +166,11 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
   async function submit(mutation: Mutation) {
     if (submitting.current || (guest?.locked && ['回滚快照', '删除快照', '删除备份', '保护备份', '取消备份保护'].includes(mutation.label))) return;
     submitting.current = true;
-    setPending(true); setError(''); setFeedback(''); setConfirmation(undefined);
+    setPending(true); setError(''); setConfirmation(undefined);
     try {
       const result = await api<PVEAccepted>(nodePath + mutation.path, mutation.method, mutation.body);
       if (result.upid) track({ upid: result.upid, nodePath, guest: mutation.guest, label: mutation.label });
-      setFeedback(mutation.label + (result.upid ? '已提交' : '已完成'));
+      toast(mutation.label + (result.upid ? '已提交' : '已完成'));
       changed();
     } catch (e) {
       setError(message(e));
@@ -181,7 +182,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
   }
 
   function confirm(mutation: Mutation, detail: string) {
-    setError(''); setFeedback('');
+    setError('');
     setConfirmation({ mutation, detail });
   }
 
@@ -209,7 +210,7 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
 
   const controls = <>
     {error && <p className="status-note error" role="alert">{error}</p>}
-    {feedback && <p className="status-note success" role="status">{feedback}</p>}
+    <Toasts toasts={toasts} />
   </>;
   const confirmationPanel = confirmation && <section className="status-note warning pve-confirm" aria-label={'确认' + confirmation.mutation.label}>
     <p><strong>确认{confirmation.mutation.label}？</strong> {confirmation.detail}</p>
@@ -300,9 +301,9 @@ export function PVEProtection({ nodePath, revision, tasks, track, changed, audit
     <div className="modal-body">
       <div className="tabs pve-view-tabs" role="group" aria-label="快照与备份">
         <button className={'tab ' + (tab === 'snapshots' ? 'active' : '')} aria-pressed={tab === 'snapshots'}
-          onClick={() => { setTab('snapshots'); setConfirmation(undefined); setError(''); setFeedback(''); }}>快照管理</button>
+          onClick={() => { setTab('snapshots'); setConfirmation(undefined); setError(''); }}>快照管理</button>
         <button className={'tab ' + (tab === 'backups' ? 'active' : '')} aria-pressed={tab === 'backups'}
-          onClick={() => { setTab('backups'); setConfirmation(undefined); setError(''); setFeedback(''); }}>vzdump 备份</button>
+          onClick={() => { setTab('backups'); setConfirmation(undefined); setError(''); }}>vzdump 备份</button>
       </div>
       {snapshots}{backups}
     </div>
