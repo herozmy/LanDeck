@@ -1,4 +1,27 @@
-import { formatTime, powerNames, type Audit } from './api';
+import { useState } from 'react';
+import { formatTime, powerNames, type Audit, type Service } from './api';
+
+const auditFilters = [
+  ['all', '全部'], ['landeck', 'LanDeck'], ['pve', 'PVE'], ['fnos', '飞牛 NAS'], ['ros', 'RouterOS'], ['other', '其他'],
+] as const;
+type AuditFilter = typeof auditFilters[number][0];
+type AuditCategory = Exclude<AuditFilter, 'all'>;
+
+function adapterCategory(service: Service) {
+  return service.adapter_type === 'none' ? 'other' : service.adapter_type;
+}
+
+export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory {
+  const { action, service_id, target = '' } = entry;
+  if (!service_id || ['notify_config', 'notify_test', 'notify', 'config_import'].includes(action)) return 'landeck';
+  const service = services?.find(s => s.id === service_id);
+  if (service) return adapterCategory(service);
+
+  if (/^(snapshot|backup)_/.test(action) || target.includes('qemu/') || target.includes('lxc/')) return 'pve';
+  if (/^(compose|image)_/.test(action) || target.includes('docker/')) return 'fnos';
+  if (['toggle', 'static', 'comment', 'ping'].includes(action) || /(interface|lease|firewall)\//.test(target)) return 'ros';
+  return 'other';
+}
 
 const auditActionNames: Record<string, string> = {
   ...powerNames, test: '测试连接', lock: '核心锁定', unlock: '解除锁定',
@@ -19,11 +42,26 @@ export function auditActionLabel(entry: Audit) {
   return auditActionNames[entry.action] ?? entry.action;
 }
 
-export function AuditLog({ entries, embedded = false }: { entries: Audit[]; embedded?: boolean }) {
+export function AuditLog({ entries, services, embedded = false }: { entries: Audit[]; services?: Service[]; embedded?: boolean }) {
+  const [filter, setFilter] = useState<AuditFilter>('all');
+  const groups: Partial<Record<AuditFilter, Audit[]>> = { all: entries, landeck: [] };
+  if (services) {
+    for (const service of services) groups[adapterCategory(service)] ??= [];
+    for (const entry of entries) (groups[classifyAudit(entry, services)] ??= []).push(entry);
+  }
+  const active = groups[filter] ? filter : 'all';
+  const shown = groups[active] ?? entries;
   return <section className={embedded ? undefined : 'audit-card'} aria-labelledby={embedded ? undefined : 'audit-title'}>
-    <div className="audit-head">{!embedded && <h2 id="audit-title">日志</h2>}<span className="note-right">最近 {entries.length} 条</span></div>
-    {!entries.length && <p className="note-right">暂无操作记录</p>}
-    {entries.map(entry => <div className="audit-row" key={entry.id}>
+    {services && <div className="tabs mb-2" role="group" aria-label="日志来源">
+      {auditFilters.map(([key, label]) => groups[key] && <button key={key} type="button" className={'tab ' + (active === key ? 'active' : '')}
+        aria-pressed={active === key} onClick={() => setFilter(key)}>{label} ({groups[key].length})</button>)}
+    </div>}
+    <div className="audit-head">
+      {!embedded && <h2 id="audit-title">日志</h2>}
+      <span className="note-right" role={services ? 'status' : undefined}>最近 {shown.length} 条</span>
+    </div>
+    {!shown.length && <p className="note-right">{services ? '暂无该分类操作记录' : '暂无操作记录'}</p>}
+    {shown.map(entry => <div className="audit-row" key={entry.id}>
       <span><time dateTime={entry.time} className="mono">{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)}{entry.source === 'telegram' && '（Telegram）'}{entry.target && ' · ' + (entry.action === 'config_import' ? (entry.target === 'replace' ? '覆盖' : '合并') : entry.target)}</span>
       <span>{entry.result}</span>
     </div>)}

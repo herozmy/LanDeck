@@ -4,7 +4,7 @@ import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type
 import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
 import { blank, ServiceForm } from '../features/services';
 import { Modal } from '../shared/Modal';
-import { AuditLog } from '../shared/audit';
+import { AuditLog, classifyAudit } from '../shared/audit';
 import { serviceLinks } from '../shared/links';
 import { PVE, usePVETasks } from '../features/pve';
 import { HomeServices, SystemOverview } from '../features/overview';
@@ -410,7 +410,8 @@ function App() {
           onDirtyChange={onComposeDirtyChange} />
       : view === 'pve' && loaded ?
         <PVE enhanced={enhanced} key={current?.id + '/' + panelVersion} service={current} edit={setForm}
-          add={() => add('pve')} entries={entries} auditChanged={() => void loadAudit()} />
+          add={() => add('pve')} auditChanged={() => void loadAudit()}
+          entries={current ? entries.filter(entry => entry.service_id === current.id && classifyAudit(entry, services) === 'pve') : []} />
       : <DeviceEmpty view={view} loaded={loaded} error={error} configured={!!devices.length} add={add} />}
       {view === 'pve' && auditError && <p role="alert" className="status-note error mt-3">日志读取失败 · {auditError}</p>}
     </main>
@@ -423,7 +424,7 @@ function App() {
       <div className="modal-body">
         {auditLoading && <p className="note-right" role="status">正在读取日志…</p>}
         {auditError && <p className="status-note error" role="alert">日志读取失败 · {auditError}</p>}
-        {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} embedded />}
+        {(entries.length > 0 || (!auditLoading && !auditError)) && <AuditLog entries={entries} services={services} embedded />}
       </div>
     </Modal>}
     {settings === 'notify' && <TelegramNotifyModal close={closeSettings} />}

@@ -316,6 +316,98 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(!document.querySelector('.sidebar-drawer'));
 });
 
+function auditEntry(result, service_id, action, target) {
+  return { id: result, time: '2026-12-09T10:00:00Z', service_id, service_name: service_id || 'LanDeck', action, target, result };
+}
+
+function auditResults(scope) {
+  return [...scope.querySelectorAll('.audit-row > span:last-child')].map(span => span.textContent);
+}
+
+async function openAudit(document) {
+  await until(() => document.querySelector('.overview-summary'), 'overview ready');
+  button(await openSettings(document), '操作日志').click();
+  await until(() => document.querySelector('dialog[open] .audit-head'), 'audit loaded');
+  return document.querySelector('dialog[open]');
+}
+
+test('global audit filters by system action, service adapter and deleted service history', async t => {
+  const wiki = { ...testServices[0], id: 'wiki', name: '文档', adapter_type: 'none' };
+  const auditEntries = [
+    auditEntry('通知配置', 'pve-1', 'notify_config'),
+    auditEntry('连接节点', 'pve-1', 'test'),
+    auditEntry('通知测试', 'nas-1', 'notify_test'),
+    auditEntry('连接飞牛', 'nas-1', 'test'),
+    auditEntry('故障通知', 'edge', 'notify'),
+    auditEntry('连接路由', 'edge', 'test'),
+    auditEntry('配置导入', 'wiki', 'config_import', 'replace'),
+    auditEntry('普通服务', 'wiki', 'ping'),
+    auditEntry('无服务 ID', undefined, 'lock', 'docker/web'),
+    auditEntry('旧快照', 'removed', 'snapshot_create'),
+    auditEntry('旧备份', 'removed', 'backup_delete'),
+    auditEntry('旧虚拟机', 'removed', 'start', 'node/qemu/101'),
+    auditEntry('旧容器', 'removed', 'stop', 'node/lxc/102'),
+    auditEntry('旧项目', 'removed', 'compose_deploy'),
+    auditEntry('旧镜像', 'removed', 'image_remove'),
+    auditEntry('旧 Docker', 'removed', 'lock', 'nas/docker/web'),
+    auditEntry('旧租约', 'removed', 'static'),
+    auditEntry('旧接口', 'removed', 'lock', 'router/interface/ether1'),
+    auditEntry('未知操作', 'removed', 'test'),
+  ];
+  const { document, calls } = fixture(t, '#/', { initialServices: [...testServices, nasService, routerService, wiki],
+    initialPins: [], auditEntries });
+  const dialog = await openAudit(document);
+  const all = auditEntries.map(entry => entry.result);
+  assert.deepEqual(auditResults(dialog), all);
+  assert.deepEqual([...dialog.querySelectorAll('.tabs button')].map(tab => tab.textContent),
+    ['全部 (19)', 'LanDeck (5)', 'PVE (5)', '飞牛 NAS (4)', 'RouterOS (3)', '其他 (2)']);
+  for (const [label, results] of [
+    ['LanDeck', ['通知配置', '通知测试', '故障通知', '配置导入', '无服务 ID']],
+    ['PVE', ['连接节点', '旧快照', '旧备份', '旧虚拟机', '旧容器']],
+    ['飞牛 NAS', ['连接飞牛', '旧项目', '旧镜像', '旧 Docker']],
+    ['RouterOS', ['连接路由', '旧租约', '旧接口']],
+    ['其他', ['普通服务', '未知操作']],
+    ['全部', all],
+  ]) {
+    const tab = button(dialog, label + ' (' + results.length + ')');
+    tab.click();
+    await until(() => tab.getAttribute('aria-pressed') === 'true', label + ' selected');
+    assert.deepEqual(auditResults(dialog), results);
+    assert.equal(dialog.querySelector('.audit-head').textContent, '最近 ' + results.length + ' 条');
+  }
+  assert.equal(calls.filter(call => call.url.startsWith('/api/audit')).length, 1);
+});
+
+test('global audit keeps configured and historical categories and hides unused ones', async t => {
+  const { document } = fixture(t, '#/', { auditEntries: [auditEntry('旧飞牛', 'deleted', 'start', 'docker/web')] });
+  const dialog = await openAudit(document);
+  assert.deepEqual([...dialog.querySelectorAll('.tabs button')].map(tab => tab.textContent),
+    ['全部 (1)', 'LanDeck (0)', 'PVE (0)', '飞牛 NAS (1)']);
+  button(dialog, 'PVE (0)').click();
+  await until(() => dialog.textContent.includes('暂无该分类操作记录'), 'empty category message');
+  assert.equal(dialog.querySelector('.audit-head').textContent, '最近 0 条');
+  assert.deepEqual(auditResults(dialog), []);
+});
+
+test('PVE audit follows the selected service and excludes system notifications and other devices', async t => {
+  const { document } = fixture(t, '#/pve/pve-2', { initialServices: [...testServices, nasService, routerService],
+    auditEntries: [
+      auditEntry('第一台启动', 'pve-1', 'start'),
+      auditEntry('第二台重启', 'pve-2', 'reboot'),
+      auditEntry('第二台通知', 'pve-2', 'notify', 'telegram'),
+      auditEntry('配置导入', undefined, 'config_import', 'merge'),
+      nasAudit, rosAudit,
+    ] });
+  const card = () => document.querySelector('.audit-card');
+  await until(() => document.querySelector('tbody tr') && card()?.querySelector('.audit-row'), 'PVE dashboard and audit ready');
+  assert.deepEqual(auditResults(card()), ['第二台重启']);
+  assert.equal(card().querySelector('.tabs'), null);
+  assert.equal(card().querySelector('.note-right').textContent, '最近 1 条');
+  button(await openNavigation(document, 'PVE'), '第一台').click();
+  await until(() => document.querySelector('h1')?.textContent.includes('第一台'), 'switched PVE service');
+  assert.deepEqual(auditResults(card()), ['第一台启动']);
+});
+
 test('shortcut wall links directly to web services and separates editing from navigation', async t => {
   const checked_at = '2026-12-09T10:00:00Z';
   const definitions = [
@@ -1672,6 +1764,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   assert.match(panel.querySelector('table[aria-label="物理磁盘 SMART"]').textContent, /sda.*37 °C.*通过.*168 小时/);
   assert.match(panel.querySelector('.vm-cards').textContent, /Example HDD/);
   assert.match(panel.querySelector('.audit-card').textContent, /已开启核心锁定/);
+  assert.equal(panel.querySelector('.audit-card .tabs'), null);
   button(panel, '配置').click();
   await until(() => document.querySelector('dialog input[type=password]'), 'configuration open');
   assert.equal(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
@@ -2461,6 +2554,7 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   button(panel(), '诊断与日志').click();
   await until(() => panel().textContent.includes('router started'), 'RouterOS logs shown');
   assert.match(panel().textContent, /LanDeck 操作审计.*已开启核心锁定/);
+  assert.equal(panel().querySelector('.audit-card .tabs'), null);
   setField(window, panel().querySelector('input[maxlength="253"]'), 'router.invalid');
   button(panel(), '开始 Ping').click();
   await until(() => panel().textContent.includes('1ms'), 'ping reply shown');
