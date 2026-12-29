@@ -328,12 +328,17 @@ export function PVE({ service, edit, add, enhanced }: {
         </table></div>
         <div className="vm-cards">{shown.map(g => {
           const transition = transitions[guestKey(g)];
-          const style = 'vm-card' + (transition ? ' card-transition' + (transition.action === 'start' ? '' : ' card-transition-warn') : '');
-          return <article className={style} key={guestKey(g)}>
-            <div className="vm-card-top"><div><GuestName guest={g} transition={transition} /></div><GuestStatus status={g.status} transition={transition} /></div>
+          const style = 'vm-card clickable' + (transition ? ' card-transition' + (transition.action === 'start' ? '' : ' card-transition-warn') : '');
+          return <article className={style} key={guestKey(g)} onClick={() => {
+            if (!window.getSelection()?.toString()) setSheet({ node: selected, key: guestKey(g) });
+          }}>
+            <div className="vm-card-top"><div><GuestName guest={g} transition={transition} /></div>
+              <div className="vm-card-right"><GuestStatus status={g.status} transition={transition} />
+                <button type="button" className="icon-action sheet-open" aria-haspopup="dialog" aria-label={'操作 ' + (g.name || g.vmid)}
+                  onClick={e => { e.stopPropagation(); setSheet({ node: selected, key: guestKey(g) }); }}>⋯</button>
+              </div>
+            </div>
             <div className="vm-card-meta"><span className="kind-tag">{g.kind.toUpperCase()}</span><span>{percent(g.cpu)} · {mib(g.mem)} / {mib(g.maxmem)} MiB</span></div>
-            <button type="button" className="btn sheet-open" aria-haspopup="dialog"
-              onClick={() => setSheet({ node: selected, key: guestKey(g) })}>操作</button>
           </article>;
         })}</div>
       </>}

@@ -297,10 +297,16 @@ export function FNOS({ service, edit, onDirtyChange }: {
               <td><ContainerName container={c} /></td><td className="fnos-image">{c.image || '—'}</td>
               <td><ContainerStatus container={c} /></td><td>{operations(c)}</td></tr>)}</tbody>
           </table></div>
-          <div className="vm-cards">{shown.map(c => <article className="vm-card" key={c.id}>
-            <div className="vm-card-top"><label className="card-select">{selectBox(c)}</label><div><ContainerName container={c} /></div><ContainerStatus container={c} /></div>
+          <div className="vm-cards">{shown.map(c => <article className="vm-card clickable" key={c.id} onClick={() => {
+            if (!window.getSelection()?.toString()) setSheet(c);
+          }}>
+            <div className="vm-card-top"><label className="card-select" onClick={e => e.stopPropagation()}>{selectBox(c)}</label><div><ContainerName container={c} /></div>
+              <div className="vm-card-right"><ContainerStatus container={c} />
+                <button type="button" className="icon-action sheet-open" aria-haspopup="dialog" aria-label={'操作 ' + c.name}
+                  onClick={e => { e.stopPropagation(); setSheet(c); }}>⋯</button>
+              </div>
+            </div>
             <p className="vm-sub mono fnos-image">{c.image}</p>
-            <button type="button" className="btn sheet-open" aria-haspopup="dialog" onClick={() => setSheet(c)}>操作</button>
           </article>)}</div>
         </> : !warnings.docker && <p className="empty compact" role="status">{containers.length ? '没有匹配的容器' : '暂无 Docker 容器'}</p>}
       </>}

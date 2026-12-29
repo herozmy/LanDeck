@@ -5,7 +5,7 @@ import { rosBytes, rosOnlineLeases, rosRate, rosTemperature, rosUsage, withROSTr
 import { formatBytes } from '../../shared/format';
 import { serviceLinks } from '../../shared/links';
 import { Modal } from '../../shared/Modal';
-import { Toasts, useToasts } from '../../shared/ui';
+import { ActionSheet, Toasts, useToasts } from '../../shared/ui';
 
 function routerWebURL(service: Service) {
   const { primary } = serviceLinks(service);
@@ -27,9 +27,10 @@ function defaultCard(row: ROSRow, columns: Column[]) {
   </div>)}</dl>;
 }
 
-function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
+function ROSTable({ title, rows, columns, searchable = false, renderCard, onCardClick, onSearchChange }: {
   title: string; rows: ROSRow[]; columns: Column[]; searchable?: boolean;
   renderCard?: (row: ROSRow, index: number) => ReactNode;
+  onCardClick?: (row: ROSRow) => void; onSearchChange?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
@@ -41,7 +42,7 @@ function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
       <h2 className="fnos-section-title">{title}</h2>
       {searchable && <span className="ros-table-search">
         <input className="search" type="search" aria-label={'搜索' + title} placeholder={'搜索' + title}
-          value={query} onChange={e => setQuery(e.target.value)} />
+          value={query} onChange={e => { setQuery(e.target.value); onSearchChange?.(); }} />
         <span className="note-right" role="status">{shown.length} / {rows.length} 条</span>
       </span>}
     </div>
@@ -55,7 +56,8 @@ function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
         </table>
       </div>
       <div className="ros-cards" role="region" aria-label={title + ' 卡片'}>
-        {shown.map((row, i) => <article className="vm-card ros-card" key={row['.id'] ?? i}>
+        {shown.map((row, i) => <article className={'vm-card ros-card' + (onCardClick ? ' clickable' : '')} key={row['.id'] ?? i}
+          onClick={onCardClick ? () => { if (!window.getSelection()?.toString()) onCardClick(row); } : undefined}>
           {renderCard ? renderCard(row, i) : defaultCard(row, columns)}
         </article>)}
       </div>
@@ -64,6 +66,8 @@ function ROSTable({ title, rows, columns, searchable = false, renderCard }: {
 }
 
 type Operation = { title: string; target: string; path: string; method: 'POST' | 'PUT'; body?: { locked: boolean; confirmed?: boolean } | { disabled: boolean }; comment?: string };
+type Sheet = { type: 'interface'; key: string } | { type: 'lease'; key: string }
+  | { type: 'firewall'; key: string; kind: (typeof firewallKinds)[number] };
 
 export function ROS({ service, edit }: {
   service: Service; edit: () => void;
@@ -76,6 +80,7 @@ export function ROS({ service, edit }: {
   const [leaseFilter, setLeaseFilter] = useState('all');
   const [kind, setKind] = useState<(typeof firewallKinds)[number]>('filter');
   const [operation, setOperation] = useState<Operation>();
+  const [sheet, setSheet] = useState<Sheet>();
   const [pending, setPending] = useState(false);
   const [target, setTarget] = useState('');
   const [count, setCount] = useState(3);
@@ -170,6 +175,10 @@ export function ROS({ service, edit }: {
         onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target: label, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button>
     </div>;
   }
+  function confirmSheet(op: Operation) {
+    setSheet(undefined);
+    setOperation(op);
+  }
 
   const system = data?.system;
   const resource = system?.resource ?? {};
@@ -190,6 +199,16 @@ export function ROS({ service, edit }: {
   const leases = data?.leases.filter(row =>
     (leaseFilter === 'all' || (leaseFilter === 'bound' ? row.status === 'bound' : row.dynamic !== 'true')) &&
     [row.address, row['mac-address'], row['host-name'], row.comment].some(value => (value ?? '').toLowerCase().includes(query.trim().toLowerCase())));
+  const sheetRow = sheet?.type === 'interface' && tab === '接口与流量' ? data?.interfaces.find(row => row.name === sheet.key)
+    : sheet?.type === 'lease' && tab === 'DHCP 终端' ? leases?.find(row => row['.id'] === sheet.key)
+    : sheet?.type === 'firewall' && tab === '路由与策略' && sheet.kind === kind ? data?.firewall[kind].find(row => row['.id'] === sheet.key) : undefined;
+  const sheetTarget = sheet?.type === 'interface' ? sheetRow?.name || '接口'
+    : sheet?.type === 'lease' ? sheetRow?.address || sheet.key : sheetRow?.comment || kind + ' ' + sheet?.key;
+  const sheetBase = sheet ? (sheet.type === 'interface' ? '/interfaces/' : sheet.type === 'lease' ? '/leases/'
+    : '/firewall/' + sheet.kind + '/') + encodeURIComponent(sheet.key) : '';
+  const sheetLocked = sheetRow?.locked === 'true';
+  const sheetDisabled = sheetRow?.disabled === 'true';
+  useEffect(() => { if (sheet && !sheetRow) setSheet(undefined); }, [sheet, sheetRow]);
   const badge = (text: string, active: boolean) => <span className={'badge ' + (active ? '' : 'stopped')}>{text}</span>;
 
   return <div className="ros-panel">
@@ -221,7 +240,7 @@ export function ROS({ service, edit }: {
         {system && rosTemperature(system) && <p className="stat-sub">{rosTemperature(system)}</p>}</div>
     </section>
     <div className="tabs pve-view-tabs" role="group" aria-label="RouterOS 视图">
-      {tabs.map(label => <button key={label} className={'tab ' + (label === tab ? 'active' : '')} aria-pressed={label === tab} onClick={() => setTab(label)}>{label}</button>)}
+      {tabs.map(label => <button key={label} className={'tab ' + (label === tab ? 'active' : '')} aria-pressed={label === tab} onClick={() => { setSheet(undefined); setTab(label); }}>{label}</button>)}
     </div>
     {data?.warnings.map(warning => <p className="status-note warning mb-3" key={warning}>{warning}</p>)}
     {!data ? <p className="empty compact" role="status">{error ? '暂时无法读取 RouterOS' : '正在读取 RouterOS…'}</p> :
@@ -232,15 +251,21 @@ export function ROS({ service, edit }: {
           ['实时 RX / TX', row => <span className="mono">{rosRate(row['rx-bits-per-second'])} / {rosRate(row['tx-bits-per-second'])}</span>],
           ['累计 RX / TX', row => <span className="mono">{rosBytes(row['rx-byte'])} / {rosBytes(row['tx-byte'])}</span>], ['备注', 'comment'],
           ['操作', row => row.name && toggleControls(row, '/interfaces/' + encodeURIComponent(row.name), row.name)],
-        ]} renderCard={row => <><div className="vm-card-top"><div><strong>{row.name}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row.type, row.comment].filter(Boolean).join(' · ') || '—'}</p></div>{badge(row.disabled === 'true' ? '已禁用' : row.running === 'true' ? '运行中' : '未运行', row.running === 'true' && row.disabled !== 'true')}</div><dl className="ros-card-kv"><div><dt>实时 RX / TX</dt><dd>↓ {rosRate(row['rx-bits-per-second'])} · ↑ {rosRate(row['tx-bits-per-second'])}</dd></div><div><dt>累计 RX / TX</dt><dd>{rosBytes(row['rx-byte'])} / {rosBytes(row['tx-byte'])}</dd></div></dl>{row.name && toggleControls(row, '/interfaces/' + encodeURIComponent(row.name), row.name)}</>} />
+        ]} onCardClick={row => { if (row.name) setSheet({ type: 'interface', key: row.name }); }} onSearchChange={() => setSheet(undefined)}
+          renderCard={row => <><div className="vm-card-top"><div><strong>{row.name}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row.type, row.comment].filter(Boolean).join(' · ') || '—'}</p></div>
+            <div className="vm-card-right">{badge(row.disabled === 'true' ? '已禁用' : row.running === 'true' ? '运行中' : '未运行', row.running === 'true' && row.disabled !== 'true')}
+              {row.name && <button type="button" className="icon-action sheet-open" aria-haspopup="dialog" aria-label={'操作 ' + row.name}
+                onClick={e => { e.stopPropagation(); setSheet({ type: 'interface', key: row.name! }); }}>⋯</button>}
+            </div>
+          </div><dl className="ros-card-kv"><div><dt>实时 RX / TX</dt><dd>↓ {rosRate(row['rx-bits-per-second'])} · ↑ {rosRate(row['tx-bits-per-second'])}</dd></div><div><dt>累计 RX / TX</dt><dd>{rosBytes(row['rx-byte'])} / {rosBytes(row['tx-byte'])}</dd></div></dl></>} />
         {!!data.peers.length && <ROSTable title="WireGuard 对端" rows={data.peers} columns={[
           ['接口', 'interface'], ['允许地址', 'allowed-address'], ['对端地址', 'current-endpoint-address'], ['最近握手', 'last-handshake'],
           ['累计 RX / TX', row => rosBytes(row.rx) + ' / ' + rosBytes(row.tx)], ['备注', 'comment'],
         ]} />}
       </> : tab === 'DHCP 终端' ? <>
         <div className="toolbar ros-toolbar">
-          <input className="search" type="search" aria-label="搜索 DHCP 终端" placeholder="搜索 IP、MAC、主机名或备注" value={query} onChange={e => setQuery(e.target.value)} />
-          <label>租约筛选<select value={leaseFilter} onChange={e => setLeaseFilter(e.target.value)}>
+          <input className="search" type="search" aria-label="搜索 DHCP 终端" placeholder="搜索 IP、MAC、主机名或备注" value={query} onChange={e => { setSheet(undefined); setQuery(e.target.value); }} />
+          <label>租约筛选<select value={leaseFilter} onChange={e => { setSheet(undefined); setLeaseFilter(e.target.value); }}>
             <option value="all">全部</option><option value="bound">在线</option><option value="static">静态</option>
           </select></label>
         </div>
@@ -261,18 +286,20 @@ export function ROS({ service, edit }: {
                 onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button>
             </div>;
           }],
-        ]} renderCard={row => {
-          const base = '/leases/' + encodeURIComponent(row['.id'] ?? '');
-          const target = row.address || row['.id'] || '租约';
-          const locked = row.locked === 'true';
-          return <><div className="vm-card-top"><div><strong className="mono">{row.address || '—'}</strong>{locked && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row['host-name'], row['mac-address']].filter(Boolean).join(' · ') || '—'}</p></div>{badge((row.status === 'bound' ? '在线' : row.status || '未知') + ' · ' + (row.dynamic === 'true' ? '动态' : '静态'), row.status === 'bound')}</div><dl className="ros-card-kv"><div><dt>到期时间</dt><dd>{row['expires-after'] || '—'}</dd></div><div><dt>备注</dt><dd>{row.comment || '—'}</dd></div></dl>{row['.id'] && <div className="op-group" role="group" aria-label={target + ' 操作'}>{row.dynamic === 'true' && <button className="op-btn" disabled={pending || !!error || locked} onClick={() => setOperation({ title: '转为静态', target, path: base + '/static', method: 'POST' })}>转为静态</button>}<button className="op-btn" disabled={pending || !!error || locked} onClick={() => setOperation({ title: '编辑备注', target, path: base + '/comment', method: 'PUT', comment: row.comment ?? '' })}>编辑备注</button><button className="op-btn" disabled={pending || !!error} aria-pressed={locked} onClick={() => setOperation({ title: locked ? '解锁' : '锁定', target, path: base + '/lock', method: 'PUT', body: { locked: !locked, confirmed: locked } })}>{locked ? '解锁' : '锁定'}</button></div>}</>;
-        }} />
+        ]} onCardClick={row => { if (row['.id']) setSheet({ type: 'lease', key: row['.id'] }); }} renderCard={row => <>
+          <div className="vm-card-top"><div><strong className="mono">{row.address || '—'}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{[row['host-name'], row['mac-address']].filter(Boolean).join(' · ') || '—'}</p></div>
+            <div className="vm-card-right">{badge((row.status === 'bound' ? '在线' : row.status || '未知') + ' · ' + (row.dynamic === 'true' ? '动态' : '静态'), row.status === 'bound')}
+              {row['.id'] && <button type="button" className="icon-action sheet-open" aria-haspopup="dialog" aria-label={'操作 ' + (row.address || row['.id'])}
+                onClick={e => { e.stopPropagation(); setSheet({ type: 'lease', key: row['.id']! }); }}>⋯</button>}
+            </div>
+          </div><dl className="ros-card-kv"><div><dt>到期时间</dt><dd>{row['expires-after'] || '—'}</dd></div><div><dt>备注</dt><dd>{row.comment || '—'}</dd></div></dl>
+        </>} />
       </> : tab === '路由与策略' ? <>
         <ROSTable title="IP 地址" rows={data.addresses} columns={[[ '地址', 'address'], ['接口', 'interface'], ['网络', 'network']]} />
         <ROSTable title="DHCP 客户端" rows={data.dhcp_clients} columns={[[ '接口', 'interface'], ['地址', 'address'], ['网关', 'gateway'], ['状态', 'status']]} />
         <ROSTable title="路由表" rows={data.routes} columns={[[ '目的网络', 'dst-address'], ['网关', 'gateway'], ['距离', 'distance'], ['路由表', 'routing-table'],
           ['状态', row => badge(row.active === 'true' ? '活跃' : '未活跃', row.active === 'true')]]} />
-        <div className="toolbar ros-toolbar"><label>防火墙规则类型<select value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
+        <div className="toolbar ros-toolbar"><label>防火墙规则类型<select value={kind} onChange={e => { setSheet(undefined); setKind(e.target.value as typeof kind); }}>
           {firewallKinds.map(value => <option key={value} value={value}>{firewallLabels[value]}</option>)}
         </select></label></div>
         <ROSTable searchable title="防火墙规则" rows={data.firewall[kind]} columns={[
@@ -280,7 +307,13 @@ export function ROS({ service, edit }: {
           ['匹配', row => [row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'],
           ['状态', row => badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')],
           ['操作', row => row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])],
-        ]} renderCard={row => <><div className="vm-card-top"><div><strong>{row.chain} · {row.action}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row.comment || '—'}</p></div>{badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')}</div><div className="ros-card-match mono">{[row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'}</div>{row['.id'] && toggleControls(row, '/firewall/' + kind + '/' + encodeURIComponent(row['.id']), row.comment || kind + ' ' + row['.id'])}</>} />
+        ]} onCardClick={row => { if (row['.id']) setSheet({ type: 'firewall', key: row['.id'], kind }); }} onSearchChange={() => setSheet(undefined)}
+          renderCard={row => <><div className="vm-card-top"><div><strong>{row.chain} · {row.action}</strong>{row.locked === 'true' && <span className="lock-tag">核心锁定</span>}<p className="vm-sub">{row.comment || '—'}</p></div>
+            <div className="vm-card-right">{badge(row.disabled === 'true' ? '已禁用' : '已启用', row.disabled !== 'true')}
+              {row['.id'] && <button type="button" className="icon-action sheet-open" aria-haspopup="dialog" aria-label={'操作 ' + (row.comment || kind + ' ' + row['.id'])}
+                onClick={e => { e.stopPropagation(); setSheet({ type: 'firewall', key: row['.id']!, kind }); }}>⋯</button>}
+            </div>
+          </div><div className="ros-card-match mono">{[row.protocol, row['src-address'], row['dst-address'], row['in-interface'], row['out-interface']].filter(Boolean).join(' · ') || '—'}</div></>} />
       </> : <>
         <section className="ros-section">
           <h2 className="fnos-section-title">快速 Ping</h2>
@@ -295,6 +328,21 @@ export function ROS({ service, edit }: {
         </section>
         <ROSTable searchable title="RouterOS 日志" rows={[...data.logs].reverse()} columns={[[ '时间', 'time'], ['主题', 'topics'], ['消息', 'message']]} renderCard={row => <><div className="ros-log-meta"><span className="mono">{row.time || '—'}</span><span>{row.topics || '—'}</span></div><p className="ros-card-log">{row.message || '—'}</p></>} />
       </>}
+    {sheet && sheetRow && <ActionSheet title={sheetTarget}
+      subtitle={[(sheet.type === 'interface' ? '网络接口' : sheet.type === 'lease' ? 'DHCP 租约' : firewallLabels[sheet.kind] + '规则'),
+        sheetLocked ? '核心锁定' : ''].filter(Boolean).join(' · ')} close={() => setSheet(undefined)}>
+      {sheet.type === 'lease' ? <>
+        {sheetRow.dynamic === 'true' && <button type="button" className="sheet-btn primary" disabled={pending || !!error || sheetLocked}
+          onClick={() => confirmSheet({ title: '转为静态', target: sheetTarget, path: sheetBase + '/static', method: 'POST' })}>转为静态</button>}
+        <button type="button" className="sheet-btn" disabled={pending || !!error || sheetLocked}
+          onClick={() => confirmSheet({ title: '编辑备注', target: sheetTarget, path: sheetBase + '/comment', method: 'PUT', comment: sheetRow.comment ?? '' })}>编辑备注</button>
+      </> : <button type="button" className={'sheet-btn ' + (sheetDisabled ? 'primary' : 'danger')}
+        disabled={pending || !!error || sheetLocked || sheetRow.dynamic === 'true'} title={sheetLocked ? lockTitle : undefined}
+        onClick={() => confirmSheet({ title: sheetDisabled ? '启用' : '禁用', target: sheetTarget, path: sheetBase + '/toggle', method: 'POST', body: { disabled: !sheetDisabled } })}>{sheetDisabled ? '启用' : '禁用'}</button>}
+      <button type="button" className="sheet-btn" disabled={pending || !!error} aria-pressed={sheetLocked}
+        onClick={() => confirmSheet({ title: sheetLocked ? '解锁' : '锁定', target: sheetTarget, path: sheetBase + '/lock', method: 'PUT', body: { locked: !sheetLocked, confirmed: sheetLocked } })}>
+        {sheet.type === 'lease' ? (sheetLocked ? '解锁' : '锁定') : (sheetLocked ? '解除核心锁定' : '核心锁定')}</button>
+    </ActionSheet>}
     {operation && <Modal small title={'确认' + operation.title} close={() => { if (!pending) setOperation(undefined); }}>
       <form onSubmit={e => { e.preventDefault(); void submit(operation); }}>
         <div className="modal-body">

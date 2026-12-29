@@ -217,9 +217,12 @@ function row(document, name) {
 }
 
 async function openGuestSheet(card) {
-  const opener = button(card, '操作');
-  assert.ok(opener.matches('.sheet-open[aria-haspopup="dialog"]'));
-  assert.ok(!card.querySelector('.overflow-menu'));
+  const opener = card.querySelector('.sheet-open');
+  assert.ok(opener?.matches('.icon-action[aria-haspopup="dialog"]'));
+  assert.match(opener.getAttribute('aria-label'), /^操作 /);
+  assert.ok(opener.closest('.vm-card-top .vm-card-right')?.querySelector('.badge'));
+  assert.ok(card.classList.contains('clickable'));
+  assert.ok(!card.querySelector('.overflow-menu, .op-group, .btn.sheet-open'));
   opener.click();
   const sheet = () => card.ownerDocument.querySelector('.action-sheet[role="dialog"]');
   await until(sheet, 'guest action sheet opens');
@@ -1042,11 +1045,30 @@ test('reboot checks uptime and an unconfirmed transition expires within 30 secon
   assert.match(document.querySelector('.toast.error').textContent, /尚未确认/);
 });
 
+test('mobile PVE cards open sheets from the compact button or card, but not selected text', async t => {
+  const { document, window } = fixture(t, '#/pve/pve-1', { viewportWidth: 390 });
+  await until(() => document.querySelector('.vm-card'), 'PVE cards render');
+  const card = document.querySelector('.vm-card');
+  assert.equal(card.querySelector('.sheet-open').getAttribute('aria-label'), '操作 Router');
+  button(await openGuestSheet(card), '取消').click();
+  await until(() => !document.querySelector('.action-sheet'), 'button sheet closed');
+  const selection = window.getSelection();
+  selection.selectAllChildren(card.querySelector('.vm-name'));
+  card.querySelector('.vm-card-meta').click();
+  await delay(0);
+  assert.equal(document.querySelector('.action-sheet'), null, 'selecting guest text does not open a sheet');
+  selection.removeAllRanges();
+  card.querySelector('.vm-card-meta').click();
+  await until(() => document.querySelector('.action-sheet'), 'card body opens sheet');
+  assert.equal(document.querySelector('.sheet-title').textContent, 'Router');
+});
+
 test('mobile PVE sheet follows polling, hides invalid power actions and clears on node change', async t => {
   const { document, window, guests, intervals } = fixture(t, '#/pve/pve-1', { viewportWidth: 390,
     pveNodes: [{ node: 'pve', status: 'online' }, { node: 'other', status: 'offline' }] });
   guests[0].name = '';
   await until(() => document.querySelector('.vm-card'), 'PVE cards render');
+  assert.equal(document.querySelector('.sheet-open').getAttribute('aria-label'), '操作 100');
   const sheet = await openGuestSheet(document.querySelector('.vm-card'));
   assert.equal(sheet.querySelector('.sheet-title').textContent, 'QEMU 100');
   for (const status of ['paused', 'unknown']) {
@@ -2594,9 +2616,12 @@ test('RouterOS cards mirror searchable tables, preserve lock safety, and confirm
   const dialog = () => document.querySelector('dialog[open]');
   await until(() => panel()?.querySelector('.ros-table'), 'interface table loaded');
   const card = () => panel().querySelector('.ros-cards');
+  const sheet = () => document.querySelector('.action-sheet');
   assert.equal(card().getAttribute('aria-label'), '网络接口 卡片');
   assert.equal(card().querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
-  assert.equal([...card().querySelectorAll('button')].find(b => b.textContent === '禁用').disabled, true);
+  assert.equal(button(await openGuestSheet(card().querySelector('.ros-card')), '禁用').disabled, true);
+  button(sheet(), '取消').click();
+  await until(() => !sheet(), 'interface sheet closes');
   setField(window, panel().querySelector('input[type=search]'), 'ether1');
   await until(() => card().querySelectorAll('.ros-card').length === 1, 'filtered interface card');
   assert.equal(card().querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
@@ -2605,16 +2630,34 @@ test('RouterOS cards mirror searchable tables, preserve lock safety, and confirm
   assert.equal(panel().querySelector('.ros-cards')?.querySelectorAll('.ros-card').length ?? 0, panel().querySelectorAll('.ros-table tbody tr').length);
   setField(window, panel().querySelector('input[type=search]'), '');
   await until(() => card().querySelectorAll('.ros-card').length === 1, 'interface restored');
-  [...card().querySelectorAll('button')].find(b => b.textContent === '解锁').click();
+  button(await openGuestSheet(card().querySelector('.ros-card')), '解除核心锁定').click();
   await until(() => dialog()?.textContent.includes('确认解锁'), 'card action opens existing confirmation');
+  assert.equal(sheet(), null, 'confirmation replaces the sheet');
   button(dialog(), '取消').click();
+  await until(() => !dialog(), 'interface confirmation canceled');
 
   button(panel(), 'DHCP 终端').click();
   await until(() => panel().querySelector('.ros-cards[aria-label="DHCP 租约 卡片"]'), 'lease cards shown');
   const leaseCard = panel().querySelector('.ros-cards');
   assert.equal(leaseCard.querySelectorAll('.ros-card').length, panel().querySelectorAll('.ros-table tbody tr').length);
-  assert.equal([...leaseCard.querySelectorAll('button')].find(b => b.textContent === '转为静态').disabled, true);
-  assert.equal([...leaseCard.querySelectorAll('button')].find(b => b.textContent === '编辑备注').disabled, true);
+  await openGuestSheet(leaseCard.querySelector('.ros-card'));
+  assert.equal(button(sheet(), '转为静态').disabled, true);
+  assert.equal(button(sheet(), '编辑备注').disabled, true);
+  button(sheet(), '解锁').click();
+  await until(() => dialog()?.textContent.includes('确认解锁'), 'lease unlock opens existing confirmation');
+  assert.equal(sheet(), null);
+  button(dialog(), '取消').click();
+  await until(() => !dialog(), 'lease confirmation canceled');
+  const staticCard = leaseCard.querySelectorAll('.ros-card')[1];
+  staticCard.click();
+  await until(sheet, 'whole lease card opens sheet');
+  assert.doesNotMatch(sheet().textContent, /转为静态/);
+  button(sheet(), '编辑备注').click();
+  await until(() => dialog()?.textContent.includes('确认编辑备注'), 'static lease keeps comment editing');
+  assert.ok(dialog().querySelector('input[maxlength="256"]'));
+  assert.equal(sheet(), null);
+  button(dialog(), '取消').click();
+  await until(() => !dialog(), 'comment confirmation canceled');
 
   button(panel(), '路由与策略').click();
   await until(() => panel().querySelector('.ros-cards[aria-label="IP 地址 卡片"]'), 'route cards shown');
@@ -2623,12 +2666,119 @@ test('RouterOS cards mirror searchable tables, preserve lock safety, and confirm
   const logSection = [...panel().querySelectorAll('.ros-section')].find(section => section.querySelector('h2')?.textContent === 'RouterOS 日志');
   assert.equal(logSection.querySelector('.ros-cards').querySelectorAll('.ros-card').length, logSection.querySelectorAll('.ros-table tbody tr').length);
   assert.match(logSection.querySelector('.ros-card-log').textContent, /router started/);
+  assert.equal(logSection.querySelector('.sheet-open, .clickable'), null, 'device logs remain read-only');
   button(panel(), '路由与策略').click();
   await until(() => panel().querySelector('.ros-cards[aria-label="防火墙规则 卡片"]'), 'firewall cards shown');
   const ruleSection = [...panel().querySelectorAll('.ros-section')].find(section => section.querySelector('h2')?.textContent === '防火墙规则');
   const ruleCard = ruleSection.querySelector('.ros-cards');
   assert.equal(ruleCard.querySelectorAll('.ros-card').length, ruleSection.querySelectorAll('.ros-table tbody tr').length);
-  assert.equal([...ruleCard.querySelectorAll('button')].find(b => b.textContent === '禁用').disabled, true);
+  assert.equal(button(await openGuestSheet(ruleCard.querySelector('.ros-card')), '禁用').disabled, true);
+  button(sheet(), '解除核心锁定').click();
+  await until(() => dialog()?.textContent.includes('确认解锁'), 'firewall unlock opens existing confirmation');
+  assert.equal(sheet(), null);
+});
+
+for (const entry of [
+  { tab: '接口与流量', region: '网络接口', action: '禁用', path: '/interfaces/ether1/toggle', method: 'POST', payload: { disabled: true } },
+  { tab: 'DHCP 终端', region: 'DHCP 租约', action: '转为静态', path: '/leases/*B/static', method: 'POST' },
+  { tab: 'DHCP 终端', region: 'DHCP 租约', action: '编辑备注', path: '/leases/*B/comment', method: 'PUT', payload: { comment: '移动端备注' } },
+  { tab: '路由与策略', region: '防火墙规则', action: '启用', path: '/firewall/filter/*F/toggle', method: 'POST', payload: { disabled: false } },
+]) {
+  test('RouterOS mobile sheet confirms and submits ' + entry.region + ' ' + entry.action, async t => {
+    const data = structuredClone(rosDashboard);
+    data.interfaces[0].locked = 'false';
+    Object.assign(data.firewall.filter[0], { locked: 'false', disabled: 'true' });
+    const { document, window, calls } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService], extraROS: ({ url }) => {
+      if (url.endsWith('/dashboard')) return { data };
+      assert.ok(url.endsWith(entry.path), 'only the selected target is mutated');
+      return { data: {} };
+    } });
+    await until(() => document.querySelector('.ros-card'), 'RouterOS cards loaded');
+    button(document.querySelector('.ros-panel'), entry.tab).click();
+    const card = () => document.querySelector('.ros-cards[aria-label="' + entry.region + ' 卡片"] .ros-card');
+    await until(card, 'target card shown');
+    const sheet = await openGuestSheet(card());
+    const mutations = () => calls.filter(call => call.url.endsWith(entry.path));
+    button(sheet, entry.action).click();
+    const dialog = () => document.querySelector('dialog[open]');
+    await until(dialog, 'existing confirmation opened');
+    assert.equal(document.querySelector('.action-sheet'), null);
+    assert.match(dialog().querySelector('h2').textContent, new RegExp('确认' + entry.action));
+    assert.equal(mutations().length, 0, 'no mutation before confirmation');
+    if (entry.action === '编辑备注') setField(window, dialog().querySelector('input'), entry.payload.comment);
+    button(dialog(), '确认操作').click();
+    await until(() => mutations().length === 1 && !dialog(), 'confirmed operation submitted');
+    assert.equal(mutations()[0].method, entry.method);
+    assert.deepEqual(mutations()[0].body && JSON.parse(mutations()[0].body), entry.payload);
+  });
+}
+
+test('RouterOS sheets use fresh targets and close on removal, view, search or filter changes', async t => {
+  const data = structuredClone(rosDashboard);
+  let failed = false;
+  const { document, window } = fixture(t, '#/ros/edge', { viewportWidth: 390, initialServices: [routerService], extraROS: ({ url }) => {
+    assert.ok(url.endsWith('/dashboard'));
+    return failed ? { data: { error: '暂时不可用' }, status: 503 } : { data };
+  } });
+  const panel = () => document.querySelector('.ros-panel');
+  const card = region => panel()?.querySelector('.ros-cards[aria-label="' + region + ' 卡片"] .ros-card');
+  const sheet = () => document.querySelector('.action-sheet');
+  const refresh = () => button(panel(), '刷新').click();
+  await until(() => card('网络接口'), 'interface card loaded');
+  const selection = window.getSelection();
+  selection.selectAllChildren(card('网络接口').querySelector('strong'));
+  card('网络接口').click();
+  await delay(0);
+  assert.equal(sheet(), null, 'selected RouterOS text does not open a sheet');
+  selection.removeAllRanges();
+  card('网络接口').click();
+  await until(sheet, 'whole interface card opens sheet');
+  assert.ok(button(sheet(), '禁用').disabled);
+  data.interfaces[0].locked = 'false';
+  refresh();
+  await until(() => !button(sheet(), '禁用').disabled, 'sheet follows refreshed lock state');
+  failed = true;
+  refresh();
+  await until(() => panel().querySelector('[role=alert]'), 'refresh error shown');
+  assert.ok(button(sheet(), '禁用').disabled);
+  assert.ok(button(sheet(), '核心锁定').disabled, 'stale dashboard cannot mutate a target');
+  failed = false;
+  const original = data.interfaces.splice(0);
+  refresh();
+  await until(() => !sheet() && !card('网络接口'), 'removed target closes sheet');
+  data.interfaces.push(...original);
+  refresh();
+  await until(() => card('网络接口'), 'interface restored');
+  assert.equal(sheet(), null, 'restored target does not revive an old sheet');
+  await openGuestSheet(card('网络接口'));
+  button(panel(), 'DHCP 终端').click();
+  await until(() => card('DHCP 租约') && !sheet(), 'view change closes sheet');
+  await openGuestSheet(card('DHCP 租约'));
+  const filter = panel().querySelector('.ros-toolbar select');
+  filter.value = 'static';
+  filter.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => !sheet() && !card('DHCP 租约').textContent.includes('workstation'), 'lease filter closes invalid sheet');
+  filter.value = 'all';
+  filter.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => card('DHCP 租约').textContent.includes('workstation'), 'all leases restored');
+  await openGuestSheet(card('DHCP 租约'));
+  setField(window, panel().querySelector('input[type=search]'), 'printer');
+  await until(() => !sheet() && !card('DHCP 租约').textContent.includes('workstation'), 'lease search closes sheet');
+  button(panel(), '路由与策略').click();
+  await until(() => card('防火墙规则'), 'firewall shown');
+  await openGuestSheet(card('防火墙规则'));
+  const kind = panel().querySelector('.ros-toolbar select');
+  kind.value = 'nat';
+  kind.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => !sheet() && !card('防火墙规则'), 'rule kind change closes sheet');
+  kind.value = 'filter';
+  kind.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => card('防火墙规则'), 'filter rules restored');
+  assert.equal(sheet(), null, 'returning to a kind does not restore a sheet');
+  card('防火墙规则').click();
+  await until(sheet, 'whole firewall card opens sheet');
+  setField(window, panel().querySelector('input[aria-label="搜索防火墙规则"]'), 'not-present');
+  await until(() => !sheet() && !card('防火墙规则'), 'rule search closes sheet');
 });
 
 test('RouterOS console polls traffic without overlap or remounting interface and lease tables', async t => {
@@ -2879,7 +3029,7 @@ test('fnOS select-all preserves hidden rows and batch start targets only stopped
   await until(() => !panel.querySelector('.batch-bar') && !header().checked, 'completion clears selection');
 });
 
-test('mobile container card opens bottom action sheet with large actions', async t => {
+test('mobile container cards open compact sheets without intercepting selection or selected text', async t => {
   const { document, window } = fixture(t, '#/fnos/nas-1', { viewportWidth: 390, initialServices: [nasService],
     extraFNOS: ({ url }) => {
       if (url.endsWith('/dashboard')) return { data: nasDashboard };
@@ -2889,10 +3039,28 @@ test('mobile container card opens bottom action sheet with large actions', async
   const panel = document.querySelector('.fnos-panel');
   button(panel, 'Docker 容器').click();
   await until(() => panel.querySelector('.vm-card .sheet-open'), 'mobile cards render');
-  const opener = panel.querySelector('.vm-card .sheet-open');
-  opener.focus(); opener.click();
-  await until(() => document.querySelector('.action-sheet'), 'sheet opens');
-  const sheet = document.querySelector('.action-sheet');
+  const card = panel.querySelector('.vm-card');
+  const checkbox = card.querySelector('.card-select input');
+  checkbox.click();
+  await until(() => checkbox.checked, 'container selected');
+  assert.equal(document.querySelector('.action-sheet'), null, 'checkbox does not open sheet');
+  card.querySelector('.card-select').click();
+  await until(() => !checkbox.checked, 'label toggles container selection');
+  assert.equal(document.querySelector('.action-sheet'), null, 'label does not open sheet');
+  const selection = window.getSelection();
+  selection.selectAllChildren(card.querySelector('.vm-name'));
+  card.click();
+  await delay(0);
+  assert.equal(document.querySelector('.action-sheet'), null, 'selecting container text does not open sheet');
+  selection.removeAllRanges();
+  card.querySelector('.fnos-image').click();
+  await until(() => document.querySelector('.action-sheet'), 'card body opens sheet');
+  button(document.querySelector('.action-sheet'), '取消').click();
+  await until(() => !document.querySelector('.action-sheet'), 'card sheet closed');
+  const opener = card.querySelector('.sheet-open');
+  assert.equal(opener.getAttribute('aria-label'), '操作 WebNAS');
+  opener.focus();
+  const sheet = await openGuestSheet(card);
   assert.match(sheet.textContent, /WebNAS/);
   assert.ok(button(sheet, '重启（锁定）').disabled);
   assert.ok(button(sheet, '停止（锁定）').disabled);
@@ -3014,8 +3182,7 @@ test('fnOS lock set through one service blocks image and Compose upgrades throug
     return row(document, worker.name);
   };
   await openContainers();
-  button(document.querySelectorAll('.vm-cards .vm-card')[1], '操作').click();
-  await until(() => document.querySelector('.sheet-backdrop'), 'container action sheet');
+  await openGuestSheet(document.querySelectorAll('.vm-cards .vm-card')[1]);
   button(document.querySelector('.action-sheet'), '核心锁定').click();
   await until(dialog, 'confirm lock');
   button(dialog(), '确认操作').click();
@@ -3023,8 +3190,7 @@ test('fnOS lock set through one service blocks image and Compose upgrades throug
   window.location.hash = '#/fnos/nas-peer';
   await until(() => document.querySelector('.fnos-panel h1')?.textContent.includes(peer.name), 'opened peer');
   await openContainers();
-  button(document.querySelectorAll('.vm-cards .vm-card')[1], '操作').click();
-  await until(() => document.querySelector('.sheet-backdrop'), 'locked container action sheet');
+  await openGuestSheet(document.querySelectorAll('.vm-cards .vm-card')[1]);
   assert.equal(button(document.querySelector('.action-sheet'), '启动（锁定）').disabled, true);
   button(document.querySelector('[aria-label="NAS 视图"]'), 'Docker 镜像').click();
   await until(() => document.querySelector('.image-table tbody tr'), 'images loaded');
