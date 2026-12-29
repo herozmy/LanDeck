@@ -153,7 +153,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, auditEntries = [], v
       status = 202;
       data = { status: 'accepted' };
     } else if (extraPVE && url.startsWith('/api/services/') && url.includes('/nodes/pve/')) {
-      ({ data, status = 200 } = extraPVE({ url, method, payload }));
+      ({ data, status = 200 } = await extraPVE({ url, method, payload }));
     } else {
       throw new window.Error('Unexpected fetch: ' + url);
     }
@@ -203,6 +203,16 @@ function row(document, name) {
   const result = [...document.querySelectorAll('tbody tr')].find(item => item.textContent.includes(name));
   assert.ok(result, 'missing guest: ' + name);
   return result;
+}
+
+async function openGuestSheet(card) {
+  const opener = button(card, '操作');
+  assert.ok(opener.matches('.sheet-open[aria-haspopup="dialog"]'));
+  assert.ok(!card.querySelector('.overflow-menu'));
+  opener.click();
+  const sheet = () => card.ownerDocument.querySelector('.action-sheet[role="dialog"]');
+  await until(sheet, 'guest action sheet opens');
+  return sheet();
 }
 
 async function fastTick(app) {
@@ -770,6 +780,88 @@ test('reboot checks uptime and an unconfirmed transition expires within 30 secon
   assert.match(document.querySelector('.toast.error').textContent, /尚未确认/);
 });
 
+test('mobile PVE sheet follows polling, hides invalid power actions and clears on node change', async t => {
+  const { document, window, guests, intervals } = fixture(t, '#/pve/pve-1', { viewportWidth: 390,
+    pveNodes: [{ node: 'pve', status: 'online' }, { node: 'other', status: 'offline' }] });
+  guests[0].name = '';
+  await until(() => document.querySelector('.vm-card'), 'PVE cards render');
+  const sheet = await openGuestSheet(document.querySelector('.vm-card'));
+  assert.equal(sheet.querySelector('.sheet-title').textContent, 'QEMU 100');
+  for (const status of ['paused', 'unknown']) {
+    guests[0].status = status;
+    for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+    await until(() => sheet.querySelector('.sheet-sub')?.textContent === 'QEMU 100 · ' + status, 'sheet reflects ' + status);
+    assert.doesNotMatch(row(document, '100').textContent, /开机|重启/);
+    assert.ok(!sheet.querySelector('.primary'));
+    assert.doesNotMatch(sheet.textContent, /开机|重启|关机|强停/);
+  }
+  Object.assign(guests[0], { status: 'stopped', locked: true });
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  await until(() => sheet.querySelector('.sheet-sub')?.textContent === 'QEMU 100 · 已停止 · 核心锁定', 'lock updated');
+  assert.ok(button(sheet, '开机（锁定）').disabled);
+
+  const select = document.querySelector('.node-controls select');
+  select.value = 'other';
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => !select.disabled && !document.querySelector('.sheet-backdrop, .vm-card'), 'offline node clears sheet');
+  select.value = 'pve';
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => document.querySelector('.vm-card'), 'original guests restored');
+  assert.ok(!document.querySelector('.sheet-backdrop'));
+});
+
+test('mobile PVE starts directly and keeps lock controls available while power is syncing', async t => {
+  const { promise: holdLock, resolve: releaseLock } = Promise.withResolvers();
+  const { document, calls, guests } = fixture(t, '#/pve/pve-1', { viewportWidth: 390, async extraPVE({ url, payload }) {
+    assert.ok(url.endsWith('/lxc/101/lock'));
+    if (payload.locked) await holdLock;
+    guests[1].locked = payload.locked;
+    return { data: { locked: payload.locked } };
+  } });
+  await until(() => document.querySelectorAll('.vm-card').length === 2, 'PVE cards render');
+  const card = document.querySelectorAll('.vm-card')[1];
+  button(await openGuestSheet(card), '开机').click();
+  await until(() => card.querySelector('.badge.starting'), 'start submitted without confirmation');
+  assert.ok(!document.querySelector('.sheet-backdrop, dialog'));
+  assert.deepEqual(JSON.parse(calls.find(c => c.url.endsWith('/lxc/101/power')).body), { action: 'start', confirmed: false });
+  const sheet = await openGuestSheet(card);
+  assert.ok(button(sheet, '开机').disabled);
+  button(sheet, '核心锁定').click();
+  await until(() => !document.querySelector('.sheet-backdrop, dialog'), 'lock submitted without confirmation');
+  const pendingSheet = await openGuestSheet(card);
+  assert.ok(button(pendingSheet, '核心锁定').disabled);
+  releaseLock();
+  await until(() => card.querySelector('.lock-tag'), 'lock applied directly');
+  button(pendingSheet, '解除核心锁定').click();
+  await until(() => document.querySelector('dialog[open]'), 'unlock requires confirmation');
+  assert.ok(!document.querySelector('.sheet-backdrop'));
+  const locks = () => calls.filter(c => c.url.endsWith('/lock')).map(c => JSON.parse(c.body));
+  assert.deepEqual(locks(), [{ locked: true, confirmed: false }]);
+  button(document.querySelector('dialog'), '确认操作').click();
+  await until(() => !card.querySelector('.lock-tag'), 'unlock applied');
+  assert.deepEqual(locks()[1], { locked: false, confirmed: true });
+});
+
+for (const [label, action] of [['重启', 'reboot'], ['关机', 'shutdown'], ['强停', 'stop']]) {
+  test('mobile PVE requires confirmation before ' + action, async t => {
+    const { document, calls } = fixture(t, '#/pve/pve-1', { viewportWidth: 390 });
+    await until(() => document.querySelector('.vm-card'), 'PVE cards render');
+    const sheet = await openGuestSheet(document.querySelector('.vm-card'));
+    button(sheet, label).click();
+    await until(() => document.querySelector('dialog[open]'), 'confirmation replaces sheet');
+    assert.ok(!document.querySelector('.sheet-backdrop'));
+    const dialog = document.querySelector('dialog');
+    assert.ok(dialog.textContent.includes('确认' + label));
+    assert.match(dialog.textContent, /QEMU 100 · Router/);
+    const power = () => calls.filter(c => c.url.endsWith('/power'));
+    assert.equal(power().length, 0);
+    button(dialog, '确认操作').click();
+    await until(() => power().length === 1, 'confirmed power submitted');
+    assert.equal(power()[0].url, '/api/services/pve-1/pve/nodes/pve/qemu/100/power');
+    assert.deepEqual(JSON.parse(power()[0].body), { action, confirmed: true });
+  });
+}
+
 test('snapshot and vzdump controls enforce confirmations, refresh results and poll live task logs', async t => {
   const upid = 'UPID:pve:00000001:00000002:00000003:vzdump:100:root@pam!test:';
   const volid = 'local:backup/vm/100/2026-12-10T00:00:00Z';
@@ -824,11 +916,15 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   const dialog = () => document.querySelector('dialog[open]');
   const callsFor = (method, ending) => calls.filter(call => call.method === method && call.url.endsWith(ending));
   await until(() => document.querySelector('.vm-card .vm-name')?.textContent.includes('核心锁定'), 'locked guest is rendered');
-  button(row(document, 'Router'), 'Router 更多操作').click();
-  await until(() => document.querySelector('.overflow-item'), 'Router overflow menu opened');
-  assert.ok(button(document, '快照 / 备份'));
-  button(document, '快照 / 备份').click();
+  const sheet = await openGuestSheet(document.querySelector('.vm-card'));
+  assert.equal(sheet.querySelector('.sheet-title').textContent, 'Router');
+  assert.equal(sheet.querySelector('.sheet-sub').textContent, 'QEMU 100 · 运行中 · 核心锁定');
+  for (const label of ['重启（锁定）', '关机（锁定）', '强停（锁定）']) assert.ok(button(sheet, label).disabled);
+  assert.ok(button(sheet, '重启（锁定）').matches('.sheet-btn.primary'));
+  assert.ok(button(sheet, '强停（锁定）').matches('.sheet-btn.danger'));
+  button(sheet, '快照 / 备份').click();
   await until(() => dialog()?.querySelectorAll('.pve-snapshot').length === 3, 'snapshots loaded in mobile entry modal');
+  assert.ok(!document.querySelector('.sheet-backdrop'));
   assert.ok(dialog().classList.contains('service-modal'));
   assert.match(dialog().textContent, /当前状态/);
   assert.match(dialog().textContent, /含内存/);

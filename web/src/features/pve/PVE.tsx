@@ -3,7 +3,7 @@ import { api, formatLoadavg, message, powerNames, servicePath, type Audit, type 
 import { Modal } from '../../shared/Modal';
 import { AuditLog } from '../../shared/audit';
 import { Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
-import { OverflowMenu, Toasts, useToasts } from '../../shared/ui';
+import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { serviceLinks } from '../../shared/links';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
 
@@ -65,8 +65,10 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
 }) {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
+  const [sheet, setSheet] = useState<{ node: string; key: string }>();
   const selectedRef = useRef('');
   const selectNode = useCallback((node: string) => {
+    if (selectedRef.current !== node) setSheet(undefined);
     selectedRef.current = node;
     setSelected(node);
   }, []);
@@ -93,6 +95,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
   const guests = data?.guests ?? [];
   const nodePath = selected ? base + '/' + encodeURIComponent(selected) : '';
   const selectedGuest = management?.node === selected ? guests.find(g => guestKey(g) === management.key) : undefined;
+  const sheetGuest = sheet?.node === selected ? guests.find(g => guestKey(g) === sheet.key) : undefined;
   const protection = { nodePath, tasks: enhanced.tasks.filter(task => task.nodePath === nodePath),
     revision: enhanced.revision, track: enhanced.track, changed: enhanced.changed, auditChanged };
   const tracking = Object.values(transitions);
@@ -183,6 +186,7 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
   }, [transitions, toast]);
 
   async function change(guest: Guest, action: Power | 'lock' | 'unlock', node = selected) {
+    setSheet(undefined);
     const key = guestKey(guest);
     const power = action !== 'lock' && action !== 'unlock';
     if (pending.current.has(key) || (power && transitions[key])) return;
@@ -214,13 +218,17 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     }
   }
 
+  function operationState(key?: string) {
+    const transition = key ? transitions[key] : undefined;
+    const sending = !!key && submitting.has(key);
+    return { transition, sending, busy: !!transition || sending };
+  }
+
   function operations(guest: Guest) {
     const running = guest.status === 'running';
     const stopped = guest.status === 'stopped';
     const key = guestKey(guest);
-    const transition = transitions[key];
-    const sending = submitting.has(key);
-    const busy = !!transition || sending;
+    const { transition, sending, busy } = operationState(key);
     const lockAction = guest.locked ? () => setConfirm({ node: selected, guest, action: 'unlock' }) : () => void change(guest, 'lock');
     return <div className="op-group">
       {busy ? <button className={'op-btn busy ' + (transition?.action === 'start' ? 'starting' : transition ? 'warn' : '')} disabled>
@@ -228,8 +236,8 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
       </button> : stopped
         ? <button className="op-btn start" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
           onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>
-        : <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
-          onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button>}
+        : running ? <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
+          onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button> : null}
       <OverflowMenu label={(guest.name || guest.vmid) + ' 更多操作'} items={[
         ...(running ? [
           { label: guest.locked ? '关机（锁定）' : '关机', disabled: busy || guest.locked, title: guest.locked ? lockTitle : undefined,
@@ -241,6 +249,13 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
         { label: '快照 / 备份', run: () => setManagement({ node: selected, key }) },
       ]} />
     </div>;
+  }
+
+  const { sending, busy } = operationState(sheet?.key);
+  function confirmSheet(action: Power | 'unlock') {
+    if (!sheetGuest) return;
+    setSheet(undefined);
+    setConfirm({ node: selected, guest: sheetGuest, action });
   }
 
   return <>
@@ -317,7 +332,8 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
           return <article className={style} key={guestKey(g)}>
             <div className="vm-card-top"><div><GuestName guest={g} transition={transition} /></div><GuestStatus status={g.status} transition={transition} /></div>
             <div className="vm-card-meta"><span className="kind-tag">{g.kind.toUpperCase()}</span><span>{percent(g.cpu)} · {mib(g.mem)} / {mib(g.maxmem)} MiB</span></div>
-            {operations(g)}
+            <button type="button" className="btn sheet-open" aria-haspopup="dialog"
+              onClick={() => setSheet({ node: selected, key: guestKey(g) })}>操作</button>
           </article>;
         })}</div>
       </>}
@@ -327,6 +343,30 @@ export function PVE({ service, edit, add, entries, auditChanged, enhanced }: {
     </>}
     <AuditLog entries={entries} />
     <Toasts toasts={toasts} />
+    {sheetGuest && <ActionSheet title={sheetGuest.name || (sheetGuest.kind.toUpperCase() + ' ' + sheetGuest.vmid)}
+      subtitle={[sheetGuest.kind.toUpperCase() + ' ' + sheetGuest.vmid,
+        sheetGuest.status === 'running' ? '运行中' : sheetGuest.status === 'stopped' ? '已停止' : sheetGuest.status,
+        sheetGuest.locked ? '核心锁定' : ''].filter(Boolean).join(' · ')}
+      close={() => setSheet(undefined)}>
+      {sheetGuest.status === 'stopped' &&
+        <button type="button" className="sheet-btn primary" disabled={busy || sheetGuest.locked}
+          onClick={() => void change(sheetGuest, 'start')}>{sheetGuest.locked ? '开机（锁定）' : '开机'}</button>}
+      {sheetGuest.status === 'running' &&
+        <button type="button" className="sheet-btn primary" disabled={busy || sheetGuest.locked}
+          onClick={() => confirmSheet('reboot')}>{sheetGuest.locked ? '重启（锁定）' : '重启'}</button>}
+      <button type="button" className="sheet-btn" onClick={() => {
+        setSheet(undefined); setManagement({ node: selected, key: guestKey(sheetGuest) });
+      }}>快照 / 备份</button>
+      <button type="button" className="sheet-btn" disabled={sending}
+        onClick={() => sheetGuest.locked ? confirmSheet('unlock') : void change(sheetGuest, 'lock')}>
+        {sheetGuest.locked ? '解除核心锁定' : '核心锁定'}</button>
+      {sheetGuest.status === 'running' && <>
+        <button type="button" className="sheet-btn" disabled={busy || sheetGuest.locked}
+          onClick={() => confirmSheet('shutdown')}>{sheetGuest.locked ? '关机（锁定）' : '关机'}</button>
+        <button type="button" className="sheet-btn danger" disabled={busy || sheetGuest.locked}
+          onClick={() => confirmSheet('stop')}>{sheetGuest.locked ? '强停（锁定）' : '强停'}</button>
+      </>}
+    </ActionSheet>}
     {confirm && <Modal small title={confirm.action === 'unlock' ? '解除核心锁定' : '确认' + powerNames[confirm.action]}
       close={() => setConfirm(undefined)}>
       <div className="modal-body">
