@@ -141,6 +141,7 @@ func (a *app) routes(static http.Handler) http.Handler {
 	const guestAPI = nodeAPI + "/{kind}/{vmid}"
 	api.HandleFunc("GET "+nodeAPI+"/provision-options", a.provisionOptions)
 	api.HandleFunc("POST "+nodeAPI+"/lxc", a.createLXC)
+	api.HandleFunc("POST "+nodeAPI+"/qemu", a.createVM)
 	api.HandleFunc("POST "+guestAPI+"/clone", a.cloneGuest)
 	api.HandleFunc("DELETE "+guestAPI, a.deleteGuest)
 	api.HandleFunc("GET "+guestAPI+"/snapshots", a.listSnapshots)

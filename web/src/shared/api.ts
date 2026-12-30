@@ -136,7 +136,7 @@ export interface PVEStorage extends Usage {
 export interface PVETemplate { storage: string; volid: string; name: string; size: number }
 export interface PVEBridge { iface: string; active: boolean; cidr?: string; comments?: string }
 export interface PVEProvisionOptions {
-  next_id: number; root_storages: PVEStorage[]; templates: PVETemplate[]; bridges: PVEBridge[]; warnings?: string[];
+  next_id: number; root_storages: PVEStorage[]; templates: PVETemplate[]; isos?: PVETemplate[]; bridges: PVEBridge[]; warnings?: string[];
 }
 export interface PVEBackup {
   storage: string; volid: string; vmid: number; size: number; ctime: number; format: string; notes: string; protected: boolean;

@@ -556,6 +556,7 @@ test('global audit filters by system action, service adapter and deleted service
     auditEntry('旧克隆', 'removed', 'clone'),
     auditEntry('旧删除', 'removed', 'delete'),
     auditEntry('旧创建', 'removed', 'create_lxc'),
+    auditEntry('旧创建 VM', 'removed', 'create_vm'),
     auditEntry('旧快照', 'removed', 'snapshot_create'),
     auditEntry('旧备份', 'removed', 'backup_delete'),
     auditEntry('旧虚拟机', 'removed', 'start', 'node/qemu/101'),
@@ -573,10 +574,10 @@ test('global audit filters by system action, service adapter and deleted service
   const all = auditEntries.map(entry => entry.result);
   assert.deepEqual(auditResults(dialog), all);
   assert.deepEqual([...dialog.querySelectorAll('.tabs button')].map(tab => tab.textContent),
-    ['全部 (22)', 'LanDeck (5)', 'PVE (8)', '飞牛 NAS (4)', 'RouterOS (3)', '其他 (2)']);
+    ['全部 (23)', 'LanDeck (5)', 'PVE (9)', '飞牛 NAS (4)', 'RouterOS (3)', '其他 (2)']);
   for (const [label, results] of [
     ['LanDeck', ['通知配置', '通知测试', '故障通知', '配置导入', '无服务 ID']],
-    ['PVE', ['连接节点', '旧克隆', '旧删除', '旧创建', '旧快照', '旧备份', '旧虚拟机', '旧容器']],
+    ['PVE', ['连接节点', '旧克隆', '旧删除', '旧创建', '旧创建 VM', '旧快照', '旧备份', '旧虚拟机', '旧容器']],
     ['飞牛 NAS', ['连接飞牛', '旧项目', '旧镜像', '旧 Docker']],
     ['RouterOS', ['连接路由', '旧租约', '旧接口']],
     ['其他', ['普通服务', '未知操作']],
@@ -586,7 +587,7 @@ test('global audit filters by system action, service adapter and deleted service
     tab.click();
     await until(() => tab.getAttribute('aria-pressed') === 'true', label + ' selected');
     assert.deepEqual(auditResults(dialog), results);
-    if (label === 'PVE') assert.match(dialog.textContent, /克隆实例.*删除实例.*创建 LXC 容器/);
+    if (label === 'PVE') assert.match(dialog.textContent, /克隆实例.*删除实例.*创建 LXC 容器.*创建虚拟机 VM/);
     assert.equal(dialog.querySelector('.audit-head').textContent, '最近 ' + results.length + ' 条');
   }
   assert.deepEqual(auditURLs(calls), ['/api/audit']);
@@ -1670,6 +1671,7 @@ for (const [label, action] of [['重启', 'reboot'], ['关机', 'shutdown'], ['�
 async function openCreateMenu(document) {
   const toolbar = document.querySelector('.toolbar');
   const trigger = button(toolbar, '＋ 新建实例');
+  assert.equal(trigger.type, 'button');
   assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');
   trigger.click();
@@ -1678,7 +1680,7 @@ async function openCreateMenu(document) {
   return toolbar.querySelector('[role=menu]');
 }
 
-test('PVE creation menu closes on outside click, Escape and node change', async t => {
+test('PVE creation menu closes on outside pointerdown, Escape and node change', async t => {
   const { document, window } = fixture(t, '#/pve/pve-1', {
     pveNodes: [{ node: 'pve', status: 'online' }, { node: 'other', status: 'online' }],
     extraPVE: () => ({ data: { guests: [] } }),
@@ -1687,10 +1689,20 @@ test('PVE creation menu closes on outside click, Escape and node change', async 
   const menu = await openCreateMenu(document);
   const [lxc, vm] = menu.querySelectorAll('[role=menuitem]');
   assert.match(lxc.textContent, /创建 LXC 容器.*从节点 CT 模板快速部署/);
-  assert.match(vm.textContent, /创建虚拟机 VM.*阶段 3.*ISO 镜像与精简硬件向导/);
-  assert.ok(vm.disabled);
-  document.querySelector('.search').click();
-  await until(() => !menu.isConnected, 'outside click closes menu');
+  assert.match(vm.textContent, /创建虚拟机 VM.*ISO 镜像与精简硬件向导/);
+  assert.doesNotMatch(vm.textContent, /阶段 3/);
+  for (const item of [lxc, vm]) {
+    assert.equal(item.type, 'button');
+    assert.ok(!item.disabled);
+    assert.notEqual(document.activeElement, item);
+  }
+  const search = document.querySelector('.search');
+  search.focus();
+  search.click();
+  await delay(0);
+  assert.ok(menu.isConnected);
+  search.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  await until(() => !menu.isConnected, 'outside pointerdown closes menu');
 
   const reopened = await openCreateMenu(document);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
@@ -1703,6 +1715,46 @@ test('PVE creation menu closes on outside click, Escape and node change', async 
   node.dispatchEvent(new window.Event('change', { bubbles: true }));
   await until(() => !document.querySelector('.toolbar [role=menu]'), 'node change closes menu');
   assert.equal(button(document, '＋ 新建实例').getAttribute('aria-expanded'), 'false');
+});
+
+test('PVE LXC validation reveals, scrolls to and focuses the first invalid field with a footer error', async t => {
+  const { document, window, calls } = fixture(t, '#/pve/pve-1', { extraPVE: () => ({ data: {
+    next_id: 105, root_storages: [{ storage: 'disk' }], bridges: [{ iface: 'vmbr0' }],
+    templates: [{ storage: 'local', name: 'ct.tar.zst', volid: 'local:vztmpl/ct.tar.zst' }],
+  } }) });
+  await until(() => document.querySelector('tbody tr'), 'PVE ready');
+  const menu = await openCreateMenu(document);
+  const lxc = menu.querySelector('[role=menuitem]');
+  lxc.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  document.querySelector('.search').focus();
+  await delay(0);
+  assert.ok(lxc.isConnected);
+  lxc.click();
+  await until(() => document.querySelector('dialog[open] [name=hostname]'), 'LXC form opened');
+  const dialog = document.querySelector('dialog');
+  assert.equal(dialog.querySelector('h2').textContent, '创建 LXC 容器');
+  assert.ok(dialog.querySelector('form').noValidate);
+  const field = name => dialog.querySelector('[name="' + name + '"]');
+  async function invalid(input, message) {
+    let scroll;
+    input.scrollIntoView = options => { scroll = options; };
+    button(dialog, '创建 LXC').click();
+    await until(() => message.test(dialog.querySelector('.modal-foot .error[role=alert]')?.textContent), 'validation: ' + message);
+    assert.equal(document.activeElement, input);
+    assert.equal(scroll.block, 'center');
+    assert.equal(scroll.behavior, 'smooth');
+  }
+  await invalid(field('hostname'), /主机名.*不能为空/);
+  setField(window, field('hostname'), 'new-ct');
+  setField(window, field('cores'), '129');
+  await invalid(field('cores'), /CPU 核数.*不能大于 128/);
+  setField(window, field('cores'), '2');
+  const details = dialog.querySelector('details');
+  assert.ok(!details.open);
+  field('ssh_public_keys').required = true;
+  await invalid(field('ssh_public_keys'), /SSH 公钥.*不能为空/);
+  assert.ok(details.open);
+  assert.ok(!calls.some(call => call.url.endsWith('/nodes/pve/lxc')));
 });
 
 for (const viewportWidth of [1440, 390]) {
@@ -1840,6 +1892,43 @@ for (const viewportWidth of [1440, 390]) {
     assert.ok(remove.url.endsWith('/lxc/101'));
     assert.deepEqual(remove.payload, { confirmed: true, confirm_text: text, purge: true, destroy_unreferenced_disks: true });
     await until(() => !document.querySelector('tbody').textContent.includes('Media'), 'deleted guest disappears');
+
+    options.next_id = 107;
+    options.isos = mobile ? [] : [{ storage: 'local', name: 'ubuntu.iso', size: 2 ** 30, volid: 'local:iso/ubuntu.iso' }];
+    const vmMenu = await openCreateMenu(document);
+    const vmItem = [...vmMenu.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('创建虚拟机 VM'));
+    vmItem.click();
+    await until(() => field('iso'), 'VM options');
+    assert.ok(!vmMenu.isConnected);
+    assert.equal(dialog().querySelector('h2').textContent, '创建虚拟机 VM');
+    assert.ok(calls.at(-1).url.endsWith('/provision-options?kind=qemu'));
+    assert.equal(field('iso').value, '');
+    assert.equal(field('iso').options[0].textContent, '暂不挂载 ISO');
+    assert.ok(!dialog().querySelector('details').open);
+    setField(window, field('name'), 'ubuntu-24');
+    if (!mobile) {
+      assert.match(field('iso').textContent, /ubuntu.iso.*1.0 GiB.*local/);
+      field('iso').value = options.isos[0].volid;
+      dialog().querySelector('summary').click();
+      field('bios').value = 'ovmf';
+      field('machine').value = 'pc';
+      field('cpu').value = 'x86-64-v2-AES';
+      field('nic_model').value = 'e1000';
+      field('ostype').value = 'other';
+      field('agent').click();
+      field('start').click();
+    }
+    const vm = await submit('创建 VM', '创建 VM 107 · ubuntu-24', () => {
+      guests.push({ ...guests[0], vmid: 107, name: 'ubuntu-24' });
+    });
+    assert.equal(vm.method, 'POST');
+    assert.equal(vm.url, '/api/services/pve-1/pve/nodes/pve/qemu');
+    assert.deepEqual(vm.payload, { vmid: 107, name: 'ubuntu-24', storage: 'local-lvm', disk_gb: 32, cores: 2, memory_mb: 2048,
+      bridge: 'vmbr0', agent: mobile, start: !mobile, ...(mobile
+        ? { ostype: 'l26', bios: 'seabios', machine: 'q35', cpu: 'host', nic_model: 'virtio' }
+        : { iso: 'local:iso/ubuntu.iso', ostype: 'other', bios: 'ovmf', machine: 'pc', cpu: 'x86-64-v2-AES', nic_model: 'e1000' }) });
+    assert.ok(calls.some(call => call.url.endsWith('/tasks/' + encodeURIComponent(vm.upid))));
+    await until(() => document.querySelector('tbody').textContent.includes('ubuntu-24'), 'created VM appears');
   });
 }
 
@@ -1854,6 +1943,12 @@ test('PVE lifecycle explains unavailable CT templates and disables creation on o
   await until(() => document.querySelector('dialog')?.textContent.includes('下载 CT 模板'), 'empty state');
   assert.match(document.querySelector('dialog').textContent, /无法读取 local/);
   assert.ok(button(document.querySelector('dialog'), '创建 LXC').disabled);
+  button(document.querySelector('dialog'), '取消').click();
+  await until(() => !document.querySelector('dialog'), 'LXC closed');
+  const vmMenu = await openCreateMenu(document);
+  vmMenu.querySelectorAll('[role=menuitem]')[1].click();
+  await until(() => document.querySelector('dialog')?.textContent.includes('暂无可用的磁盘存储'), 'missing VM storage');
+  assert.ok(button(document.querySelector('dialog'), '创建 VM').disabled);
   button(document.querySelector('dialog'), '取消').click();
   const node = document.querySelector('.node-controls select');
   node.value = 'off';

@@ -31,9 +31,9 @@ func TestPVEProvisionOptions(t *testing.T) {
 			data = next
 		case "/nodes/pve/storage":
 			storageReads++
-			data = `[{"storage":"local","active":1,"enabled":true,"content":"rootdir, vztmpl"},
+			data = `[{"storage":"local","active":1,"enabled":true,"content":"rootdir, vztmpl, iso"},
 			{"storage":"disk","active":1,"enabled":1,"content":"images,vztmpl-copy"},
-			{"storage":"broken","active":1,"enabled":1,"content":"vztmpl"},
+			{"storage":"broken","active":1,"enabled":1,"content":"vztmpl,iso"},
 			{"storage":"down","active":0,"enabled":1,"content":"rootdir,vztmpl"},
 			{"storage":"disabled","active":1,"enabled":0,"content":"images,vztmpl"}]`
 		case "/nodes/pve/storage/local/content?content=vztmpl":
@@ -41,6 +41,12 @@ func TestPVEProvisionOptions(t *testing.T) {
 			data = `[{"volid":"local:vztmpl/debian.tar.zst","size":123},{"volid":"local:iso/other"},{"volid":"local:vztmpl/../bad"}]`
 		case "/nodes/pve/storage/broken/content?content=vztmpl":
 			templateReads++
+			w.WriteHeader(403)
+			return
+		case "/nodes/pve/storage/local/content?content=iso":
+			data = `[{"volid":"local:iso/ubuntu.iso","size":456},{"volid":"other:iso/wrong.iso"},
+				{"volid":"local:vztmpl/debian.tar.zst"},{"volid":"local:iso/../bad"},{"volid":"local:iso/a\nb"},{"volid":"local:iso/"}]`
+		case "/nodes/pve/storage/broken/content?content=iso":
 			w.WriteHeader(403)
 			return
 		case "/nodes/pve/network?type=any_bridge":
@@ -52,7 +58,7 @@ func TestPVEProvisionOptions(t *testing.T) {
 	})
 	path := base + "/provision-options"
 	got := readJSON[pveProvisionOptions](t, request(t, h, "GET", path, nil, 200))
-	if got.NextID != 105 || len(got.RootStorages) != 1 || got.RootStorages[0].ID != "local" ||
+	if got.NextID != 105 || got.ISOs == nil || len(got.ISOs) != 0 || len(got.RootStorages) != 1 || got.RootStorages[0].ID != "local" ||
 		len(got.Templates) != 1 || got.Templates[0] != (pveTemplate{"local", "local:vztmpl/debian.tar.zst", "debian.tar.zst", 123}) ||
 		len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "broken") ||
 		len(got.Bridges) != 1 || got.Bridges[0].Iface != "vmbr0" || got.Bridges[0].Comments != "LAN" {
@@ -60,7 +66,10 @@ func TestPVEProvisionOptions(t *testing.T) {
 	}
 	next = "106"
 	got = readJSON[pveProvisionOptions](t, request(t, h, "GET", path+"?kind=qemu", nil, 200))
-	if got.NextID != 106 || len(got.RootStorages) != 1 || got.RootStorages[0].ID != "disk" || got.Templates == nil || len(got.Templates) != 0 || templateReads != 2 || storageReads != 2 {
+	if got.NextID != 106 || len(got.RootStorages) != 1 || got.RootStorages[0].ID != "disk" ||
+		got.Templates == nil || len(got.Templates) != 0 || templateReads != 2 || storageReads != 2 ||
+		len(got.ISOs) != 1 || got.ISOs[0] != (pveTemplate{"local", "local:iso/ubuntu.iso", "ubuntu.iso", 456}) ||
+		len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "broken 的 ISO 镜像") {
 		t.Fatalf("QEMU options: %+v", got)
 	}
 	request(t, h, "GET", path+"?kind=invalid", nil, 400)
@@ -236,5 +245,77 @@ func TestPVELifecycleDestinationLockAndMissingTask(t *testing.T) {
 	res := request(t, h, "POST", base+"/lxc/101/clone", clone, 502)
 	if calls != 1 || !strings.Contains(res.Body.String(), "未返回任务 ID") {
 		t.Fatal("missing UPID was reported as success")
+	}
+}
+
+func TestPVECreateVM(t *testing.T) {
+	in := vmInput{VMID: 105, Name: "ubuntu-24.test", Storage: "local-lvm", DiskGB: 32, Cores: 2, MemoryMB: 2048, Bridge: "vmbr0"}
+	want := url.Values{
+		"vmid": {"105"}, "name": {"ubuntu-24.test"}, "ostype": {"l26"}, "cores": {"2"}, "sockets": {"1"},
+		"memory": {"2048"}, "cpu": {"host"}, "machine": {"q35"}, "bios": {"seabios"}, "scsihw": {"virtio-scsi-single"},
+		"scsi0": {"local-lvm:32"}, "net0": {"virtio,bridge=vmbr0"}, "agent": {"0"}, "start": {"0"}, "boot": {"order=scsi0"},
+	}
+	calls := 0
+	h, base := lifecycleAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		assertPVEExchange(t, r, pveExchange{method: "POST", path: "/nodes/pve/qemu", form: want})
+		if calls == 3 {
+			fmt.Fprint(w, `{"data":null}`)
+			return
+		}
+		fmt.Fprintf(w, `{"data":%q}`, controlUPID)
+	})
+	path := base + "/qemu"
+	raw, _ := json.Marshal(in)
+	for field, values := range map[string][]any{
+		"vmid": {99, 1000000000}, "name": {"", "-bad", "bad.", "a b", strings.Repeat("a", 64)},
+		"storage": {"", "-disk"}, "disk_gb": {0, 65537}, "cores": {0, 129}, "memory_mb": {255, 1048577},
+		"bridge": {"", "vmbr0,tag=7"}, "bios": {"efi"}, "machine": {"other"}, "cpu": {"native"},
+		"ostype": {"linux"}, "nic_model": {"rtl8139"}, "agent": {"true"}, "start": {1}, "unknown": {true},
+		"iso": {"invalid", "-bad:iso/os.iso", "local:vztmpl/os.iso", "local:iso/", "local:iso/../os.iso",
+			"local:iso/os\n.iso", "local:iso/os.iso,cache=unsafe", "local:iso/sub/os.iso"},
+	} {
+		for _, value := range values {
+			var body map[string]any
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Fatal(err)
+			}
+			body[field] = value
+			request(t, h, "POST", path, body, 400)
+		}
+	}
+	lock := path + "/105/lock"
+	request(t, h, "PUT", lock, map[string]bool{"locked": true}, 200)
+	request(t, h, "POST", path, in, 409)
+	audit := readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))[0]
+	if calls != 0 || audit.Action != "create_vm" || audit.Result != "核心锁定已拦截" {
+		t.Fatal("invalid or locked VM creation reached PVE or was not audited")
+	}
+	request(t, h, "PUT", lock, map[string]bool{"locked": false, "confirmed": true}, 200)
+	res := request(t, h, "POST", path, in, 202)
+	if readJSON[map[string]string](t, res)["upid"] != controlUPID {
+		t.Fatal("missing VM task")
+	}
+
+	in.ISO, in.BIOS, in.OSType = "local:iso/windows.iso", "ovmf", "win11"
+	in.Machine, in.CPU, in.NICModel, in.Agent, in.Start = "pc", "x86-64-v2-AES", "e1000", true, true
+	want.Set("bios", "ovmf")
+	want.Set("ostype", "win11")
+	want.Set("machine", "pc")
+	want.Set("cpu", "x86-64-v2-AES")
+	want.Set("net0", "e1000,bridge=vmbr0")
+	want.Set("agent", "1")
+	want.Set("start", "1")
+	want.Set("ide2", "local:iso/windows.iso,media=cdrom")
+	want.Set("boot", "order=ide2;scsi0")
+	want.Set("efidisk0", "local-lvm:1,efitype=4m,pre-enrolled-keys=1")
+	request(t, h, "POST", path, in, 202)
+	audit = readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))[0]
+	if calls != 2 || audit.Action != "create_vm" || audit.Target != "pve/qemu/105 (ubuntu-24.test)" || audit.Result != "PVE 已受理" {
+		t.Fatalf("unexpected VM audit: %+v", audit)
+	}
+	res = request(t, h, "POST", path, in, 502)
+	if !strings.Contains(res.Body.String(), "未返回任务 ID") {
+		t.Fatal("missing VM task not reported")
 	}
 }

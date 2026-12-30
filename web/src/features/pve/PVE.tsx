@@ -5,7 +5,7 @@ import { Modal } from '../../shared/Modal';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { serviceLinks } from '../../shared/links';
-import { PVECloneModal, PVECreateLXCModal, PVEDeleteModal } from './PVELifecycle';
+import { PVECloneModal, PVECreateLXCModal, PVECreateVMModal, PVEDeleteModal } from './PVELifecycle';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
 
 type Filter = 'all' | 'running' | 'stopped';
@@ -60,7 +60,7 @@ function GuestStatus({ status, transition }: { status: string; transition?: Tran
   return <span className="badge stopped">{status === 'stopped' ? '已停止' : status || '未知'}</span>;
 }
 
-function CreateInstanceMenu({ disabled, createLXC }: { disabled: boolean; createLXC: () => void }) {
+function CreateInstanceMenu({ disabled, createLXC, createVM }: { disabled: boolean; createLXC: () => void; createVM: () => void }) {
   const [createMenu, setCreateMenu] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -75,26 +75,22 @@ function CreateInstanceMenu({ disabled, createLXC }: { disabled: boolean; create
       trigger.current?.focus();
     };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('click', outside);
-    document.addEventListener('focusin', outside);
     document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('click', outside);
-      document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', escape);
     };
   }, [createMenu]);
 
   return <div className="overflow-menu" ref={menu}>
-    <button className="btn primary" ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={createMenu}
+    <button type="button" className="btn primary" ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={createMenu}
       onClick={() => setCreateMenu(open => !open)}>＋ 新建实例 <Icon name="down" size={14} /></button>
     {createMenu && <div className="overflow-items" role="menu" aria-label="新建实例">
-      <button className="overflow-item" role="menuitem" autoFocus onClick={() => { setCreateMenu(false); createLXC(); }}>
+      <button type="button" className="overflow-item" role="menuitem" onClick={() => { setCreateMenu(false); createLXC(); }}>
         创建 LXC 容器<small>从节点 CT 模板快速部署</small>
       </button>
-      <button className="overflow-item" role="menuitem" disabled>
-        创建虚拟机 VM <span className="kind-tag">阶段 3</span><small>ISO 镜像与精简硬件向导</small>
+      <button type="button" className="overflow-item" role="menuitem" onClick={() => { setCreateMenu(false); createVM(); }}>
+        创建虚拟机 VM<small>ISO 镜像与精简硬件向导</small>
       </button>
     </div>}
   </div>;
@@ -108,7 +104,7 @@ export function PVE({ service, edit, add, enhanced }: {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
   const [sheet, setSheet] = useState<{ node: string; key: string }>();
-  const [lifecycle, setLifecycle] = useState<{ action: 'create' } | { action: 'clone' | 'delete'; key: string }>();
+  const [lifecycle, setLifecycle] = useState<{ action: 'create-lxc' | 'create-vm' } | { action: 'clone' | 'delete'; key: string }>();
   const selectedRef = useRef('');
   const selectNode = useCallback((node: string) => {
     if (selectedRef.current !== node) { setSheet(undefined); setLifecycle(undefined); }
@@ -383,7 +379,7 @@ export function PVE({ service, edit, add, enhanced }: {
         </div>
         <input className="search" type="search" aria-label="搜索实例" placeholder="搜索 VMID、名称或类型" value={search} onChange={e => setSearch(e.target.value)} />
         <CreateInstanceMenu key={nodePath + ':' + selectedNode?.status} disabled={selectedNode?.status !== 'online'}
-          createLXC={() => setLifecycle({ action: 'create' })} />
+          createLXC={() => setLifecycle({ action: 'create-lxc' })} createVM={() => setLifecycle({ action: 'create-vm' })} />
       </div>
       {!shown.length ? <p className="empty compact" role="status">{loading ? '正在读取 PVE 状态…' : error ? '暂时无法显示实例' : selectedNode?.status === 'offline' ? '当前节点离线' : '没有匹配的实例'}</p> : <>
         <div className="table-wrap"><table>
@@ -415,7 +411,8 @@ export function PVE({ service, edit, add, enhanced }: {
         })}</div>
       </>}
       </>}
-      {lifecycle?.action === 'create' && selectedNode?.status === 'online' && <PVECreateLXCModal {...lifecycleProps} node={selected} />}
+      {lifecycle?.action === 'create-vm' && selectedNode?.status === 'online' && <PVECreateVMModal {...lifecycleProps} node={selected} />}
+      {lifecycle?.action === 'create-lxc' && selectedNode?.status === 'online' && <PVECreateLXCModal {...lifecycleProps} node={selected} />}
       {lifecycle?.action === 'clone' && lifecycleGuest && <PVECloneModal {...lifecycleProps} guest={lifecycleGuest} />}
       {lifecycle?.action === 'delete' && lifecycleGuest && <PVEDeleteModal {...lifecycleProps} guest={lifecycleGuest} />}
       {selectedGuest && <PVEProtection key={nodePath + '/' + guestKey(selectedGuest)} {...protection}

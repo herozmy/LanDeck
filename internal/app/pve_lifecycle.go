@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -27,6 +28,7 @@ type pveProvisionOptions struct {
 	NextID       int           `json:"next_id"`
 	RootStorages []pveStorage  `json:"root_storages"`
 	Templates    []pveTemplate `json:"templates"`
+	ISOs         []pveTemplate `json:"isos"`
 	Bridges      []pveBridge   `json:"bridges"`
 	Warnings     []string      `json:"warnings,omitempty"`
 }
@@ -37,15 +39,21 @@ func validCTTemplate(volID string) bool {
 		!strings.Contains(volID, "..") && strings.IndexFunc(volID, unicode.IsControl) == -1
 }
 
+func validISOImage(volID string) bool {
+	storage, name, found := strings.Cut(volID, ":iso/")
+	return found && storageName.MatchString(storage) && strings.TrimSpace(name) != "" &&
+		!strings.ContainsAny(name, "/\\,") && !strings.Contains(volID, "..") && strings.IndexFunc(volID, unicode.IsControl) == -1
+}
+
 func (a *app) provisionOptions(w http.ResponseWriter, r *http.Request) {
 	path := pveNodeRequest(w, r)
 	if path == "" {
 		return
 	}
-	content := "rootdir"
+	content, media, label, valid := "rootdir", "vztmpl", "CT 模板", validCTTemplate
 	switch r.URL.Query().Get("kind") {
 	case "qemu":
-		content = "images"
+		content, media, label, valid = "images", "iso", "ISO 镜像", validISOImage
 	case "", "lxc":
 	default:
 		fail(w, 400, "实例类型无效")
@@ -66,23 +74,27 @@ func (a *app) provisionOptions(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, err.Error())
 		return
 	}
-	out := pveProvisionOptions{NextID: id, RootStorages: []pveStorage{}, Templates: []pveTemplate{}, Bridges: []pveBridge{}}
+	out := pveProvisionOptions{NextID: id, RootStorages: []pveStorage{}, Templates: []pveTemplate{}, ISOs: []pveTemplate{}, Bridges: []pveBridge{}}
+	images := &out.Templates
+	if media == "iso" {
+		images = &out.ISOs
+	}
 	for _, s := range storages {
 		if s.supports(content) {
 			out.RootStorages = append(out.RootStorages, s)
 		}
-		if content != "rootdir" || !s.supports("vztmpl") {
+		if !s.supports(media) {
 			continue
 		}
-		items, err := client.storageContent(ctx, path, s.ID, "vztmpl")
+		items, err := client.storageContent(ctx, path, s.ID, media)
 		if err != nil {
-			out.Warnings = append(out.Warnings, "无法读取 "+s.ID+" 的 CT 模板 · "+err.Error())
+			out.Warnings = append(out.Warnings, "无法读取 "+s.ID+" 的 "+label+" · "+err.Error())
 			continue
 		}
 		for _, item := range items {
-			name, ok := strings.CutPrefix(item.VolID, s.ID+":vztmpl/")
-			if ok && validCTTemplate(item.VolID) {
-				out.Templates = append(out.Templates, pveTemplate{Storage: s.ID, VolID: item.VolID, Name: name, Size: item.Size})
+			name, ok := strings.CutPrefix(item.VolID, s.ID+":"+media+"/")
+			if ok && valid(item.VolID) {
+				*images = append(*images, pveTemplate{Storage: s.ID, VolID: item.VolID, Name: name, Size: item.Size})
 			}
 		}
 	}
@@ -300,5 +312,94 @@ func (a *app) createLXC(w http.ResponseWriter, r *http.Request) {
 		vmid := strconv.Itoa(in.VMID)
 		target := pveGuestTarget(r.PathValue("node"), "lxc", vmid) + " (" + in.Hostname + ")"
 		a.pveMutation(w, r, client, rec, "create_lxc", target, path+"/lxc", form, a.store.locked(pveLockKey(rec, "lxc", vmid)))
+	}
+}
+
+type vmInput struct {
+	VMID     int    `json:"vmid"`
+	Name     string `json:"name"`
+	Storage  string `json:"storage"`
+	DiskGB   int    `json:"disk_gb"`
+	Cores    int    `json:"cores"`
+	MemoryMB int    `json:"memory_mb"`
+	Bridge   string `json:"bridge"`
+	ISO      string `json:"iso"`
+	OSType   string `json:"ostype"`
+	BIOS     string `json:"bios"`
+	Machine  string `json:"machine"`
+	CPU      string `json:"cpu"`
+	NICModel string `json:"nic_model"`
+	Agent    bool   `json:"agent"`
+	Start    bool   `json:"start"`
+}
+
+func (in vmInput) form() (url.Values, error) {
+	in.OSType = cmp.Or(in.OSType, "l26")
+	in.BIOS = cmp.Or(in.BIOS, "seabios")
+	in.Machine = cmp.Or(in.Machine, "q35")
+	in.CPU = cmp.Or(in.CPU, "host")
+	in.NICModel = cmp.Or(in.NICModel, "virtio")
+	switch {
+	case in.VMID < 100 || in.VMID > 999999999:
+		return nil, errors.New("VMID 应在 100 到 999999999 之间")
+	case !cloneName.MatchString(in.Name):
+		return nil, errors.New("虚拟机名称应为 1 至 63 位字母、数字、点或连字符，首尾须为字母或数字")
+	case !storageName.MatchString(in.Storage) || in.DiskGB < 1 || in.DiskGB > 65536:
+		return nil, errors.New("磁盘存储或容量无效")
+	case in.Cores < 1 || in.Cores > 128 || in.MemoryMB < 256 || in.MemoryMB > 1048576:
+		return nil, errors.New("CPU 核数或内存超出范围")
+	case !bridgeName.MatchString(in.Bridge):
+		return nil, errors.New("网桥名称无效")
+	case in.ISO != "" && !validISOImage(in.ISO):
+		return nil, errors.New("ISO 镜像无效")
+	case in.OSType != "l26" && in.OSType != "win11" && in.OSType != "win10" && in.OSType != "other":
+		return nil, errors.New("操作系统类型无效")
+	case in.BIOS != "seabios" && in.BIOS != "ovmf":
+		return nil, errors.New("固件 BIOS 无效")
+	case in.Machine != "q35" && in.Machine != "pc":
+		return nil, errors.New("机型无效")
+	case in.CPU != "host" && in.CPU != "x86-64-v2-AES":
+		return nil, errors.New("CPU 类型无效")
+	case in.NICModel != "virtio" && in.NICModel != "e1000":
+		return nil, errors.New("网卡模型无效")
+	}
+	form := url.Values{
+		"vmid": {strconv.Itoa(in.VMID)}, "name": {in.Name}, "ostype": {in.OSType},
+		"cores": {strconv.Itoa(in.Cores)}, "sockets": {"1"}, "memory": {strconv.Itoa(in.MemoryMB)},
+		"cpu": {in.CPU}, "machine": {in.Machine}, "bios": {in.BIOS},
+		"scsihw": {"virtio-scsi-single"}, "scsi0": {in.Storage + ":" + strconv.Itoa(in.DiskGB)},
+		"net0": {in.NICModel + ",bridge=" + in.Bridge}, "agent": {boolParam(in.Agent)}, "start": {boolParam(in.Start)},
+		"boot": {"order=scsi0"},
+	}
+	if in.ISO != "" {
+		form.Set("ide2", in.ISO+",media=cdrom")
+		form.Set("boot", "order=ide2;scsi0")
+	}
+	if in.BIOS == "ovmf" {
+		form.Set("efidisk0", in.Storage+":1,efitype=4m,pre-enrolled-keys=1")
+	}
+	return form, nil
+}
+
+func (a *app) createVM(w http.ResponseWriter, r *http.Request) {
+	path := pveNodeRequest(w, r)
+	if path == "" {
+		return
+	}
+	var in vmInput
+	if !decode(w, r, &in) {
+		return
+	}
+	form, err := in.form()
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	a.changeMu.Lock()
+	defer a.changeMu.Unlock()
+	if client, rec := a.savedPVE(w, r); client != nil {
+		vmid := strconv.Itoa(in.VMID)
+		target := pveGuestTarget(r.PathValue("node"), "qemu", vmid) + " (" + in.Name + ")"
+		a.pveMutation(w, r, client, rec, "create_vm", target, path+"/qemu", form, a.store.locked(pveLockKey(rec, "qemu", vmid)))
 	}
 }

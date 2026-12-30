@@ -23,6 +23,23 @@ function LifecycleForm({ title, subtitle, submit, path, close, accepted, danger,
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || disabled) return;
+    if (!event.currentTarget.checkValidity()) {
+      const firstInvalid = event.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(':invalid');
+      if (!firstInvalid) return setError('请检查表单中的必填项和输入格式');
+      const details = firstInvalid.closest('details');
+      if (details) details.open = true;
+      firstInvalid.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      firstInvalid.focus();
+      const label = firstInvalid.labels?.[0]?.firstChild?.textContent?.trim() || firstInvalid.name;
+      const { validity } = firstInvalid;
+      const reason = validity.badInput ? '请输入有效数字' : validity.valueMissing ? '不能为空'
+        : validity.tooShort ? '至少需要 ' + firstInvalid.getAttribute('minlength') + ' 个字符'
+        : validity.rangeUnderflow ? '不能小于 ' + firstInvalid.getAttribute('min')
+        : validity.rangeOverflow ? '不能大于 ' + firstInvalid.getAttribute('max')
+        : validity.stepMismatch ? '请输入整数' : '格式无效';
+      setError(label + '：' + reason);
+      return;
+    }
     setError('');
     setPending(true);
     try {
@@ -32,7 +49,7 @@ function LifecycleForm({ title, subtitle, submit, path, close, accepted, danger,
     } catch (e) { setError(message(e)); setPending(false); }
   }
   return <Modal title={title} subtitle={subtitle} close={close} closeDisabled={pending} className="service-form-modal pve-lifecycle">
-    <form onSubmit={send}>
+    <form noValidate onSubmit={send}>
       <div className="modal-body service-form-body">{children}</div>
       <div className="modal-foot">
         {error && <p className="feedback status-note error" role="alert">{error}</p>}
@@ -114,6 +131,11 @@ export function PVEDeleteModal({ guest, ...props }: LifecycleProps & { guest: Gu
   </LifecycleForm>;
 }
 
+function BridgeSelect({ options }: { options: PVEProvisionOptions }) {
+  return <label>网桥<select required name="bridge">{options.bridges.map(b =>
+    <option key={b.iface} value={b.iface}>{[b.iface, b.cidr, b.comments].filter(Boolean).join(' · ')}</option>)}</select></label>;
+}
+
 export function PVECreateLXCModal({ node, ...props }: LifecycleProps & { node: string }) {
   const result = usePVERead<PVEProvisionOptions>(props.nodePath + '/provision-options?kind=lxc');
   const options = result?.data;
@@ -163,8 +185,7 @@ export function PVECreateLXCModal({ node, ...props }: LifecycleProps & { node: s
       </section>
       <section className="service-section">
         <h3 className="service-section-head">网络与访问</h3>
-        <label>网桥<select required name="bridge">{options.bridges.map(b =>
-          <option key={b.iface} value={b.iface}>{[b.iface, b.cidr, b.comments].filter(Boolean).join(' · ')}</option>)}</select></label>
+        <BridgeSelect options={options} />
         <Choice label="IP 方式" choices={['DHCP', '静态 IP']} first={dhcp} change={setDHCP} />
         {!dhcp && <div className="grid-2">
           <label>IP/CIDR<input name="ip_cidr" required placeholder="192.168.1.20/24 或 IPv6 前缀" /></label>
@@ -179,6 +200,73 @@ export function PVECreateLXCModal({ node, ...props }: LifecycleProps & { node: s
           <label>SSH 公钥<textarea name="ssh_public_keys" rows={3} spellCheck={false} placeholder="每行一条公钥" /></label>
           <label className="service-switch-row">非特权容器<input name="unprivileged" type="checkbox" role="switch" defaultChecked /></label>
           <label className="service-switch-row">创建后自动启动<input name="start" type="checkbox" role="switch" defaultChecked /></label>
+        </div>
+      </details>
+    </div>}
+  </LifecycleForm>;
+}
+
+export function PVECreateVMModal({ node, ...props }: LifecycleProps & { node: string }) {
+  const result = usePVERead<PVEProvisionOptions>(props.nodePath + '/provision-options?kind=qemu');
+  const options = result?.data;
+  const missing = !options ? '' : !options.root_storages.length ? '暂无可用的磁盘存储，请在 PVE 启用虚拟机磁盘存储。'
+    : !options.bridges.length ? '暂无可用网桥，请检查节点网络配置和读取权限。' : '';
+  return <LifecycleForm {...props} title="创建虚拟机 VM" subtitle={'节点 ' + node}
+    path={props.nodePath + '/qemu'} submit="创建 VM" disabled={!options || !!missing} build={fields => {
+      const vmid = Number(fields.get('vmid'));
+      const name = fields.get('name');
+      return { label: '创建 VM ' + vmid + ' · ' + name, body: {
+        vmid, name, iso: fields.get('iso') || undefined, storage: fields.get('storage'), disk_gb: Number(fields.get('disk_gb')),
+        cores: Number(fields.get('cores')), memory_mb: Number(fields.get('memory_mb')), bridge: fields.get('bridge'),
+        ostype: fields.get('ostype'), bios: fields.get('bios'), machine: fields.get('machine'), cpu: fields.get('cpu'),
+        nic_model: fields.get('nic_model'), agent: fields.has('agent'), start: fields.has('start'),
+      } };
+    }}>
+    <OptionsStatus result={result} />
+    {missing && <p className="empty compact" role="status">{missing}</p>}
+    {options && !missing && <div>
+      <section className="service-section">
+        <h3 className="service-section-head">基本与镜像</h3>
+        <div className="grid-2">
+          <label>VMID<input name="vmid" {...vmidRange} defaultValue={options.next_id} /></label>
+          <label>虚拟机名称<input name="name" required maxLength={63} placeholder="例如 ubuntu-24" /></label>
+        </div>
+        <label>ISO 镜像<select name="iso">
+          <option value="">暂不挂载 ISO</option>
+          {options.isos?.map(t => <option key={t.volid} value={t.volid}>{t.name} · {capacity(t.size)} · {t.storage}</option>)}
+        </select></label>
+      </section>
+      <section className="service-section">
+        <h3 className="service-section-head">计算与磁盘</h3>
+        <div className="grid-2">
+          <label>CPU 核数<input name="cores" type="number" required min={1} max={128} defaultValue={2} /></label>
+          <label>内存 MiB<input name="memory_mb" type="number" required min={256} max={1048576} defaultValue={2048} /></label>
+          <label>磁盘存储<select required name="storage">{options.root_storages.map(s =>
+            <option key={s.storage}>{s.storage}</option>)}</select></label>
+          <label>磁盘容量 GB<input name="disk_gb" type="number" required min={1} max={65536} defaultValue={32} /></label>
+        </div>
+      </section>
+      <section className="service-section">
+        <h3 className="service-section-head">网络</h3>
+        <BridgeSelect options={options} />
+      </section>
+      <details className="service-advanced">
+        <summary className="service-section-head"><span>高级硬件</span><Icon name="down" size={16} /></summary>
+        <div className="service-section">
+          <div className="grid-2">
+            <label>操作系统类型<select name="ostype">
+              <option value="l26">Linux</option><option value="win11">Windows 11</option>
+              <option value="win10">Windows 10</option><option value="other">其他</option>
+            </select></label>
+            <label>固件 BIOS<select name="bios">
+              <option value="seabios">SeaBIOS</option><option value="ovmf">OVMF UEFI</option>
+            </select><small>选择 OVMF 时将在同一存储自动创建 EFI 磁盘。</small></label>
+            <label>机型<select name="machine"><option value="q35">Q35</option><option value="pc">i440fx</option></select></label>
+            <label>CPU 类型<select name="cpu"><option value="host">Host</option><option>x86-64-v2-AES</option></select></label>
+            <label>网卡模型<select name="nic_model"><option value="virtio">VirtIO</option><option value="e1000">Intel E1000</option></select></label>
+          </div>
+          <label className="service-switch-row">启用 QEMU Guest Agent<input name="agent" type="checkbox" role="switch" defaultChecked /></label>
+          <label className="service-switch-row">创建后自动启动<input name="start" type="checkbox" role="switch" /></label>
         </div>
       </details>
     </div>}
