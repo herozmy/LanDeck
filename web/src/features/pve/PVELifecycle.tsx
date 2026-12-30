@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { api, message, type Guest, type PVEAccepted, type PVEProvisionOptions } from '../../shared/api';
+import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 import { capacity, usePVERead } from './PVEProtection';
 
@@ -171,13 +172,15 @@ export function PVECreateLXCModal({ node, ...props }: LifecycleProps & { node: s
         </div>}
         <label>Root 密码<input name="password" type="password" autoComplete="new-password" minLength={5} />
           <small>密码至少 5 个字符。使用 SSH 公钥时可留空。</small></label>
-        <details>
-          <summary>SSH 公钥与高级开关</summary>
+      </section>
+      <details className="service-advanced">
+        <summary className="service-section-head"><span>SSH 公钥与高级开关</span><Icon name="down" size={16} /></summary>
+        <div className="service-section">
           <label>SSH 公钥<textarea name="ssh_public_keys" rows={3} spellCheck={false} placeholder="每行一条公钥" /></label>
           <label className="service-switch-row">非特权容器<input name="unprivileged" type="checkbox" role="switch" defaultChecked /></label>
           <label className="service-switch-row">创建后自动启动<input name="start" type="checkbox" role="switch" defaultChecked /></label>
-        </details>
-      </section>
+        </div>
+      </details>
     </div>}
   </LifecycleForm>;
 }

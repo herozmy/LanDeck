@@ -1496,7 +1496,7 @@ test('start and shutdown synchronize per instance and return to normal polling',
   const app = fixture(t, '#/pve/pve-1', { initialServices: [pveWithExternalWeb, testServices[1]] });
   const { document, guests, intervals } = app;
   await until(() => document.querySelector('tbody tr'), 'initial instance list');
-  assert.deepEqual([...document.querySelector('.topbar .actions').children].map(item => item.textContent.trim()), ['＋ 创建 LXC', '刷新', '配置', 'Web UI ↗']);
+  assert.deepEqual([...document.querySelector('.topbar .actions').children].map(item => item.textContent.trim()), ['刷新', '配置', 'Web UI ↗']);
   assert.equal(document.querySelector('.topbar .actions a')?.getAttribute('href'), 'https://pve-web.invalid/');
   button(row(document, 'Media'), '开机').click();
   await until(() => row(document, 'Media').querySelector('.badge.starting'), 'start badge');
@@ -1667,6 +1667,44 @@ for (const [label, action] of [['重启', 'reboot'], ['关机', 'shutdown'], ['�
   });
 }
 
+async function openCreateMenu(document) {
+  const toolbar = document.querySelector('.toolbar');
+  const trigger = button(toolbar, '＋ 新建实例');
+  assert.equal(trigger.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  trigger.click();
+  await until(() => toolbar.querySelector('[role=menu]'), 'instance creation menu opened');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  return toolbar.querySelector('[role=menu]');
+}
+
+test('PVE creation menu closes on outside click, Escape and node change', async t => {
+  const { document, window } = fixture(t, '#/pve/pve-1', {
+    pveNodes: [{ node: 'pve', status: 'online' }, { node: 'other', status: 'online' }],
+    extraPVE: () => ({ data: { guests: [] } }),
+  });
+  await until(() => document.querySelector('tbody tr'), 'PVE ready');
+  const menu = await openCreateMenu(document);
+  const [lxc, vm] = menu.querySelectorAll('[role=menuitem]');
+  assert.match(lxc.textContent, /创建 LXC 容器.*从节点 CT 模板快速部署/);
+  assert.match(vm.textContent, /创建虚拟机 VM.*阶段 3.*ISO 镜像与精简硬件向导/);
+  assert.ok(vm.disabled);
+  document.querySelector('.search').click();
+  await until(() => !menu.isConnected, 'outside click closes menu');
+
+  const reopened = await openCreateMenu(document);
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  await until(() => !reopened.isConnected, 'Escape closes menu');
+  assert.equal(document.activeElement, button(document, '＋ 新建实例'));
+
+  await openCreateMenu(document);
+  const node = document.querySelector('.node-controls select');
+  node.value = 'other';
+  node.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => !document.querySelector('.toolbar [role=menu]'), 'node change closes menu');
+  assert.equal(button(document, '＋ 新建实例').getAttribute('aria-expanded'), 'false');
+});
+
 for (const viewportWidth of [1440, 390]) {
   const mobile = viewportWidth === 390;
   test('PVE lifecycle on ' + (mobile ? 'mobile' : 'desktop') + ' tracks create, clone and confirmed delete through completion', async t => {
@@ -1727,8 +1765,11 @@ for (const viewportWidth of [1440, 390]) {
     button(dialog(), '取消').click();
     await until(() => !dialog(), 'ordinary clone closed');
 
-    button(document, '＋ 创建 LXC').click();
+    const createMenu = await openCreateMenu(document);
+    createMenu.querySelector('[role=menuitem]:enabled').click();
     await until(() => field('vmid'), 'LXC options');
+    assert.ok(!createMenu.isConnected);
+    assert.ok(dialog().querySelector('details.service-advanced > summary svg'));
     assert.equal(field('vmid').value, '105');
     assert.equal(field('password').type, 'password');
     assert.match(field('ostemplate').textContent, /debian.tar.zst.*100.0 MiB/);
@@ -1808,8 +1849,8 @@ test('PVE lifecycle explains unavailable CT templates and disables creation on o
     extraPVE: () => ({ data: { next_id: 105, templates: [], bridges: [], root_storages: [], warnings: ['无法读取 local'] } }),
   });
   await until(() => document.querySelector('tbody tr'), 'PVE ready');
-  const create = button(document, '＋ 创建 LXC');
-  create.click();
+  const menu = await openCreateMenu(document);
+  menu.querySelector('[role=menuitem]:enabled').click();
   await until(() => document.querySelector('dialog')?.textContent.includes('下载 CT 模板'), 'empty state');
   assert.match(document.querySelector('dialog').textContent, /无法读取 local/);
   assert.ok(button(document.querySelector('dialog'), '创建 LXC').disabled);
@@ -1817,7 +1858,7 @@ test('PVE lifecycle explains unavailable CT templates and disables creation on o
   const node = document.querySelector('.node-controls select');
   node.value = 'off';
   node.dispatchEvent(new window.Event('change', { bubbles: true }));
-  await until(() => create.disabled, 'offline node cannot create containers');
+  await until(() => button(document, '＋ 新建实例').disabled, 'offline node cannot create containers');
 });
 
 test('snapshot and vzdump controls enforce confirmations, refresh results and poll live task logs', async t => {
@@ -1942,8 +1983,11 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
     { storage: 'local', mode: 'snapshot', compress: 'zstd', notes: '', protected: true });
   button(dialog(), '关闭').click();
   await until(() => !dialog() && document.querySelector('.task-banner')?.textContent.includes('运行中'), 'active task stays visible after closing modal');
+  await openCreateMenu(document);
   button(document, '备份仓库').click();
   await until(() => document.querySelector('.storage-strip') && document.querySelector('.backup-cards article'), 'repository switched to storage and archives');
+  assert.ok(!document.querySelector('.toolbar, [role=menu]'));
+  assert.doesNotMatch(document.body.textContent, /＋ 新建实例/);
   assert.match(document.querySelector('.storage-strip').textContent, /可用 9\.0 GiB/);
   assert.ok(!document.querySelector('.vm-cards'));
   button(document.querySelector('.task-banner'), '查看日志').click();
@@ -1973,6 +2017,7 @@ test('snapshot and vzdump controls enforce confirmations, refresh results and po
   assert.deepEqual(JSON.parse(callsFor('DELETE', '/backups')[0].body), { storage: 'local', volid, confirmed: true });
   button(document, '实例与快照').click();
   await until(() => document.querySelector('.vm-cards'), 'instance view restored');
+  assert.equal(button(document, '＋ 新建实例').getAttribute('aria-expanded'), 'false');
   button(row(document, 'Media'), 'Media 更多操作').click();
   await until(() => document.querySelector('.overflow-item'), 'Media overflow menu opened');
   button(document, '快照 / 备份').click();

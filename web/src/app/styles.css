@@ -483,7 +483,10 @@ input::placeholder { color: var(--text-3); }
 
 .pve-view-tabs { width: fit-content; max-width: 100%; margin-bottom: 12px; }
 .modal-body > .pve-view-tabs { margin-bottom: 0; }
-.pve-lifecycle summary { cursor: pointer; font-size: 13px; font-weight: 600; line-height: 44px; }
+.pve-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+.pve-toolbar .search { min-width: 0; max-width: none; }
+.pve-toolbar .overflow-items { width: min(224px, 100vw - 2 * var(--gutter)); }
+.pve-toolbar .overflow-item small { display: block; margin-top: 3px; font-size: 12px; font-weight: 400; color: var(--text-3); }
 .pve-lifecycle textarea { resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }
 .pve-lifecycle :is(label, .modal-head > div) { min-width: 0; overflow-wrap: anywhere; }
 .pve-compute { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -519,7 +522,9 @@ input::placeholder { color: var(--text-3); }
 .backup-cards .lock-tag { align-self: flex-start; }
 .backup-cards .vm-sub { overflow-wrap: anywhere; }
 @media (max-width: 767px) {
-  .topbar .actions.pve-actions > .btn { min-height: 44px; padding-inline: 6px; }
+  .pve-toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .pve-toolbar .tabs { grid-column: 1 / -1; }
+  .pve-toolbar .search { min-height: 44px; }
   .pve-lifecycle textarea { font-size: 16px; }
   .backup-table { display: none; }
   .backup-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }

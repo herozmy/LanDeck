@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, formatLoadavg, message, powerNames, servicePath, type DashboardData, type Guest, type Node, type Power, type Service, type Usage } from '../../shared/api';
+import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
@@ -57,6 +58,46 @@ function GuestStatus({ status, transition }: { status: string; transition?: Tran
   </span>;
   if (status === 'running') return <span className="badge"><span className="dot" />运行中</span>;
   return <span className="badge stopped">{status === 'stopped' ? '已停止' : status || '未知'}</span>;
+}
+
+function CreateInstanceMenu({ disabled, createLXC }: { disabled: boolean; createLXC: () => void }) {
+  const [createMenu, setCreateMenu] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!createMenu) return;
+    const outside = (event: Event) => {
+      if (!menu.current?.contains(event.target as globalThis.Node)) setCreateMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setCreateMenu(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('click', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('click', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [createMenu]);
+
+  return <div className="overflow-menu" ref={menu}>
+    <button className="btn primary" ref={trigger} disabled={disabled} aria-haspopup="menu" aria-expanded={createMenu}
+      onClick={() => setCreateMenu(open => !open)}>＋ 新建实例 <Icon name="down" size={14} /></button>
+    {createMenu && <div className="overflow-items" role="menu" aria-label="新建实例">
+      <button className="overflow-item" role="menuitem" autoFocus onClick={() => { setCreateMenu(false); createLXC(); }}>
+        创建 LXC 容器<small>从节点 CT 模板快速部署</small>
+      </button>
+      <button className="overflow-item" role="menuitem" disabled>
+        创建虚拟机 VM <span className="kind-tag">阶段 3</span><small>ISO 镜像与精简硬件向导</small>
+      </button>
+    </div>}
+  </div>;
 }
 
 export function PVE({ service, edit, add, enhanced }: {
@@ -167,7 +208,7 @@ export function PVE({ service, edit, add, enhanced }: {
   const refreshAfterTask = useEffectEvent(() => {
     if (!request.current.foreground) void refresh(selected, true);
   });
-  useEffect(() => { refreshAfterTask(); }, [enhanced.revision]);
+  useEffect(() => { if (enhanced.revision > 0) refreshAfterTask(); }, [enhanced.revision]);
 
   const poll = useEffectEvent(() => {
     if (document.hidden) return;
@@ -293,9 +334,8 @@ export function PVE({ service, edit, add, enhanced }: {
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
-      <div className="actions pve-actions">
+      <div className="actions">
         {service && <>
-          <button className="btn primary" disabled={selectedNode?.status !== 'online'} onClick={() => setLifecycle({ action: 'create' })}>＋ 创建 LXC</button>
           <button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); }}>
             {syncing && <Spinner />}刷新
           </button>
@@ -335,13 +375,15 @@ export function PVE({ service, edit, add, enhanced }: {
       {view === 'repository' ? nodePath && selectedNode?.status !== 'offline'
         ? <PVEProtection key={'repository:' + nodePath} {...protection} />
         : <p className="empty compact" role="status">暂无可用节点</p> : <>
-      <div className="toolbar">
+      <div className="toolbar pve-toolbar">
         <div className="tabs" role="group" aria-label="实例状态">
           {filters.map(([key, label]) => <button className={'tab ' + (filter === key ? 'active' : '')} key={key} aria-pressed={filter === key} onClick={() => setFilter(key)}>
             {label} ({key === 'all' ? guests.length : guests.filter(g => filterStatus(g) === key).length})
           </button>)}
         </div>
         <input className="search" type="search" aria-label="搜索实例" placeholder="搜索 VMID、名称或类型" value={search} onChange={e => setSearch(e.target.value)} />
+        <CreateInstanceMenu key={nodePath + ':' + selectedNode?.status} disabled={selectedNode?.status !== 'online'}
+          createLXC={() => setLifecycle({ action: 'create' })} />
       </div>
       {!shown.length ? <p className="empty compact" role="status">{loading ? '正在读取 PVE 状态…' : error ? '暂时无法显示实例' : selectedNode?.status === 'offline' ? '当前节点离线' : '没有匹配的实例'}</p> : <>
         <div className="table-wrap"><table>
