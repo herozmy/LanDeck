@@ -139,6 +139,10 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("PUT /api/services/{id}/pve/nodes/{node}/{kind}/{vmid}/lock", a.lockGuest)
 	const nodeAPI = "/api/services/{id}/pve/nodes/{node}"
 	const guestAPI = nodeAPI + "/{kind}/{vmid}"
+	api.HandleFunc("GET "+nodeAPI+"/provision-options", a.provisionOptions)
+	api.HandleFunc("POST "+nodeAPI+"/lxc", a.createLXC)
+	api.HandleFunc("POST "+guestAPI+"/clone", a.cloneGuest)
+	api.HandleFunc("DELETE "+guestAPI, a.deleteGuest)
 	api.HandleFunc("GET "+guestAPI+"/snapshots", a.listSnapshots)
 	api.HandleFunc("POST "+guestAPI+"/snapshots", a.createSnapshot)
 	api.HandleFunc("POST "+guestAPI+"/snapshots/{snap}/rollback", a.changeSnapshot)

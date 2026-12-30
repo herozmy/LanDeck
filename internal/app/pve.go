@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +18,12 @@ import (
 
 type pveStatus int
 
-func (s pveStatus) Error() string { return fmt.Sprintf("PVE 返回 HTTP %d", s) }
+func (s pveStatus) Error() string {
+	if s == http.StatusForbidden {
+		return "PVE 权限不足（HTTP 403），请确认账号或 API Token 具备 VM.Allocate / VM.Clone / Datastore.AllocateSpace / Datastore.Audit 等权限"
+	}
+	return fmt.Sprintf("PVE 返回 HTTP %d", s)
+}
 
 type pveTicket struct {
 	Ticket  string `json:"ticket"`
@@ -152,16 +158,17 @@ type hostStatus struct {
 }
 
 type guest struct {
-	ID     int     `json:"vmid"`
-	Name   string  `json:"name"`
-	Status string  `json:"status"`
-	CPU    float64 `json:"cpu"`
-	CPUs   int     `json:"cpus"`
-	Mem    uint64  `json:"mem"`
-	MaxMem uint64  `json:"maxmem"`
-	Uptime *int64  `json:"uptime,omitempty"`
-	Kind   string  `json:"kind"`
-	Locked bool    `json:"locked"`
+	ID       int     `json:"vmid"`
+	Name     string  `json:"name"`
+	Status   string  `json:"status"`
+	CPU      float64 `json:"cpu"`
+	CPUs     int     `json:"cpus"`
+	Mem      uint64  `json:"mem"`
+	MaxMem   uint64  `json:"maxmem"`
+	Uptime   *int64  `json:"uptime,omitempty"`
+	Kind     string  `json:"kind"`
+	Locked   bool    `json:"locked"`
+	Template pveFlag `json:"template,omitempty"`
 }
 
 func (p *pveClient) nodes(ctx context.Context) ([]pveNode, error) {
@@ -220,16 +227,71 @@ type pveStorage struct {
 }
 
 func (p *pveClient) backupStorages(ctx context.Context, nodePath string) ([]pveStorage, error) {
+	return p.storagesByContent(ctx, nodePath, "backup")
+}
+
+func (s pveStorage) supports(content string) bool {
+	return slices.ContainsFunc(strings.Split(s.Content, ","), func(value string) bool {
+		return strings.TrimSpace(value) == content
+	})
+}
+
+// An empty filter lets provisioning select multiple content types from one request.
+func (p *pveClient) storagesByContent(ctx context.Context, nodePath, wantContent string) ([]pveStorage, error) {
 	items := []pveStorage{}
 	if err := p.call(ctx, http.MethodGet, nodePath+"/storage", &items); err != nil {
 		return nil, err
 	}
 	available := []pveStorage{}
 	for _, item := range items {
-		content := strings.FieldsFunc(item.Content, func(r rune) bool { return r == ',' })
-		if bool(item.Active) && bool(item.Enabled) && storageName.MatchString(item.ID) && slices.ContainsFunc(content, func(value string) bool {
-			return strings.TrimSpace(value) == "backup"
-		}) {
+		if bool(item.Active) && bool(item.Enabled) && storageName.MatchString(item.ID) && (wantContent == "" || item.supports(wantContent)) {
+			available = append(available, item)
+		}
+	}
+	return available, nil
+}
+
+func (p *pveClient) nextID(ctx context.Context) (int, error) {
+	var raw json.Number
+	if err := p.call(ctx, http.MethodGet, "/cluster/nextid", &raw); err != nil {
+		return 0, err
+	}
+	id, err := strconv.Atoi(raw.String())
+	if err != nil || id < 100 || id > 999999999 {
+		return 0, errors.New("PVE 返回了无效的实例 ID")
+	}
+	return id, nil
+}
+
+type pveContentItem struct {
+	VolID  string `json:"volid"`
+	Size   uint64 `json:"size"`
+	Format string `json:"format"`
+	Notes  string `json:"notes"`
+}
+
+func (p *pveClient) storageContent(ctx context.Context, nodePath, storage, content string) ([]pveContentItem, error) {
+	items := []pveContentItem{}
+	path := nodePath + "/storage/" + url.PathEscape(storage) + "/content?content=" + url.QueryEscape(content)
+	err := p.call(ctx, http.MethodGet, path, &items)
+	return items, err
+}
+
+type pveBridge struct {
+	Iface    string  `json:"iface"`
+	Active   pveFlag `json:"active"`
+	CIDR     string  `json:"cidr,omitempty"`
+	Comments string  `json:"comments,omitempty"`
+}
+
+func (p *pveClient) bridges(ctx context.Context, nodePath string) ([]pveBridge, error) {
+	var items []pveBridge
+	if err := p.call(ctx, http.MethodGet, nodePath+"/network?type=any_bridge", &items); err != nil {
+		return nil, err
+	}
+	available := []pveBridge{}
+	for _, item := range items {
+		if bool(item.Active) && bridgeName.MatchString(item.Iface) {
 			available = append(available, item)
 		}
 	}

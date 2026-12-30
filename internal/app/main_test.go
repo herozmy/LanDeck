@@ -604,7 +604,7 @@ func TestPVEUpstreamErrorRedaction(t *testing.T) {
 		t.Fatal("upstream body leaked")
 	}
 	audits := readJSON[[]Audit](t, request(t, h, "GET", "/api/audit", nil, 200))
-	if len(audits) != 1 || audits[0].Result != "PVE 返回 HTTP 403" {
+	if len(audits) != 1 || audits[0].Result != pveStatus(http.StatusForbidden).Error() || strings.Contains(audits[0].Result, "test-token-secret") {
 		t.Fatalf("%+v", audits)
 	}
 }

@@ -49,7 +49,7 @@ export interface UpdateInfo {
 export interface UpdateAccepted { ok: boolean; version: string; restarting: boolean }
 export interface Guest {
   vmid: number; name: string; status: string; cpu: number; cpus: number;
-  mem: number; maxmem: number; kind: 'qemu' | 'lxc'; locked: boolean;
+  mem: number; maxmem: number; kind: 'qemu' | 'lxc'; locked: boolean; template?: boolean;
   uptime?: number;
 }
 export interface DashboardData {
@@ -132,6 +132,11 @@ export interface PVESnapshot {
 }
 export interface PVEStorage extends Usage {
   storage: string; type: string; avail: number; content: string; active: boolean; enabled: boolean;
+}
+export interface PVETemplate { storage: string; volid: string; name: string; size: number }
+export interface PVEBridge { iface: string; active: boolean; cidr?: string; comments?: string }
+export interface PVEProvisionOptions {
+  next_id: number; root_storages: PVEStorage[]; templates: PVETemplate[]; bridges: PVEBridge[]; warnings?: string[];
 }
 export interface PVEBackup {
   storage: string; volid: string; vmid: number; size: number; ctime: number; format: string; notes: string; protected: boolean;

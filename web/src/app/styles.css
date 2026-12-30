@@ -483,6 +483,10 @@ input::placeholder { color: var(--text-3); }
 
 .pve-view-tabs { width: fit-content; max-width: 100%; margin-bottom: 12px; }
 .modal-body > .pve-view-tabs { margin-bottom: 0; }
+.pve-lifecycle summary { cursor: pointer; font-size: 13px; font-weight: 600; line-height: 44px; }
+.pve-lifecycle textarea { resize: vertical; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); color: var(--text); }
+.pve-lifecycle :is(label, .modal-head > div) { min-width: 0; overflow-wrap: anywhere; }
+.pve-compute { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .pve-protection-content, .pve-protection-form { display: grid; min-width: 0; gap: 12px; }
 .pve-protection-content h3 { font-size: 14px; font-weight: 700; }
 .pve-section-head, .pve-snapshot, .task-banner-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
@@ -515,6 +519,8 @@ input::placeholder { color: var(--text-3); }
 .backup-cards .lock-tag { align-self: flex-start; }
 .backup-cards .vm-sub { overflow-wrap: anywhere; }
 @media (max-width: 767px) {
+  .topbar .actions.pve-actions > .btn { min-height: 44px; padding-inline: 6px; }
+  .pve-lifecycle textarea { font-size: 16px; }
   .backup-table { display: none; }
   .backup-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .pve-fields { grid-template-columns: minmax(0, 1fr); }
@@ -750,7 +756,7 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 .overflow-item.danger:hover:not(:disabled) { background: var(--red-soft); }
 
 .sheet-backdrop { display: flex; align-items: flex-end; }
-.action-sheet { width: 100%; background: var(--surface); border-top: 1px solid var(--border);
+.action-sheet { max-height: 100dvh; overflow-y: auto; width: 100%; background: var(--surface); border-top: 1px solid var(--border);
   border-radius: 20px 20px 0 0; padding: 10px 16px calc(16px + env(safe-area-inset-bottom));
   box-shadow: var(--modal-shadow); animation: sheet-up 180ms ease-out; }
 @keyframes sheet-up { from { transform: translateY(24px); } }

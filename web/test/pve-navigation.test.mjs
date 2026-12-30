@@ -553,6 +553,9 @@ test('global audit filters by system action, service adapter and deleted service
     auditEntry('配置导入', 'wiki', 'config_import', 'replace'),
     auditEntry('普通服务', 'wiki', 'ping'),
     auditEntry('无服务 ID', undefined, 'lock', 'docker/web'),
+    auditEntry('旧克隆', 'removed', 'clone'),
+    auditEntry('旧删除', 'removed', 'delete'),
+    auditEntry('旧创建', 'removed', 'create_lxc'),
     auditEntry('旧快照', 'removed', 'snapshot_create'),
     auditEntry('旧备份', 'removed', 'backup_delete'),
     auditEntry('旧虚拟机', 'removed', 'start', 'node/qemu/101'),
@@ -570,10 +573,10 @@ test('global audit filters by system action, service adapter and deleted service
   const all = auditEntries.map(entry => entry.result);
   assert.deepEqual(auditResults(dialog), all);
   assert.deepEqual([...dialog.querySelectorAll('.tabs button')].map(tab => tab.textContent),
-    ['全部 (19)', 'LanDeck (5)', 'PVE (5)', '飞牛 NAS (4)', 'RouterOS (3)', '其他 (2)']);
+    ['全部 (22)', 'LanDeck (5)', 'PVE (8)', '飞牛 NAS (4)', 'RouterOS (3)', '其他 (2)']);
   for (const [label, results] of [
     ['LanDeck', ['通知配置', '通知测试', '故障通知', '配置导入', '无服务 ID']],
-    ['PVE', ['连接节点', '旧快照', '旧备份', '旧虚拟机', '旧容器']],
+    ['PVE', ['连接节点', '旧克隆', '旧删除', '旧创建', '旧快照', '旧备份', '旧虚拟机', '旧容器']],
     ['飞牛 NAS', ['连接飞牛', '旧项目', '旧镜像', '旧 Docker']],
     ['RouterOS', ['连接路由', '旧租约', '旧接口']],
     ['其他', ['普通服务', '未知操作']],
@@ -583,6 +586,7 @@ test('global audit filters by system action, service adapter and deleted service
     tab.click();
     await until(() => tab.getAttribute('aria-pressed') === 'true', label + ' selected');
     assert.deepEqual(auditResults(dialog), results);
+    if (label === 'PVE') assert.match(dialog.textContent, /克隆实例.*删除实例.*创建 LXC 容器/);
     assert.equal(dialog.querySelector('.audit-head').textContent, '最近 ' + results.length + ' 条');
   }
   assert.deepEqual(auditURLs(calls), ['/api/audit']);
@@ -1492,7 +1496,7 @@ test('start and shutdown synchronize per instance and return to normal polling',
   const app = fixture(t, '#/pve/pve-1', { initialServices: [pveWithExternalWeb, testServices[1]] });
   const { document, guests, intervals } = app;
   await until(() => document.querySelector('tbody tr'), 'initial instance list');
-  assert.deepEqual([...document.querySelector('.topbar .actions').children].map(item => item.textContent.trim()), ['刷新', '配置', 'Web UI ↗']);
+  assert.deepEqual([...document.querySelector('.topbar .actions').children].map(item => item.textContent.trim()), ['＋ 创建 LXC', '刷新', '配置', 'Web UI ↗']);
   assert.equal(document.querySelector('.topbar .actions a')?.getAttribute('href'), 'https://pve-web.invalid/');
   button(row(document, 'Media'), '开机').click();
   await until(() => row(document, 'Media').querySelector('.badge.starting'), 'start badge');
@@ -1662,6 +1666,159 @@ for (const [label, action] of [['重启', 'reboot'], ['关机', 'shutdown'], ['�
     assert.deepEqual(JSON.parse(power()[0].body), { action, confirmed: true });
   });
 }
+
+for (const viewportWidth of [1440, 390]) {
+  const mobile = viewportWidth === 390;
+  test('PVE lifecycle on ' + (mobile ? 'mobile' : 'desktop') + ' tracks create, clone and confirmed delete through completion', async t => {
+    const options = { next_id: 105, root_storages: [{ storage: 'local-lvm' }], bridges: [{ iface: 'vmbr0', cidr: '192.0.2.1/24' }],
+      templates: [{ storage: 'local', name: 'debian.tar.zst', size: 100 * 2 ** 20, volid: 'local:vztmpl/debian.tar.zst' }] };
+    const tasks = [];
+    const { document, window, guests, calls, intervals } = fixture(t, '#/pve/pve-1', { viewportWidth, extraPVE({ method, url, payload }) {
+      if (url.includes('/provision-options?kind=')) return { data: options };
+      if (url.includes('/tasks/')) {
+        const task = tasks.at(-1);
+        task.read = true;
+        return { data: { upid: task.upid, status: task.done ? 'stopped' : 'running', exitstatus: task.done ? 'OK' : '', log: [] } };
+      }
+      const upid = 'UPID:pve:task-' + tasks.length;
+      tasks.push({ method, url, payload, upid });
+      return { status: 202, data: { upid } };
+    } });
+    guests.push({ ...guests[0], vmid: 103, name: 'Base', template: true, status: 'stopped', locked: true });
+    const dialog = () => document.querySelector('dialog[open]');
+    const field = name => dialog()?.querySelector('[name="' + name + '"]');
+    const banner = () => document.querySelector('.task-banner')?.textContent;
+    const reads = () => calls.filter(call => call.url.endsWith('/nodes/pve')).length;
+    async function menu(name) {
+      if (mobile) return openGuestSheet([...document.querySelectorAll('.vm-card')].find(card => card.textContent.includes(name)));
+      const tr = row(document, name);
+      button(tr, name + ' 更多操作').click();
+      await until(() => tr.querySelector('[role=menu]'), 'desktop operations');
+      return tr.querySelector('[role=menu]');
+    }
+    async function dismiss(name, actions) {
+      if (mobile) button(actions, '取消').click();
+      else button(row(document, name), name + ' 更多操作').click();
+      await until(() => !actions.isConnected, 'actions dismissed');
+    }
+    async function submit(label, description, update) {
+      const before = reads();
+      const count = tasks.length;
+      button(dialog(), label).click();
+      await until(() => tasks.length === count + 1 && tasks.at(-1).read && !dialog() && reads() > before &&
+        banner()?.includes(description + ' · 运行中'), 'accepted task ' + description);
+      const running = reads();
+      const task = tasks.at(-1);
+      task.done = true;
+      update();
+      const timer = [...intervals.values()].find(item => item.ms === 1_500);
+      timer.callback();
+      await until(() => reads() > running && banner()?.includes(description + ' · 已完成') &&
+        ![...intervals.values()].some(item => item.ms === 1_500), 'completed task refreshes the list');
+      return task;
+    }
+    await until(() => document.querySelectorAll('tbody tr').length === 3, 'PVE instances');
+    const running = await menu('Router');
+    assert.ok(button(running, '删除（请先停止）').disabled);
+    button(running, '克隆').click();
+    await until(() => field('newid'), 'ordinary clone');
+    assert.ok(!dialog().querySelector('.seg'));
+    assert.match(dialog().textContent, /完整克隆/);
+    button(dialog(), '取消').click();
+    await until(() => !dialog(), 'ordinary clone closed');
+
+    button(document, '＋ 创建 LXC').click();
+    await until(() => field('vmid'), 'LXC options');
+    assert.equal(field('vmid').value, '105');
+    assert.equal(field('password').type, 'password');
+    assert.match(field('ostemplate').textContent, /debian.tar.zst.*100.0 MiB/);
+    setField(window, field('hostname'), 'debian-new');
+    button(dialog(), '创建 LXC').click();
+    await until(() => dialog().querySelector('[role=alert]')?.textContent.includes('SSH 公钥'), 'requires an access method');
+    assert.equal(tasks.length, 0);
+    if (mobile) {
+      button(dialog(), '静态 IP').click();
+      await until(() => field('ip_cidr'), 'static network fields');
+      setField(window, field('ip_cidr'), '2001:db8::2/64');
+      setField(window, field('gateway'), '2001:db8::1');
+      dialog().querySelector('summary').click();
+      setField(window, field('ssh_public_keys'), 'ssh-ed25519 dummy');
+      field('start').click();
+    } else setField(window, field('password'), 'dummy-pass');
+    const create = await submit('创建 LXC', '创建 LXC 105 · debian-new', () => {
+      guests.push({ ...guests[1], vmid: 105, name: 'debian-new' });
+    });
+    assert.equal(create.method, 'POST');
+    assert.ok(create.url.endsWith('/nodes/pve/lxc'));
+    assert.deepEqual(create.payload, { vmid: 105, hostname: 'debian-new', cores: 2, memory_mb: 1024, swap_mb: 512,
+      storage: 'local-lvm', rootfs_gb: 8, ostemplate: options.templates[0].volid, bridge: 'vmbr0', unprivileged: true, start: !mobile,
+      ...(mobile ? { ip_mode: 'static', ip_cidr: '2001:db8::2/64', gateway: '2001:db8::1', ssh_public_keys: 'ssh-ed25519 dummy' }
+        : { ip_mode: 'dhcp', password: 'dummy-pass' }) });
+    await until(() => document.querySelector('tbody').textContent.includes('debian-new'), 'created guest appears');
+
+    options.next_id = 106;
+    const locked = await menu('Base');
+    assert.ok(button(locked, '删除（锁定）').disabled);
+    assert.match(row(document, 'Base').textContent, /模板/);
+    assert.doesNotMatch(locked.textContent, /开机|重启/);
+    if (!mobile) await dismiss('Base', locked);
+    const primary = mobile ? locked.querySelector('.primary') : row(document, 'Base').querySelector('.op-btn');
+    assert.equal(primary.textContent, '克隆');
+    primary.click();
+    await until(() => field('newid'), 'template clone');
+    assert.equal(field('newid').value, '106');
+    assert.equal(field('name').value, 'Base-clone');
+    field('storage').value = 'local-lvm';
+    if (mobile) {
+      button(dialog(), '链接克隆').click();
+      await until(() => field('storage').disabled, 'linked storage disabled');
+    }
+    const clone = await submit('确认克隆', '克隆 QEMU 103 → 106', () => {
+      guests.push({ ...guests[0], vmid: 106, name: 'Base-clone' });
+    });
+    assert.equal(clone.method, 'POST');
+    assert.ok(clone.url.endsWith('/qemu/103/clone'));
+    assert.deepEqual(clone.payload, { newid: 106, name: 'Base-clone', full: !mobile, ...(!mobile && { storage: 'local-lvm' }) });
+    await until(() => document.querySelector('tbody').textContent.includes('Base-clone'), 'clone appears');
+
+    button(await menu('Media'), '删除').click();
+    await until(() => field('confirm_text'), 'delete dialog');
+    const confirm = button(dialog(), '确认删除');
+    assert.ok(confirm.disabled);
+    setField(window, field('confirm_text'), 'media');
+    await delay(0);
+    assert.ok(confirm.disabled);
+    assert.ok(field('destroy_unreferenced_disks').checked);
+    assert.ok(!field('purge').checked);
+    field('purge').click();
+    const text = mobile ? 'Media' : '101';
+    setField(window, field('confirm_text'), ' ' + text + ' ');
+    await until(() => !confirm.disabled, 'exact name or VMID unlocks delete');
+    const remove = await submit('确认删除', '删除 LXC 101 · Media', () => guests.splice(1, 1));
+    assert.equal(remove.method, 'DELETE');
+    assert.ok(remove.url.endsWith('/lxc/101'));
+    assert.deepEqual(remove.payload, { confirmed: true, confirm_text: text, purge: true, destroy_unreferenced_disks: true });
+    await until(() => !document.querySelector('tbody').textContent.includes('Media'), 'deleted guest disappears');
+  });
+}
+
+test('PVE lifecycle explains unavailable CT templates and disables creation on offline nodes', async t => {
+  const { document, window } = fixture(t, '#/pve/pve-1', {
+    pveNodes: [{ node: 'pve', status: 'online' }, { node: 'off', status: 'offline' }],
+    extraPVE: () => ({ data: { next_id: 105, templates: [], bridges: [], root_storages: [], warnings: ['无法读取 local'] } }),
+  });
+  await until(() => document.querySelector('tbody tr'), 'PVE ready');
+  const create = button(document, '＋ 创建 LXC');
+  create.click();
+  await until(() => document.querySelector('dialog')?.textContent.includes('下载 CT 模板'), 'empty state');
+  assert.match(document.querySelector('dialog').textContent, /无法读取 local/);
+  assert.ok(button(document.querySelector('dialog'), '创建 LXC').disabled);
+  button(document.querySelector('dialog'), '取消').click();
+  const node = document.querySelector('.node-controls select');
+  node.value = 'off';
+  node.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => create.disabled, 'offline node cannot create containers');
+});
 
 test('snapshot and vzdump controls enforce confirmations, refresh results and poll live task logs', async t => {
   const upid = 'UPID:pve:00000001:00000002:00000003:vzdump:100:root@pam!test:';

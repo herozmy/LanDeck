@@ -17,7 +17,7 @@ export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory
   const service = services?.find(s => s.id === service_id);
   if (service) return adapterCategory(service);
 
-  if (/^(snapshot|backup)_/.test(action) || target.includes('qemu/') || target.includes('lxc/')) return 'pve';
+  if (['clone', 'delete', 'create_lxc'].includes(action) || /^(snapshot|backup)_/.test(action) || target.includes('qemu/') || target.includes('lxc/')) return 'pve';
   if (/^(compose|image)_/.test(action) || target.includes('docker/')) return 'fnos';
   if (['toggle', 'static', 'comment', 'ping'].includes(action) || /(interface|lease|firewall)\//.test(target)) return 'ros';
   return 'other';
@@ -25,6 +25,7 @@ export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory
 
 const auditActionNames: Record<string, string> = {
   ...powerNames, test: '测试连接', lock: '核心锁定', unlock: '解除锁定',
+  clone: '克隆实例', delete: '删除实例', create_lxc: '创建 LXC 容器',
   snapshot_create: '创建快照', snapshot_rollback: '回滚快照', snapshot_delete: '删除快照',
   restart: '重启', toggle: '切换启停', static: '转为静态租约', comment: '编辑租约备注', ping: 'Ping 诊断',
   backup_create: '创建备份', backup_protect: '更改备份保护', backup_delete: '删除备份',

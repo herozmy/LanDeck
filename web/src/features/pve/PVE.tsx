@@ -4,6 +4,7 @@ import { Modal } from '../../shared/Modal';
 import { ConnectionBadge, Freshness, lockTitle, Meter, percent, Spinner, uptime } from '../../shared/metrics';
 import { ActionSheet, OverflowMenu, Toasts, useToasts } from '../../shared/ui';
 import { serviceLinks } from '../../shared/links';
+import { PVECloneModal, PVECreateLXCModal, PVEDeleteModal } from './PVELifecycle';
 import { PVEProtection, PVETaskBanner, type usePVETasks } from './PVEProtection';
 
 type Filter = 'all' | 'running' | 'stopped';
@@ -11,6 +12,7 @@ type Transition = { action: Power; node: string; status: string; started: number
 type Transitions = Record<string, Transition>;
 const transitionLimit = 30_000;
 const guestKey = (guest: Guest) => guest.kind + '/' + guest.vmid;
+const deleteLabel = (guest: Guest) => guest.locked ? '删除（锁定）' : guest.status === 'stopped' ? '删除' : '删除（请先停止）';
 const filters: [Filter, string][] = [['all', '全部实例'], ['running', '运行中'], ['stopped', '已停止']];
 const gib = (n: number) => (n / 2 ** 30).toFixed(1).replace(/\.0$/, '');
 const mib = (n: number) => Math.round(n / 2 ** 20);
@@ -43,7 +45,7 @@ function updateTransitions(current: Transitions, guests: Guest[], requested: num
 }
 
 function GuestName({ guest, transition }: { guest: Guest; transition?: Transition }) {
-  return <><div className="vm-name">{guest.vmid} · {guest.name || '未命名'} {guest.locked && <span className="lock-tag">核心锁定</span>}</div>
+  return <><div className="vm-name">{guest.vmid} · {guest.name || '未命名'} {guest.template && <span className="kind-tag">模板</span>} {guest.locked && <span className="lock-tag">核心锁定</span>}</div>
     {(!!guest.cpus || transition) && <p className="vm-sub">{guest.cpus ? guest.cpus + ' vCPU' : ''}{guest.cpus && transition ? ' · ' : ''}
       {transition && '正在等待 PVE ' + (transition.action === 'start' ? '启动' : powerNames[transition.action]) + '完成…'}
     </p>}</>;
@@ -65,9 +67,10 @@ export function PVE({ service, edit, add, enhanced }: {
   const [nodes, setNodes] = useState<Node[]>([]);
   const [selected, setSelected] = useState('');
   const [sheet, setSheet] = useState<{ node: string; key: string }>();
+  const [lifecycle, setLifecycle] = useState<{ action: 'create' } | { action: 'clone' | 'delete'; key: string }>();
   const selectedRef = useRef('');
   const selectNode = useCallback((node: string) => {
-    if (selectedRef.current !== node) setSheet(undefined);
+    if (selectedRef.current !== node) { setSheet(undefined); setLifecycle(undefined); }
     selectedRef.current = node;
     setSelected(node);
   }, []);
@@ -95,6 +98,7 @@ export function PVE({ service, edit, add, enhanced }: {
   const nodePath = selected ? base + '/' + encodeURIComponent(selected) : '';
   const selectedGuest = management?.node === selected ? guests.find(g => guestKey(g) === management.key) : undefined;
   const sheetGuest = sheet?.node === selected ? guests.find(g => guestKey(g) === sheet.key) : undefined;
+  const lifecycleGuest = lifecycle && 'key' in lifecycle ? guests.find(g => guestKey(g) === lifecycle.key) : undefined;
   const protection = { nodePath, tasks: enhanced.tasks.filter(task => task.nodePath === nodePath),
     revision: enhanced.revision, track: enhanced.track, changed: enhanced.changed };
   const tracking = Object.values(transitions);
@@ -160,7 +164,13 @@ export function PVE({ service, edit, add, enhanced }: {
     };
   }, [base, refresh]);
 
+  const refreshAfterTask = useEffectEvent(() => {
+    if (!request.current.foreground) void refresh(selected, true);
+  });
+  useEffect(() => { refreshAfterTask(); }, [enhanced.revision]);
+
   const poll = useEffectEvent(() => {
+    if (document.hidden) return;
     if (!loading && (!confirm || fast) && !request.current.controller) {
       void refresh(selected, true, tracking.map(item => item.node));
     }
@@ -222,6 +232,20 @@ export function PVE({ service, edit, add, enhanced }: {
     return { transition, sending, busy: !!transition || sending };
   }
 
+  function openLifecycle(guest: Guest, action: 'clone' | 'delete') {
+    setSheet(undefined);
+    setLifecycle({ action, key: guestKey(guest) });
+  }
+  const lifecycleProps = {
+    nodePath, close: () => setLifecycle(undefined),
+    accepted(upid: string | null, label: string) {
+      if (upid) enhanced.track({ nodePath, upid, label });
+      if (!mounted.current || selectedRef.current !== selected) return;
+      setLifecycle(undefined);
+      void refresh(selected, true);
+    },
+  };
+
   function operations(guest: Guest) {
     const running = guest.status === 'running';
     const stopped = guest.status === 'stopped';
@@ -231,13 +255,15 @@ export function PVE({ service, edit, add, enhanced }: {
     return <div className="op-group">
       {busy ? <button className={'op-btn busy ' + (transition?.action === 'start' ? 'starting' : transition ? 'warn' : '')} disabled>
         <Spinner />{sending ? '提交中…' : transition && powerNames[transition.action] + '中'}
-      </button> : stopped
+      </button> : guest.template
+        ? <button className="op-btn start" onClick={() => openLifecycle(guest, 'clone')}>克隆</button>
+        : stopped
         ? <button className="op-btn start" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
           onClick={() => void change(guest, 'start')}>{guest.locked ? '开机（锁定）' : '开机'}</button>
         : running ? <button className="op-btn warn" disabled={guest.locked} title={guest.locked ? lockTitle : undefined}
           onClick={() => setConfirm({ node: selected, guest, action: 'reboot' })}>{guest.locked ? '重启（锁定）' : '重启'}</button> : null}
       <OverflowMenu label={(guest.name || guest.vmid) + ' 更多操作'} items={[
-        ...(running ? [
+        ...(running && !guest.template ? [
           { label: guest.locked ? '关机（锁定）' : '关机', disabled: busy || guest.locked, title: guest.locked ? lockTitle : undefined,
             run: () => setConfirm({ node: selected, guest, action: 'shutdown' }) },
           { label: guest.locked ? '强停（锁定）' : '强停', danger: true, disabled: busy || guest.locked, title: guest.locked ? lockTitle : undefined,
@@ -245,6 +271,8 @@ export function PVE({ service, edit, add, enhanced }: {
         ] : []),
         { label: guest.locked ? '解除锁定' : '核心锁定', disabled: sending, run: lockAction },
         { label: '快照 / 备份', run: () => setManagement({ node: selected, key }) },
+        { label: '克隆', run: () => openLifecycle(guest, 'clone') },
+        { label: deleteLabel(guest), danger: true, disabled: busy || guest.locked || !stopped, run: () => openLifecycle(guest, 'delete') },
       ]} />
     </div>;
   }
@@ -265,8 +293,10 @@ export function PVE({ service, edit, add, enhanced }: {
         {syncing && <span className="sync-chip" role="status"><Spinner />正在同步电源状态{fast && ' (1.5s)'}</span>}
       </h1>
       {service && <p className="page-sub">{service.url}{selected && ' · 节点 ' + selected}{service.insecure_skip_verify && ' · 跳过自签证书校验'}{' '}<Freshness at={updatedAt} error={error || undefined} /></p>}</div></div>
-      <div className="actions">
-        {service && <><button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); }}>
+      <div className="actions pve-actions">
+        {service && <>
+          <button className="btn primary" disabled={selectedNode?.status !== 'online'} onClick={() => setLifecycle({ action: 'create' })}>＋ 创建 LXC</button>
+          <button className="btn" aria-label="刷新" disabled={loading} onClick={() => { void refresh(selected); enhanced.changed(); }}>
             {syncing && <Spinner />}刷新
           </button>
           <button className="btn" onClick={() => edit(service)}>配置</button>
@@ -343,6 +373,9 @@ export function PVE({ service, edit, add, enhanced }: {
         })}</div>
       </>}
       </>}
+      {lifecycle?.action === 'create' && selectedNode?.status === 'online' && <PVECreateLXCModal {...lifecycleProps} node={selected} />}
+      {lifecycle?.action === 'clone' && lifecycleGuest && <PVECloneModal {...lifecycleProps} guest={lifecycleGuest} />}
+      {lifecycle?.action === 'delete' && lifecycleGuest && <PVEDeleteModal {...lifecycleProps} guest={lifecycleGuest} />}
       {selectedGuest && <PVEProtection key={nodePath + '/' + guestKey(selectedGuest)} {...protection}
         guest={selectedGuest} close={() => setManagement(undefined)} />}
     </>}
@@ -352,24 +385,28 @@ export function PVE({ service, edit, add, enhanced }: {
         sheetGuest.status === 'running' ? '运行中' : sheetGuest.status === 'stopped' ? '已停止' : sheetGuest.status,
         sheetGuest.locked ? '核心锁定' : ''].filter(Boolean).join(' · ')}
       close={() => setSheet(undefined)}>
-      {sheetGuest.status === 'stopped' &&
+      {!sheetGuest.template && sheetGuest.status === 'stopped' &&
         <button type="button" className="sheet-btn primary" disabled={busy || sheetGuest.locked}
           onClick={() => void change(sheetGuest, 'start')}>{sheetGuest.locked ? '开机（锁定）' : '开机'}</button>}
-      {sheetGuest.status === 'running' &&
+      {!sheetGuest.template && sheetGuest.status === 'running' &&
         <button type="button" className="sheet-btn primary" disabled={busy || sheetGuest.locked}
           onClick={() => confirmSheet('reboot')}>{sheetGuest.locked ? '重启（锁定）' : '重启'}</button>}
+      <button type="button" className={'sheet-btn' + (sheetGuest.template ? ' primary' : '')}
+        onClick={() => openLifecycle(sheetGuest, 'clone')}>克隆</button>
       <button type="button" className="sheet-btn" onClick={() => {
         setSheet(undefined); setManagement({ node: selected, key: guestKey(sheetGuest) });
       }}>快照 / 备份</button>
       <button type="button" className="sheet-btn" disabled={sending}
         onClick={() => sheetGuest.locked ? confirmSheet('unlock') : void change(sheetGuest, 'lock')}>
         {sheetGuest.locked ? '解除核心锁定' : '核心锁定'}</button>
-      {sheetGuest.status === 'running' && <>
+      {!sheetGuest.template && sheetGuest.status === 'running' && <>
         <button type="button" className="sheet-btn" disabled={busy || sheetGuest.locked}
           onClick={() => confirmSheet('shutdown')}>{sheetGuest.locked ? '关机（锁定）' : '关机'}</button>
         <button type="button" className="sheet-btn danger" disabled={busy || sheetGuest.locked}
           onClick={() => confirmSheet('stop')}>{sheetGuest.locked ? '强停（锁定）' : '强停'}</button>
       </>}
+      <button type="button" className="sheet-btn danger" disabled={busy || sheetGuest.locked || sheetGuest.status !== 'stopped'}
+        onClick={() => openLifecycle(sheetGuest, 'delete')}>{deleteLabel(sheetGuest)}</button>
     </ActionSheet>}
     {confirm && <Modal small title={confirm.action === 'unlock' ? '解除核心锁定' : '确认' + powerNames[confirm.action]}
       close={() => setConfirm(undefined)}>

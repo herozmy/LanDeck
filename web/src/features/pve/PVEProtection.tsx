@@ -11,7 +11,7 @@ const isActive = (task: Task) => task.data?.status !== 'stopped';
 const needsPolling = (task: Task) => isActive(task) || !!task.data?.more_log;
 const taskState = (task: Task) => isActive(task) ? '运行中' : task.data?.exitstatus === 'OK' ? '已完成' : '失败';
 const date = (seconds?: number) => seconds ? formatTime(new Date(seconds * 1000).toISOString()) : '—';
-const capacity = (bytes: number) => bytes ? (bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB') : '0 GiB';
+export const capacity = (bytes: number) => bytes ? (bytes >= 2 ** 30 ? (bytes / 2 ** 30).toFixed(1) + ' GiB' : (bytes / 2 ** 20).toFixed(1) + ' MiB') : '0 GiB';
 
 export function usePVETasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -20,6 +20,7 @@ export function usePVETasks() {
   const changed = () => setRevision(previous => previous + 1);
   const track: Track = task => setTasks(previous => [task, ...previous.filter(item => item.upid !== task.upid || item.nodePath !== task.nodePath)]);
   const poll = useEffectEvent((signal: AbortSignal, pending: Set<string>) => {
+    if (document.hidden) return;
     for (const task of tasks.filter(needsPolling)) {
       const { nodePath, upid } = task;
       const key = nodePath + '/' + upid;
@@ -74,7 +75,7 @@ export function PVETaskBanner({ tasks }: { tasks: Task[] }) {
   </div>;
 }
 
-function usePVERead<T>(path: string, revision: number) {
+export function usePVERead<T>(path: string, revision = 0) {
   const [result, setResult] = useState<{ path: string; data?: T; error?: string }>();
   useEffect(() => {
     if (!path) return;

@@ -303,6 +303,9 @@ func (a *app) pveMutation(w http.ResponseWriter, r *http.Request, client *pveCli
 	if upid != nil && *upid == "" {
 		upid = nil
 	}
+	if err == nil && upid == nil && (action == "clone" || action == "delete" || action == "create_lxc") {
+		err = errors.New("PVE 未返回任务 ID，请先刷新实例列表确认操作结果")
+	}
 	if err == nil && upid != nil && !validUPID(*upid) {
 		err = errors.New("PVE 返回了无效的任务 ID")
 	}
