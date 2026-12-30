@@ -21,21 +21,7 @@ func collectPlatformSystem(ctx context.Context, info *systemInfo) {
 	info.Loadavg = parseLoad(strings.Fields(string(load)))
 
 	data, _ := os.ReadFile("/proc/meminfo")
-	values := make(map[string]uint64)
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 3 && fields[2] == "kB" {
-			if value, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
-				values[strings.TrimSuffix(fields[0], ":")] = value
-			}
-		}
-	}
-	available, ok := values["MemAvailable"]
-	if !ok {
-		available = values["MemFree"] + values["Buffers"] + values["Cached"]
-	}
-	info.Memory.Total = values["MemTotal"] * 1024
-	info.Memory.Used = info.Memory.Total - min(available*1024, info.Memory.Total)
+	info.Memory, _ = linuxMemory(strings.Split(string(data), "\n"))
 
 	if total == 0 {
 		return
@@ -57,20 +43,5 @@ func collectPlatformSystem(ctx context.Context, info *systemInfo) {
 func linuxCPUTicks() (total, idle uint64) {
 	data, _ := os.ReadFile("/proc/stat")
 	line, _, _ := strings.Cut(string(data), "\n")
-	fields := strings.Fields(line)
-	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0, 0
-	}
-	// Guest counters are already included in user and nice.
-	for i, field := range fields[1:min(len(fields), 9)] {
-		value, err := strconv.ParseUint(field, 10, 64)
-		if err != nil {
-			return 0, 0
-		}
-		total += value
-		if i == 3 || i == 4 {
-			idle += value
-		}
-	}
-	return total, idle
+	return parseLinuxTicks(line)
 }

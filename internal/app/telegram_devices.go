@@ -308,7 +308,7 @@ func (a *app) telegramSummary(ctx context.Context, command string) string {
 func (a *app) telegramDeviceRedactor(rec record) *strings.Replacer {
 	var pairs []string
 	if c, err := a.store.decrypt(rec); err == nil {
-		for _, secret := range []string{c.Identity, c.Secret, c.OTP} {
+		for _, secret := range []string{c.Identity, c.Secret, c.OTP, c.Passphrase} {
 			if secret != "" {
 				pairs = append(pairs, secret, "[已隐藏]")
 			}

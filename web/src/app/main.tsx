@@ -10,6 +10,7 @@ import { HomeServices, SystemOverview } from '../features/overview';
 import { TopNav } from '../layout/TopNav';
 import { SettingsModal, type SettingsPage } from '../features/settings/SettingsModal';
 import { FNOS } from '../features/fnos';
+import { Linux } from '../features/linux';
 import { ROS } from '../features/ros';
 import './styles.css';
 
@@ -23,9 +24,9 @@ function fnosHash(id: string) {
   return '#/fnos/' + encodeURIComponent(id);
 }
 
-function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros'; selectedID: string; canonical: string } {
+function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros' | 'linux'; selectedID: string; canonical: string } {
   const [page, segment, ...rest] = hash.startsWith('#/') ? hash.slice(2).split('/') : [];
-  if (page !== 'pve' && page !== 'fnos' && page !== 'ros') return { view: 'services', selectedID: '', canonical: '#/' };
+  if (page !== 'pve' && page !== 'fnos' && page !== 'ros' && page !== 'linux') return { view: 'services', selectedID: '', canonical: '#/' };
   let value = '';
   if (segment && !rest.length) {
     try { value = decodeURIComponent(segment); } catch { /* malformed fragment */ }
@@ -34,10 +35,10 @@ function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros'; s
   return { view: page, selectedID: value, canonical: '#/' + page + (value ? '/' + encodeURIComponent(value) : '') };
 }
 
-const pageNames = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', services: '服务总览' };
+const pageNames = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux', services: '服务总览' };
 
 function DeviceEmpty({ view, loaded, error, configured, add }: {
-  view: 'pve' | 'fnos' | 'ros'; loaded: boolean; error: string; configured: boolean;
+  view: 'pve' | 'fnos' | 'ros' | 'linux'; loaded: boolean; error: string; configured: boolean;
   add: (adapter: Service['adapter_type']) => void;
 }) {
   const name = pageNames[view];
@@ -47,7 +48,7 @@ function DeviceEmpty({ view, loaded, error, configured, add }: {
     <header className="topbar"><div className="page-heading"><h1 className="page-h">{title}</h1></div></header>
     {loaded && !error && !configured && view !== 'pve' ?
       <section className="empty"><h2>接入{label}</h2>
-        <p>{view === 'ros'
+        <p>{view === 'linux' ? '通过 SSH 连接 Linux 服务器，查看资源使用情况，管理服务与容器或打开终端。' : view === 'ros'
           ? '添加服务并选择 RouterOS 适配器，即可监控实时流量、DHCP 终端、路由表与防火墙规则。'
           : '添加服务并选择飞牛 NAS 适配器，即可查看存储池、磁盘 SMART 并管理 Docker 容器与 Compose。'}</p>
         <button className="btn primary" onClick={() => add(view)}>添加{label}</button>
@@ -257,6 +258,7 @@ function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.target instanceof Element && e.target.closest('.linux-console')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (!document.querySelector('dialog[open], .action-sheet')) setPaletteOpen(open => !open);
@@ -269,7 +271,7 @@ function App() {
     if (!paletteOpen || Date.now() - paletteLoadedAt.current < 30_000) return;
     let cancelled = false;
     setPaletteLoading(true);
-    const jobs = services.filter(s => s.adapter_type !== 'none').map(async (service): Promise<PaletteItem[]> => {
+    const jobs = services.filter(s => s.adapter_type !== 'none' && s.adapter_type !== 'linux').map(async (service): Promise<PaletteItem[]> => {
       try {
         if (service.adapter_type === 'fnos') {
           const data = await api<FNOSDashboard>(fnosPath(service.id) + '/dashboard');
@@ -324,7 +326,11 @@ function App() {
   function openROS(id: string) {
     navigate('#/ros/' + encodeURIComponent(id));
   }
+  function openLinux(id: string) {
+    navigate('#/linux/' + encodeURIComponent(id));
+  }
   function openService(service: Service) {
+    if (service.adapter_type === 'linux') return openLinux(service.id);
     if (service.adapter_type === 'pve') return openPVE(service.id);
     if (service.adapter_type === 'fnos') return openFNOS(service.id);
     if (service.adapter_type === 'ros') return openROS(service.id);
@@ -333,7 +339,8 @@ function App() {
     else setForm(service);
   }
   function add(adapter: Service['adapter_type'] = 'none') {
-    setForm({ ...blank, adapter_type: adapter, auth_mode: adapter === 'fnos' || adapter === 'ros' ? 'password' : 'token' });
+    setForm({ ...blank, adapter_type: adapter, probe_type: adapter === 'linux' ? 'tcp' : 'http',
+      auth_mode: adapter === 'linux' ? 'ssh_key' : adapter === 'fnos' || adapter === 'ros' ? 'password' : 'token' });
   }
   async function reorder(ids: string[]) {
     if (orderPending.current) return;
@@ -372,7 +379,7 @@ function App() {
         return { ...current, widgets: current.widgets.filter(keep), mobile_widgets: current.mobile_widgets.filter(keep) };
       });
       void loadWidgets();
-      if ((view === 'fnos' || view === 'ros') && deleting.id === selectedID) browse();
+      if ((view === 'fnos' || view === 'ros' || view === 'linux') && deleting.id === selectedID) browse();
       setDeleting(undefined); setForm(current => current?.id === deleting.id ? undefined : current); toast('服务已删除');
     } catch (e) { setError(message(e)); }
     finally { setRemoving(false); }
@@ -386,7 +393,7 @@ function App() {
     ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary ||
       !service.url.trim() || /^tcp:/i.test(service.url.trim())).map(service => ({ id: 'service-' + service.id, label: service.name,
       hint: service.adapter_type === 'pve' ? 'PVE 服务' : service.adapter_type === 'fnos' ? '飞牛 NAS'
-        : service.adapter_type === 'ros' ? 'RouterOS' : serviceLinks(service).primary ? '服务' : '编辑服务',
+        : service.adapter_type === 'linux' ? 'Linux · SSH' : service.adapter_type === 'ros' ? 'RouterOS' : serviceLinks(service).primary ? '服务' : '编辑服务',
       group: '服务', run: () => openService(service) })),
     ...paletteObjects,
     { id: 'cmd-overview', label: '回到服务总览', hint: '命令', group: '命令', run: browse },
@@ -413,10 +420,12 @@ function App() {
           widgetLayout={overviewLayout} overviewRefresh={overviewRefresh}
           saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
-          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} />
+          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} />
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
         {(!overviewReady || !overviewLayout) && <SystemOverview system={system} error={systemError} />}
-      </> : view === 'ros' && current ?
+      </> : view === 'linux' && current ?
+        <Linux key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
+      : view === 'ros' && current ?
         <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
       : view === 'fnos' && current ?
         <FNOS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)}
@@ -443,7 +452,7 @@ function App() {
         openPVE(service.id); setPanelVersion(version => version + 1);
       }
       if (!form.id && !devices.length && view !== 'pve' && service.adapter_type === view) openService(service);
-      if (form.id && (view === 'fnos' || view === 'ros')) {
+      if (form.id && (view === 'fnos' || view === 'ros' || view === 'linux')) {
         if (service.adapter_type === view) {
           setServices(items => items.map(item => item.id === service.id ? service : item));
           setPanelVersion(version => version + 1);

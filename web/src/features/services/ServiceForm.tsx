@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, message, servicePath, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from '../../shared/api';
+import { api, message, servicePath, type LinuxTest, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from '../../shared/api';
 import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 
@@ -13,9 +13,16 @@ const serviceTypes = [
   { type: 'pve', label: 'Proxmox VE', placeholder: '例如 Proxmox VE 主节点', hint: '8006 自动 HTTPS' },
   { type: 'fnos', label: '飞牛 NAS', placeholder: '例如 飞牛 NAS', hint: '推荐 https://IP:5667' },
   { type: 'ros', label: 'RouterOS', placeholder: '例如 RouterOS 主路由', hint: '推荐 www-ssl' },
+  { type: 'linux', label: 'Linux', placeholder: '例如 家用服务器', hint: '默认端口 22' },
 ] as const;
 
 const probes = [['http', 'HTTP / HTTPS'], ['tcp', 'TCP 端口'], ['none', '关闭探活']] as const;
+
+function normalizeSSH(address: string) {
+  const raw = address.trim();
+  if (!raw || raw.includes('://')) return raw;
+  return 'ssh://' + (raw.includes(':') && raw.indexOf(':') !== raw.lastIndexOf(':') && !raw.startsWith('[') ? '[' + raw + ']' : raw);
+}
 
 function normalizePVEURL(address: string): string {
   const url = address.trim();
@@ -215,7 +222,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const [value, setValue] = useState<ServiceDraft>(() => {
     if (!('has_credential' in initial)) return initial;
     const { has_credential: _credential, probe: _probe, probe_history: _history, ...draft } = initial;
-    return { ...draft, auth_mode: draft.auth_mode ?? 'token' };
+    return { ...draft, auth_mode: draft.auth_mode ?? (draft.adapter_type === 'linux' ? 'ssh_key' : 'token') };
   });
   const [pending, setPending] = useState<'test' | 'save' | 'group'>();
   const [tab, setTab] = useState<'basic' | 'script'>('basic');
@@ -224,9 +231,12 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const [newGroup, setNewGroup] = useState<string>();
   const [groupError, setGroupError] = useState('');
   const groupsRequest = useRef<AbortController>(null);
-  const [result, setResult] = useState<TestResult | FNOSHost | ROSTest>();
+  const [result, setResult] = useState<TestResult | FNOSHost | ROSTest | LinuxTest>();
   const [error, setError] = useState('');
   const form = useRef<HTMLFormElement>(null);
+  const [discovered, setDiscovered] = useState('');
+  const linux = value.adapter_type === 'linux';
+  const privateKey = linux && value.auth_mode !== 'password';
   const pve = value.adapter_type === 'pve';
   const fnos = value.adapter_type === 'fnos';
   const ros = value.adapter_type === 'ros';
@@ -235,7 +245,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const groupOptions = value.group && !groups.includes(value.group) ? [value.group, ...groups] : groups;
   const mode = value.auth_mode === 'ticket' ? 'ticket' : 'token';
   const upgradesURL = pve && normalizePVEURL(value.url) !== value.url.trim();
-  const currentURL = pve ? normalizePVEURL(value.url) : value.url.trim();
+  const currentURL = linux ? normalizeSSH(value.url) : pve ? normalizePVEURL(value.url) : value.url.trim();
   const initialURL = 'has_credential' in initial
     ? (initial.adapter_type === 'pve' ? normalizePVEURL(initial.url) : initial.url) : '';
   // Mirror the backend: a saved credential is only reused when the transport
@@ -243,9 +253,11 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const securityChanged = 'has_credential' in initial && initial.has_credential &&
     initial.adapter_type === value.adapter_type &&
     (initial.insecure_skip_verify !== value.insecure_skip_verify ||
+      linux && (initial.ssh_host_fingerprint ?? '') !== (value.ssh_host_fingerprint ?? '').trim() ||
       /^https:/i.test(initialURL) && /^http:/i.test(currentURL));
   const retained = 'has_credential' in initial && initial.has_credential && !securityChanged &&
-    ((fnos || ros) && initial.adapter_type === value.adapter_type && initial.url === value.url.trim() ||
+    (linux && initial.auth_mode === value.auth_mode && initial.url === currentURL ||
+      (fnos || ros) && initial.adapter_type === value.adapter_type && initial.url === value.url.trim() ||
       pve && initial.adapter_type === 'pve' && initial.auth_mode === mode && normalizePVEURL(initial.url) === normalizePVEURL(value.url));
   const retainedHint = retained ? '已保存，留空沿用' : undefined;
   const plaintext = (pve || fnos || ros) && /^http:\/\//i.test(currentURL);
@@ -271,7 +283,9 @@ export function ServiceForm({ initial, close, saved, remove }: {
   }, []);
 
   function payload(): Omit<ServiceDraft, 'sort_order'> {
-    const { token_id, token_secret, username, password, otp, sort_order, ...service } = value;
+    const { token_id, token_secret, username, password, otp, passphrase, ssh_host_fingerprint, sort_order, ...service } = value;
+    if (linux) return { ...service, url: currentURL, username, password, auth_mode: privateKey ? 'ssh_key' : 'password',
+      ssh_host_fingerprint: ssh_host_fingerprint?.trim(), passphrase: privateKey ? passphrase : undefined };
     if (fnos) return { ...service, auth_mode: 'password', username, password, otp };
     if (ros) return { ...service, auth_mode: 'password', username, password };
     if (!pve) return service;
@@ -280,6 +294,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
 
   const update = <K extends keyof ServiceDraft,>(key: K, val: ServiceDraft[K]) => {
     setValue(current => ({ ...current, [key]: val }));
+    setDiscovered('');
     setResult(undefined);
     setError('');
   };
@@ -293,6 +308,12 @@ export function ServiceForm({ initial, close, saved, remove }: {
   function selectAdapter(adapter_type: ServiceDraft['adapter_type']) {
     if (adapter_type !== 'ros') setTab('basic');
     setValue(current => {
+      if (adapter_type !== current.adapter_type && (adapter_type === 'linux' || current.adapter_type === 'linux')) {
+        const ssh = adapter_type === 'linux';
+        return { ...current, adapter_type, username: undefined, password: undefined, otp: undefined, passphrase: undefined,
+          token_id: undefined, token_secret: undefined, ssh_host_fingerprint: undefined, insecure_skip_verify: false,
+          probe_type: ssh ? 'tcp' : 'http', auth_mode: ssh ? 'ssh_key' : adapter_type === 'pve' ? 'token' : 'password' };
+      }
       const account = adapter_type === 'fnos' || adapter_type === 'ros';
       if (adapter_type === current.adapter_type || (!account && current.adapter_type !== 'fnos' && current.adapter_type !== 'ros')) {
         return { ...current, adapter_type };
@@ -300,20 +321,37 @@ export function ServiceForm({ initial, close, saved, remove }: {
       return { ...current, adapter_type, username: undefined, password: undefined, otp: undefined,
         auth_mode: account ? 'password' : initial.auth_mode === 'ticket' ? 'ticket' : 'token' };
     });
-    setResult(undefined); setError('');
+    setResult(undefined); setError(''); setDiscovered('');
+  }
+
+  function sshMode(auth_mode: 'ssh_key' | 'password') {
+    if (value.auth_mode === auth_mode) return;
+    setValue(current => ({ ...current, auth_mode, password: undefined, passphrase: undefined }));
+    setResult(undefined); setError(''); setDiscovered('');
   }
 
   async function test() {
     if (!form.current?.reportValidity()) return;
     setPending('test'); setError(''); setResult(undefined);
-    try { setResult(await api<TestResult | FNOSHost | ROSTest>(ros ? '/api/ros/test' : fnos ? '/api/fnos/test' : '/api/pve/test', 'POST', payload())); }
-    catch (e) { setError(message(e)); }
+    setDiscovered('');
+    try {
+      const response = await api<TestResult | FNOSHost | ROSTest | LinuxTest>('/api/' + value.adapter_type + '/test', 'POST', payload());
+      setResult(response);
+      if ('ssh_host_fingerprint' in response && !value.ssh_host_fingerprint?.trim()) setDiscovered(response.ssh_host_fingerprint);
+    } catch (e) {
+      const pin = (e as { payload?: { ssh_host_fingerprint?: string } }).payload?.ssh_host_fingerprint;
+      if (linux && pin && !value.ssh_host_fingerprint?.trim()) setDiscovered(pin);
+      else setError(message(e));
+    }
     finally { setPending(undefined); }
   }
 
   async function save(e: FormEvent) {
     e.preventDefault();
     if (pending || tab === 'script') return;
+    if (linux && !value.insecure_skip_verify && !value.ssh_host_fingerprint?.trim()) {
+      setError('请先测试连接并核对主机公钥指纹。'); return;
+    }
     setPending('save'); setError('');
     try {
       saved(await api<Service>(value.id ? servicePath(value.id) : '/api/services', value.id ? 'PUT' : 'POST', payload()));
@@ -366,24 +404,48 @@ export function ServiceForm({ initial, close, saved, remove }: {
               <div className="grid-2">
                 <label>服务名称<input required maxLength={80} placeholder={selectedType.placeholder}
                   value={value.name} onChange={e => update('name', e.target.value)} /></label>
-                <label><span className="service-url-label">内网访问地址<small>{selectedType.hint}</small></span>
-                  <input required inputMode="url" className="mono" placeholder={fnos ? 'https://IP:5667' : 'https://主机:端口'}
+                <label><span className="service-url-label">{linux ? 'SSH 地址' : '内网访问地址'}<small>{selectedType.hint}</small></span>
+                  <input required inputMode="url" className="mono" placeholder={linux ? 'ssh://192.168.1.20:22' : fnos ? 'https://IP:5667' : 'https://主机:端口'}
                     aria-describedby={urlDescribedBy} value={value.url} onChange={e => update('url', e.target.value)} /></label>
               </div>
               {tlsWarning && <p className="status-note warning" id="adapter-tls-warning" role="alert">{tlsWarning}</p>}
               {fnos && <p className="note-right" id="fnos-url-hint">推荐 https://IP:5667（wss://）；http://IP:5666 为明文 ws://，不推荐</p>}
               {upgradesURL && <p className="note-right" id="pve-https-hint">测试和保存时，PVE 的 8006 端口会自动使用 HTTPS。</p>}
-              <label className="service-switch-row">
+              {linux ? <>
+                <label>主机公钥指纹（SHA-256）<input className="mono" autoComplete="off" spellCheck={false} placeholder="SHA256:…"
+                  value={value.ssh_host_fingerprint ?? ''} onChange={e => update('ssh_host_fingerprint', e.target.value)} /></label>
+                <label className="service-switch-row">
+                  <span>跳过主机指纹校验<small>已填写的指纹始终严格校验</small></span>
+                  <input type="checkbox" checked={value.insecure_skip_verify} onChange={e => update('insecure_skip_verify', e.target.checked)} />
+                </label>
+                {value.insecure_skip_verify && !value.ssh_host_fingerprint && <p role="alert" className="status-note warning">未验证主机身份，登录密码可能被窃取。建议先核对指纹。</p>}
+              </> : <label className="service-switch-row">
                 <span>跳过自签 TLS 证书校验<small>内网设备使用自签 HTTPS 证书时开启</small></span>
                 <input type="checkbox" checked={value.insecure_skip_verify} onChange={e => update('insecure_skip_verify', e.target.checked)} />
-              </label>
+              </label>}
             </section>
-            {(pve || fnos || ros) && <section className="service-section" aria-labelledby="auth-heading">
+            {(pve || fnos || ros || linux) && <section className="service-section" aria-labelledby="auth-heading">
               <div className="service-section-head">
                 <h3 id="auth-heading">控制认证</h3><small><Icon name="lock" size={13} />AES-256-GCM 加密存储</small>
               </div>
               {securityChanged && <p className="status-note warning" role="alert">连接安全设置已变更，已保存凭证不会沿用，请重新填写凭证。</p>}
-              {pve ? <>
+              {linux ? <>
+                <div className="seg" role="group" aria-label="SSH 认证方式">
+                  <button type="button" className={privateKey ? 'active' : ''} aria-pressed={privateKey} onClick={() => sshMode('ssh_key')}>SSH 私钥</button>
+                  <button type="button" className={!privateKey ? 'active' : ''} aria-pressed={!privateKey} onClick={() => sshMode('password')}>密码</button>
+                </div>
+                <div className="grid-2">
+                  <label>SSH 用户名<input autoComplete="off" maxLength={256} placeholder={retainedHint ?? '例如 admin'} required={!retained || !!value.password || !!value.passphrase}
+                    value={value.username ?? ''} onChange={e => update('username', e.target.value)} /></label>
+                  {privateKey ? <label>私钥口令（可选）<input type="password" autoComplete="new-password" value={value.passphrase ?? ''}
+                    onChange={e => update('passphrase', e.target.value)} /></label> : <label>登录密码<input type="password" autoComplete="new-password"
+                    placeholder={retainedHint} required={!retained || !!value.username} value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>}
+                </div>
+                {privateKey && <label>SSH 私钥（PEM / OpenSSH）<textarea className="mono ssh-private-key" rows={4} autoComplete="off" spellCheck={false}
+                  placeholder={retainedHint ?? '-----BEGIN OPENSSH PRIVATE KEY-----'} required={!retained || !!value.username || !!value.passphrase}
+                  value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>}
+                <p className="note-right">可访问 LanDeck 的人能以此账号打开终端。请使用受限账号，仅为所需操作配置免密 sudo。</p>
+              </> : pve ? <>
                 <div className="seg" role="group" aria-label="PVE 认证方式">
                   <button type="button" className={mode === 'token' ? 'active' : ''} aria-pressed={mode === 'token'} onClick={() => update('auth_mode', 'token')}>API Token（推荐）</button>
                   <button type="button" className={mode === 'ticket' ? 'active' : ''} aria-pressed={mode === 'ticket'} onClick={() => update('auth_mode', 'ticket')}>账号密码</button>
@@ -426,7 +488,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
                 <div>
                   <h4>探活方式</h4>
                   <div className="seg service-probes" role="group" aria-label="探活方式">
-                    {probes.map(([type, label]) => <button key={type} type="button" aria-pressed={value.probe_type === type}
+                    {probes.filter(([type]) => !linux || type !== 'http').map(([type, label]) => <button key={type} type="button" aria-pressed={value.probe_type === type}
                       className={value.probe_type === type ? 'active' : ''} onClick={() => update('probe_type', type)}>{label}</button>)}
                   </div>
                 </div>
@@ -481,11 +543,19 @@ export function ServiceForm({ initial, close, saved, remove }: {
             <p className="status-note success">测试连接成功 · {result.model || '未知型号'} · {result.resource.version || '未知版本'} · {result.transport.toUpperCase()} · {result.access.known ? result.access.writable ? '读写可控' : '只读观测' : '权限未确认'}</p>
             {result.warnings.map(warning => <p key={warning} className="status-note warning">{warning}</p>)}
           </>}
-          {result && 'hostname' in result && <p className="status-note success">测试连接成功 · {[result.hostname, result.version].filter(Boolean).join(' · ')}</p>}
+          {linux && discovered && <div className="status-note warning">
+            请通过可信渠道核对指纹 <code>{discovered}</code>
+            <button type="button" className="op-btn" disabled={!!pending} onClick={() => {
+              setValue(current => ({ ...current, ssh_host_fingerprint: discovered, insecure_skip_verify: false }));
+              setDiscovered(''); setError(''); setResult(undefined);
+            }}>确认并填入指纹</button>
+          </div>}
+          {result && 'ssh_host_fingerprint' in result && <p className="status-note success">测试连接成功 · {result.hostname} · {result.os} · 内核 {result.kernel} · {result.arch}{result.docker && ' · Docker'}</p>}
+          {result && 'hostname' in result && !('ssh_host_fingerprint' in result) && <p className="status-note success">测试连接成功 · {[result.hostname, result.version].filter(Boolean).join(' · ')}</p>}
           {result && 'nodes' in result && <p className="status-note success">测试连接成功 · {result.nodes.map(n => n.node).join('、') || '无节点'} · {result.instance_count} 个实例{result.offline_nodes ? ' · ' + result.offline_nodes + ' 个离线节点未统计' : ''}</p>}
         </div>
         <div className="foot-btns">
-          {(pve || fnos || ros) && <button className="btn" type="button" onClick={test} disabled={!!pending}>{pending === 'test' ? '正在测试…' : '测试连接'}</button>}
+          {(pve || fnos || ros || linux) && <button className="btn" type="button" onClick={test} disabled={!!pending}>{pending === 'test' ? '正在测试…' : '测试连接'}</button>}
           <button className="btn" type="button" onClick={close} disabled={!!pending}>取消</button>
           <button className="btn primary" disabled={!!pending}>{pending === 'save' ? '正在保存…' : '保存服务'}</button>
         </div>

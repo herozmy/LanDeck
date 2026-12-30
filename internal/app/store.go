@@ -20,18 +20,19 @@ import (
 )
 
 type Service struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Group         string `json:"group"`
-	URL           string `json:"url"`
-	ExternalURL   string `json:"external_url"`
-	ProbeType     string `json:"probe_type"`
-	Insecure      bool   `json:"insecure_skip_verify"`
-	Adapter       string `json:"adapter_type"`
-	Description   string `json:"description"`
-	SortOrder     int    `json:"sort_order"`
-	AuthMode      string `json:"auth_mode,omitempty"`
-	HasCredential bool   `json:"has_credential"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Group           string `json:"group"`
+	URL             string `json:"url"`
+	ExternalURL     string `json:"external_url"`
+	ProbeType       string `json:"probe_type"`
+	Insecure        bool   `json:"insecure_skip_verify"`
+	Adapter         string `json:"adapter_type"`
+	Description     string `json:"description"`
+	SortOrder       int    `json:"sort_order"`
+	AuthMode        string `json:"auth_mode,omitempty"`
+	HostFingerprint string `json:"ssh_host_fingerprint,omitempty"`
+	HasCredential   bool   `json:"has_credential"`
 
 	Probe        *ProbeResult  `json:"probe,omitempty"`
 	ProbeHistory []ProbeResult `json:"probe_history,omitempty"`
@@ -44,6 +45,7 @@ type serviceInput struct {
 	Username    string `json:"username"`
 	Password    string `json:"password"`
 	OTP         string `json:"otp"`
+	Passphrase  string `json:"passphrase,omitempty"`
 }
 
 type record struct {
@@ -53,9 +55,10 @@ type record struct {
 }
 
 type credential struct {
-	Identity string `json:"identity"`
-	Secret   string `json:"secret"`
-	OTP      string `json:"otp,omitempty"`
+	Identity   string `json:"identity"`
+	Secret     string `json:"secret"`
+	OTP        string `json:"otp,omitempty"`
+	Passphrase string `json:"passphrase,omitempty"`
 }
 
 type Audit struct {
@@ -404,6 +407,9 @@ func credentialContext(r record) []byte {
 	insecure := "0"
 	if r.Insecure {
 		insecure = "1"
+	}
+	if r.Adapter == "linux" {
+		insecure += "\x00" + r.HostFingerprint
 	}
 	return []byte("v2\x00" + r.ID + "\x00" + r.Adapter + "\x00" + r.AuthMode + "\x00" + r.URL + "\x00" + insecure)
 }

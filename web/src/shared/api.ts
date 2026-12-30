@@ -6,10 +6,12 @@ export interface ServiceDraft {
   external_url: string;
   probe_type: 'http' | 'tcp' | 'none';
   insecure_skip_verify: boolean;
-  adapter_type: 'none' | 'pve' | 'fnos' | 'ros';
+  adapter_type: 'none' | 'pve' | 'fnos' | 'ros' | 'linux';
   description: string;
   sort_order: number;
-  auth_mode?: 'token' | 'ticket' | 'password';
+  auth_mode?: 'token' | 'ticket' | 'password' | 'ssh_key';
+  ssh_host_fingerprint?: string;
+  passphrase?: string;
   token_id?: string;
   token_secret?: string;
   username?: string;
@@ -24,7 +26,7 @@ export interface ProbeResult {
   checked_at: string;
 }
 
-export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp'> {
+export interface Service extends Omit<ServiceDraft, 'token_id' | 'token_secret' | 'username' | 'password' | 'otp' | 'passphrase'> {
   id: string;
   has_credential: boolean;
   probe?: ProbeResult;
@@ -154,7 +156,7 @@ export interface PVETask {
 export interface PVEAccepted { upid: string | null }
 
 export const overviewWidgetsPath = '/api/overview/widgets';
-export type WidgetKind = 'service_card' | 'pve_node' | 'pve_guests' | 'pve_audit' | 'fnos_host' | 'fnos_storage' | 'fnos_docker' | 'fnos_audit' | 'ros_host' | 'ros_ifaces' | 'ros_leases' | 'ros_audit' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
+export type WidgetKind = 'service_card' | 'pve_node' | 'pve_guests' | 'pve_audit' | 'fnos_host' | 'fnos_storage' | 'fnos_docker' | 'fnos_audit' | 'ros_host' | 'ros_ifaces' | 'ros_leases' | 'ros_audit' | 'linux_host' | 'linux_audit' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
 export interface OverviewWidget {
   id: string;
   kind: WidgetKind;
@@ -196,6 +198,21 @@ export interface ConfigImportSummary {
   need_credentials_count: number;
   groups_count: number;
   locks_count: number;
+}
+
+export const linuxPath = (id: string) => servicePath(id) + '/linux';
+interface LinuxInfo { hostname: string; os: string; arch: string; kernel: string }
+export interface LinuxTest extends LinuxInfo { docker: boolean; ssh_host_fingerprint: string }
+export interface LinuxDashboard {
+  host: LinuxInfo & { uptime: number; loadavg: number[] | null; cpu_percent: number | null; cpu_cores: number;
+    memory: Usage; swap: Usage; host_locked: boolean };
+  disks: (Usage & { device: string; mount: string; fstype: string })[];
+  interfaces: { name: string; rx_bytes: number; tx_bytes: number; rx_rate: number; tx_rate: number }[];
+  systemd: { unit: string; load: string; active: string; sub: string; description: string; locked: boolean }[];
+  docker: { available: boolean; containers: { id: string; name: string; image: string; state: string; status: string; locked: boolean }[] };
+  processes: { pid: number; user: string; cpu: number; mem: number; rss_bytes: number; command: string }[];
+  ports: { proto: string; local: string; pid: number; process: string }[];
+  warnings: string[];
 }
 
 export interface FNOSHost {

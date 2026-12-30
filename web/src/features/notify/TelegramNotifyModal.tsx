@@ -151,7 +151,7 @@ export function TelegramNotifyPanel() {
         </div>
         <div className="sec-box notify-section">
           <div className="sec-title">宿主机资源阈值告警</div>
-          <label className="check"><input type="checkbox" checked={form.resource_alert_enabled} onChange={event => update('resource_alert_enabled', event.target.checked)} />启用宿主机资源阈值告警（PVE / 飞牛 NAS / RouterOS）</label>
+          <label className="check"><input type="checkbox" checked={form.resource_alert_enabled} onChange={event => update('resource_alert_enabled', event.target.checked)} />启用宿主机资源阈值告警（PVE / 飞牛 NAS / RouterOS / Linux）</label>
           {!form.enabled && <p className="field-help">可先保存阈值，开启 Telegram 故障通知后才会开始巡检。</p>}
           <div className="grid-2">
             {resourceFields.map(([key, label, min, max]) => <label key={key}>{label}

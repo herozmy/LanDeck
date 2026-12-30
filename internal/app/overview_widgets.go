@@ -198,7 +198,7 @@ func (a *app) saveWidgets(w http.ResponseWriter, r *http.Request) {
 		saved = *layout
 		return nil
 	}); err != nil {
-		if errors.Is(err, errFNOSWidgetBinding) || errors.Is(err, errROSWidgetBinding) || errors.Is(err, errServiceCardBinding) {
+		if errors.Is(err, errFNOSWidgetBinding) || errors.Is(err, errROSWidgetBinding) || errors.Is(err, errLinuxWidgetBinding) || errors.Is(err, errServiceCardBinding) {
 			fail(w, 400, err.Error())
 		} else {
 			internal(w, err)
@@ -257,6 +257,8 @@ func validateWidgetBindings(widgets, previous []OverviewWidget, services map[str
 		switch {
 		case isFNOSWidget(widget.Kind) && services[widget.ServiceID].Adapter != "fnos":
 			bindingErr = errFNOSWidgetBinding
+		case isLinuxWidget(widget.Kind) && services[widget.ServiceID].Adapter != "linux":
+			bindingErr = errLinuxWidgetBinding
 		case isROSWidget(widget.Kind) && services[widget.ServiceID].Adapter != "ros":
 			bindingErr = errROSWidgetBinding
 		default:
@@ -284,6 +286,10 @@ func isFNOSWidget(kind string) bool {
 	return slices.Contains([]string{"fnos_host", "fnos_storage", "fnos_docker", "fnos_audit"}, kind)
 }
 
+var errLinuxWidgetBinding = errors.New("Linux 模块必须关联 Linux 服务")
+
+func isLinuxWidget(kind string) bool { return kind == "linux_host" || kind == "linux_audit" }
+
 var errROSWidgetBinding = errors.New("ROS 路由模块必须关联 RouterOS 服务")
 
 func isROSWidget(kind string) bool {
@@ -294,8 +300,9 @@ func (w *OverviewWidget) validate() error {
 	pve := slices.Contains([]string{"pve_node", "pve_guests", "pve_audit"}, w.Kind)
 	fnos := isFNOSWidget(w.Kind)
 	ros := isROSWidget(w.Kind)
+	linux := isLinuxWidget(w.Kind)
 	card := w.Kind == "service_card"
-	if !pve && !fnos && !ros && !card && !slices.Contains([]string{"host_summary", "recent_audit", "custom_links", "custom_notes"}, w.Kind) {
+	if !pve && !fnos && !ros && !linux && !card && !slices.Contains([]string{"host_summary", "recent_audit", "custom_links", "custom_notes"}, w.Kind) {
 		return fmt.Errorf("模块类型无效")
 	}
 	if w.Span != "1" && w.Span != "full" {
@@ -315,10 +322,13 @@ func (w *OverviewWidget) validate() error {
 	if fnos && w.ServiceID == "" {
 		return errFNOSWidgetBinding
 	}
+	if linux && w.ServiceID == "" {
+		return errLinuxWidgetBinding
+	}
 	if ros && w.ServiceID == "" {
 		return errROSWidgetBinding
 	}
-	if w.ServiceID != "" && ((!pve && !fnos && !ros && !card && w.Kind != "recent_audit") || !widgetLabel(w.ServiceID, 128) || strings.TrimSpace(w.ServiceID) != w.ServiceID) {
+	if w.ServiceID != "" && ((!pve && !fnos && !ros && !linux && !card && w.Kind != "recent_audit") || !widgetLabel(w.ServiceID, 128) || strings.TrimSpace(w.ServiceID) != w.ServiceID) {
 		return fmt.Errorf("模块关联服务无效")
 	}
 	if w.Node != "" && (!pve || !nodeName.MatchString(w.Node)) {

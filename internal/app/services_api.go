@@ -21,10 +21,17 @@ func prepareServiceConfig(s Service, id string, old record) (record, error) {
 	if s.Name == "" || len(s.Name) > 240 || len(s.Description) > 4000 || (s.Group != old.Group && !validGroup(s.Group)) {
 		return record{}, errors.New("请检查服务名称、分组和描述")
 	}
-	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve", "fnos", "ros"}, s.Adapter) {
+	if s.Adapter == "linux" {
+		if err := prepareLinuxConfig(&s); err != nil {
+			return record{}, err
+		}
+	} else if s.HostFingerprint != "" {
+		return record{}, errors.New("仅 Linux 服务可配置 SSH 主机公钥指纹")
+	}
+	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve", "fnos", "ros", "linux"}, s.Adapter) {
 		return record{}, errors.New("请选择有效的探活方式和适配器")
 	}
-	if !validURL(s.URL, s.ProbeType == "tcp" && s.Adapter == "none") ||
+	if s.Adapter != "linux" && !validURL(s.URL, s.ProbeType == "tcp" && s.Adapter == "none") ||
 		(s.ExternalURL != "" && !validURL(s.ExternalURL, false)) {
 		return record{}, errors.New("请输入有效地址，TCP 探活也可使用 tcp://主机:端口")
 	}
@@ -58,6 +65,9 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 	s := out.Service
 	if s.Adapter == "none" {
 		return out, nil
+	}
+	if s.Adapter == "linux" {
+		return a.prepareLinux(in, out, old)
 	}
 	if s.Adapter == "fnos" {
 		return a.prepareFNOS(in, out, old)
@@ -368,6 +378,7 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		a.resetNotifyState(id)
 	}
 	if old.ID != "" {
+		a.forgetLinux(id)
 		a.resetResourceState(id)
 	}
 	send(w, status, next.Service)
@@ -407,6 +418,7 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 	a.forgetFNOS(id)
 	a.forgetROSCounters(id)
 	a.resetNotifyState(id)
+	a.forgetLinux(id)
 	a.resetResourceState(id)
 	w.WriteHeader(http.StatusNoContent)
 }

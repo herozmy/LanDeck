@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { formatTime, powerNames, type Audit, type Service } from './api';
 
 const auditFilters = [
-  ['all', '全部'], ['landeck', 'LanDeck'], ['pve', 'PVE'], ['fnos', '飞牛 NAS'], ['ros', 'RouterOS'], ['other', '其他'],
+  ['all', '全部'], ['landeck', 'LanDeck'], ['pve', 'PVE'], ['fnos', '飞牛 NAS'], ['ros', 'RouterOS'], ['linux', 'Linux'], ['other', '其他'],
 ] as const;
 type AuditFilter = typeof auditFilters[number][0];
 type AuditCategory = Exclude<AuditFilter, 'all'>;
@@ -14,6 +14,7 @@ function adapterCategory(service: Service) {
 export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory {
   const { action, service_id, target = '' } = entry;
   if (!service_id || ['notify_config', 'notify_test', 'notify', 'config_import', 'update_apply', 'update_rollback'].includes(action)) return 'landeck';
+  if (target.startsWith('linux/') || /^(systemd_|docker_|process_signal$|terminal_open$|poweroff$)/.test(action)) return 'linux';
   const service = services?.find(s => s.id === service_id);
   if (service) return adapterCategory(service);
 
@@ -24,6 +25,9 @@ export function classifyAudit(entry: Audit, services?: Service[]): AuditCategory
 }
 
 const auditActionNames: Record<string, string> = {
+  systemd_start: '启动服务', systemd_stop: '停止服务', systemd_restart: '重启服务',
+  docker_start: '启动容器', docker_stop: '停止容器', docker_restart: '重启容器',
+  process_signal: '发送进程信号', terminal_open: 'SSH 终端会话', poweroff: '关机',
   ...powerNames, test: '测试连接', lock: '核心锁定', unlock: '解除锁定',
   clone: '克隆实例', delete: '删除实例', create_lxc: '创建 LXC 容器', create_vm: '创建虚拟机 VM',
   snapshot_create: '创建快照', snapshot_rollback: '回滚快照', snapshot_delete: '删除快照',

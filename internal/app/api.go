@@ -31,6 +31,9 @@ type app struct {
 	fnos             map[string]cachedFNOS
 	testedFNOS       *fnosClient
 	testedFNOSUntil  time.Time
+	linuxMu          sync.Mutex
+	linuxSamples     map[string]linuxSample
+	dialSSH          func(context.Context, string, string) (net.Conn, error)
 	rosMu            sync.Mutex
 	rosCounters      map[string]map[string]rosCounterSample
 	composeTasks     map[string]*fnosComposeTask
@@ -52,6 +55,8 @@ func newApp(s *store) *app {
 		dialTCP:      (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
 		pve:          map[string]cachedPVE{},
 		fnos:         map[string]cachedFNOS{},
+		linuxSamples: map[string]linuxSample{},
+		dialSSH:      (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
 		rosCounters:  map[string]map[string]rosCounterSample{},
 		composeTasks: map[string]*fnosComposeTask{},
 
@@ -128,6 +133,17 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("POST /api/services/{id}/fnos/images/prune", a.pruneFNOSImages)
 	api.HandleFunc("GET /api/services/{id}/fnos/directories", a.browseFNOSDirectories)
 	api.HandleFunc("POST /api/services/{id}/fnos/directories", a.mkdirFNOSDirectory)
+	const linuxAPI = "/api/services/{id}/linux/"
+	api.HandleFunc("POST /api/linux/test", a.testLinux)
+	api.HandleFunc("GET "+linuxAPI+"dashboard", a.dashboardLinux)
+	api.HandleFunc("POST "+linuxAPI+"power", a.powerLinux)
+	api.HandleFunc("PUT "+linuxAPI+"lock", a.lockLinux)
+	for _, scope := range []string{"systemd", "docker"} {
+		api.HandleFunc("POST "+linuxAPI+scope+"/{target}/action", a.actionLinux(scope))
+		api.HandleFunc("GET "+linuxAPI+scope+"/{target}/logs", a.logsLinux(scope))
+	}
+	api.HandleFunc("POST "+linuxAPI+"processes/{pid}/signal", a.signalLinux)
+	api.HandleFunc("GET "+linuxAPI+"terminal", a.terminalLinux)
 	api.HandleFunc("POST /api/ros/test", a.testROS)
 	api.HandleFunc("GET /api/services/{id}/ros/dashboard", a.dashboardROS)
 	api.HandleFunc("GET /api/services/{id}/ros/traffic", a.trafficROS)
@@ -233,7 +249,7 @@ func validURL(raw string, tcp bool) bool {
 // that case the user must re-enter the credential explicitly instead of the
 // saved one being reused silently.
 func credentialSecurityChanged(old, out record) bool {
-	if old.Insecure != out.Insecure {
+	if old.Insecure != out.Insecure || old.HostFingerprint != out.HostFingerprint {
 		return true
 	}
 	oldURL, oldErr := url.Parse(old.URL)

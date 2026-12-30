@@ -2,9 +2,9 @@ import { useEffect, useId, useRef, useState, type Ref } from 'react';
 import { serviceStatus, type Service } from '../shared/api';
 import { Icon } from '../shared/Icon';
 
-const tabs = ['pve', 'fnos', 'ros'] as const;
+const tabs = ['pve', 'fnos', 'ros', 'linux'] as const;
 type Adapter = typeof tabs[number];
-const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS' };
+const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
 
 export function TopNav({ services, view, activeID, loaded, error, mobile, browse, open, add, search, settings, settingsRef }: {
   services: Service[]; view: keyof typeof names; activeID?: string; loaded: boolean; error: boolean; mobile: boolean;

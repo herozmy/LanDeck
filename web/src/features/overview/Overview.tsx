@@ -63,11 +63,12 @@ function shortcutIcon(name: string) {
   return 'host';
 }
 
-const devices = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS' };
+const devices = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
 function deviceKPI(service: Service, feed?: Feed) {
   if (!service.has_credential) return '尚未配置凭证';
   if (feed?.error) return '设备状态不可用';
-  const { guests, nas, router } = feed ?? {};
+  const { guests, nas, router, linux } = feed ?? {};
+  if (linux) return linux.host.os;
   if (guests) return `${guests.filter(guest => guest.status === 'running').length} / ${guests.length} 实例运行`;
   if (nas) return (nas.warnings?.storage ? '—' : nas.pools.length) + ' 存储池 · ' +
     (nas.warnings?.docker ? '—' : runningContainers(nas) + ' / ' + nas.containers.length) + ' 容器';
@@ -85,7 +86,16 @@ function runningMetric(label: string, running: number, total: number) {
 
 function deviceMetrics(service: Service, feed?: Feed) {
   if (!service.has_credential || !feed || feed.error) return <p role="status">{deviceKPI(service, feed)}</p>;
-  const { clusterHost, guests, nas, router } = feed;
+  const { clusterHost, guests, nas, router, linux } = feed;
+  if (linux) {
+    const { cpu_percent, memory } = linux.host;
+    const disk = linux.disks.find(d => d.mount === '/') ?? linux.disks[0];
+    return <>
+      {percentMetric('CPU', cpu_percent == null ? undefined : cpu_percent / 100)}
+      {percentMetric('内存', memory.total ? memory.used / memory.total : undefined)}
+      {percentMetric('磁盘', disk?.total ? disk.used / disk.total : undefined)}
+    </>;
+  }
   if (clusterHost && guests) {
     const { cpu, memory } = clusterHost;
     return <>
@@ -190,7 +200,7 @@ const columnsKey = 'landeck-overview-columns';
 type HomeProps = {
   mobile: boolean; services: Service[]; layout: boolean; setLayout: (active: boolean) => void;
   probing: boolean; runProbes: () => void; overviewRefresh: number;
-  edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
+  edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void; openLinux: (id: string) => void;
   saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
 };
@@ -205,6 +215,7 @@ export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomePr
       <button className="btn" onClick={() => add('pve')}><Icon name="pve" />接入 Proxmox VE</button>
       <button className="btn" onClick={() => add('fnos')}><Icon name="fnos" />接入飞牛 NAS</button>
       <button className="btn" onClick={() => add('ros')}><Icon name="ros" />接入 RouterOS</button>
+      <button className="btn" onClick={() => add('linux')}><Icon name="linux" />接入 Linux</button>
       <button className="btn" onClick={() => add('none')}><Icon name="plus" />添加普通服务</button>
     </div>
     <button className="btn" onClick={openBackup}><Icon name="backup" />从备份导入配置</button>
@@ -213,7 +224,7 @@ export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomePr
   return <HomeModules {...props} widgetLayout={widgetLayout} />;
 }
 
-function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, overviewRefresh, edit, openPVE, openFNOS, openROS,
+function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, overviewRefresh, edit, openPVE, openFNOS, openROS, openLinux,
   widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: HomeProps & { widgetLayout: OverviewWidgets }) {
   const [localDesktopColumns] = useState<DesktopColumns>(() => {
     const stored = localStorage.getItem(columnsKey) ?? localStorage.getItem('homelable-overview-columns');
@@ -283,6 +294,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
   function openDevice(service: Service) {
     if (service.adapter_type === 'pve') openPVE(service.id);
     else if (service.adapter_type === 'fnos') openFNOS(service.id);
+    else if (service.adapter_type === 'linux') openLinux(service.id);
     else if (service.adapter_type === 'ros') openROS(service.id);
     else edit(service);
   }
@@ -303,7 +315,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
     // Count only reported locks. A device can appear in multiple cards and node widgets.
     const address = webURL(service.url);
     const url = address && new URL(address);
-    const target = url ? url.origin + (service.adapter_type === 'ros' ? url.pathname.replace(/\/+$/, '').replace(/\/rest$/, '') : '') : service.id;
+    const target = service.adapter_type === 'linux' ? service.url.toLowerCase().replace(/:22$/, '').replace(/\.$/, '') : url ? url.origin + (service.adapter_type === 'ros' ? url.pathname.replace(/\/+$/, '').replace(/\/rest$/, '') : '') : service.id;
     const lock = (id: string, name: string) => locks.set(JSON.stringify([service.adapter_type, target, id]), { text: service.name + ' · ' + name, open });
     for (const guest of feed.guests ?? feed.dashboard?.guests ?? []) {
       if (guest.locked) lock(guest.kind + '/' + guest.vmid, `${guest.name} (${guest.vmid})`);
@@ -324,6 +336,13 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
         if (warning) addAttention('fnos-warn:' + service.id + ':' + key, service.name + ' · ' + warning, open);
       }
       for (const row of nas.containers) if (row.locked) lock(row.id, row.name);
+    }
+    if (feed.linux) {
+      const { host, systemd, docker, warnings } = feed.linux;
+      if (host.host_locked) lock('host', '主机电源');
+      for (const row of systemd) if (row.locked) lock('systemd/' + row.unit, row.unit);
+      for (const row of docker.containers) if (row.locked) lock('docker/' + row.id, row.name);
+      for (const warning of warnings) addAttention('linux:' + service.id + ':' + warning, service.name + ' · ' + warning, open);
     }
     if (feed.router) {
       const { warnings, interfaces, leases, firewall } = feed.router;
@@ -373,7 +392,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
         edit={() => edit(service)} open={() => openDevice(service)} sortProps={sortProps} controls={tools} />;
     }
     return <WidgetCard key={id} widget={widget} mobile={mobile} {...readWidget(widget)} services={services} system={system} systemError={systemError}
-      openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openAudit={openAudit} sortProps={sortProps} tools={tools} />;
+      openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} openAudit={openAudit} sortProps={sortProps} tools={tools} />;
   }
 
   const layoutLabel = layout ? '完成布局' : '调整布局';

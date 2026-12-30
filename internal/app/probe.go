@@ -63,9 +63,13 @@ func (a *app) probe(ctx context.Context, s Service) *ProbeResult {
 		if err == nil {
 			port := u.Port()
 			if port == "" {
-				port = "80"
-				if u.Scheme == "https" {
+				switch u.Scheme {
+				case "ssh":
+					port = "22"
+				case "https":
 					port = "443"
+				default:
+					port = "80"
 				}
 			}
 			conn, err := a.dialTCP(ctx, "tcp", net.JoinHostPort(u.Hostname(), port))

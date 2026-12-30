@@ -2,12 +2,40 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { SourceTextModule } from 'node:vm';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const dist = new URL('../dist/', import.meta.url);
 const html = readFileSync(new URL('index.html', dist), 'utf8');
-const script = html.match(/src="\/([^"]+\.js)"/)[1];
-const bundle = readFileSync(new URL(script, dist), 'utf8');
+
+// Run the built ESM graph in each window, including lazy chunks that import the entry.
+function startApp(dom) {
+  const { document, location } = dom.window;
+  const entry = document.querySelector('script[type="module"][src]');
+  assert.ok(entry, 'missing module entry in dist/index.html');
+  const modules = new Map();
+  function resolve(specifier, parent) {
+    const url = new URL(specifier, parent?.identifier ?? location.href);
+    assert.equal(url.origin, location.origin);
+    if (!modules.has(url.href)) {
+      const code = readFileSync(new URL('.' + url.pathname, dist), 'utf8');
+      modules.set(url.href, new SourceTextModule(code, {
+        identifier: url.href, context: dom.getInternalVMContext(),
+        initializeImportMeta(meta) { meta.url = url.href; },
+        importModuleDynamically: load,
+      }));
+    }
+    return modules.get(url.href);
+  }
+  async function load(specifier, parent) {
+    const mod = resolve(specifier, parent);
+    if (mod.status === 'unlinked') await mod.link(resolve);
+    await mod.evaluate();
+    return mod;
+  }
+  return load(entry.src);
+}
+
 const testServices = [
   { id: 'pve-1', name: '第一台', group: '机柜' },
   { id: 'pve-2', name: '第二台', group: '实验室' },
@@ -17,13 +45,14 @@ const testServices = [
 function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
   widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   health = { status: 'ok', version: '1.2.3' }, extraUpdate, captureNavigation = false,
-  extraPVE, extraFNOS, extraROS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
+  extraPVE, extraFNOS, extraROS, extraLinux, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const jsdomErrors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', error => jsdomErrors.push(error));
-  const { window } = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only',
+  const dom = new JSDOM(html, { url: 'http://localhost:8080/' + hash, runScripts: 'outside-only',
     ...(captureNavigation ? { virtualConsole } : {}) });
+  const { window } = dom;
   t.after(() => window.close());
   const { document } = window;
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
@@ -45,7 +74,7 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
   };
   window.clearTimeout = id => { if (id < 0) deadlines.delete(id); else nativeClear(id); };
   Object.defineProperty(window, 'innerWidth', { value: viewportWidth, writable: true });
-  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   window.HTMLElement.prototype.setPointerCapture = function () {};
 
@@ -169,6 +198,8 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
       data = { host, guests };
     } else if (extraFNOS && (url.includes('/fnos/') || url === '/api/fnos/test')) {
       ({ data, status = 200 } = await extraFNOS({ url, method, payload }));
+    } else if (extraLinux && url.includes('/linux/')) {
+      ({ data, status = 200 } = await extraLinux({ url, method, payload }));
     } else if (extraROS && url.includes('/ros/')) {
       ({ data, status = 200 } = await extraROS({ url, method, payload }));
     } else if (url.endsWith('/power')) {
@@ -182,7 +213,8 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
     return { ok: status < 400, status, json: async () => structuredClone(data) };
   };
   for (const [key, value] of Object.entries(initialStorage)) window.localStorage.setItem(key, value);
-  window.eval(bundle);
+  const startup = startApp(dom);
+  t.after(() => startup);
   return { window, document, intervals, deadlines, guests, calls, jsdomErrors, widgetLayout: () => structuredClone(widgetLayout), failNextDashboard: () => { failDashboard = true; } };
 }
 
@@ -777,7 +809,7 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'notifications close');
   const adapter = () => document.querySelector('dialog[open] .service-type-grid [aria-pressed=true]');
-  for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['添加普通服务', 'none']]) {
+  for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['接入 Linux', 'linux'], ['添加普通服务', 'none']]) {
     button(welcome, name).click();
     await until(() => adapter()?.value === type, name + ' selects the adapter');
     button(document.querySelector('dialog'), '关闭').click();
@@ -924,7 +956,7 @@ test('service types share one TLS switch and PVE renders only the active credent
   await until(() => document.querySelector('.service-type-grid'), 'type choices ready');
   const form = document.querySelector('.service-modal form');
   const grid = form.querySelector('.service-type-grid');
-  assert.deepEqual([...grid.children].map(b => b.textContent), ['普通服务', 'Proxmox VE', '飞牛 NAS', 'RouterOS']);
+  assert.deepEqual([...grid.children].map(b => b.textContent), ['普通服务', 'Proxmox VE', '飞牛 NAS', 'RouterOS', 'Linux']);
   assert.equal(grid.querySelector('[aria-pressed=true]').value, 'none');
   assert.equal(form.querySelector('select, #auth-heading, [role=tablist]'), null);
   const tls = form.querySelector('.service-switch-row input');
@@ -2322,13 +2354,13 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   const nasOptions = ['飞牛主机资源', '飞牛存储概况', '飞牛 Docker 速览', '飞牛操作动态'];
   const rosOptions = ['RouterOS 主机资源', 'RouterOS 接口流量', 'RouterOS DHCP 租约', 'RouterOS 操作动态'];
   const serviceOptions = ['添加 第一台', '编辑：第二台', '移出首页：第二台', '添加 Wiki'];
-  const allHeadings = ['服务卡片', 'PVE 模块（独立服务分组）', '飞牛 NAS 模块', 'ROS 路由模块', '通用与主机模块', '自由定制卡片'];
+  const allHeadings = ['服务卡片', 'PVE 模块（独立服务分组）', '飞牛 NAS 模块', 'ROS 路由模块', 'Linux 模块', '通用与主机模块', '自由定制卡片'];
   assert.deepEqual(headings(), allHeadings);
-  assert.deepEqual(sections().map(options), [serviceOptions, pveOptions, nasOptions, rosOptions, generalOptions, customOptions]);
+  assert.deepEqual(sections().map(options), [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], generalOptions, customOptions]);
   assert.equal(sections()[1], dialog().querySelector('.widget-group-card'));
   assert.equal(button(nav(), '全部').getAttribute('aria-pressed'), 'true');
   assert.deepEqual([...nav().querySelectorAll('button')].slice(1).map(item => item.textContent.trim()),
-    ['服务卡片 · 3', 'PVE 模块 · 3', '飞牛 NAS 模块 · 4', 'ROS 路由模块 · 4', '通用与主机 · 2', '自由定制 · 2']);
+    ['服务卡片 · 3', 'PVE 模块 · 3', '飞牛 NAS 模块 · 4', 'ROS 路由模块 · 4', 'Linux 模块 · 2', '通用与主机 · 2', '自由定制 · 2']);
   assert.equal(binding().value, 'pve-2', 'defaults to the pinned PVE');
   assert.deepEqual([...binding().options].map(option => option.value), ['pve-1', 'pve-2']);
   binding().value = 'pve-1';
@@ -2348,7 +2380,7 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   await filter('通用与主机', [generalOptions]);
   assert.equal(binding(), null);
   await filter('自由定制', [customOptions]);
-  await filter('全部', [serviceOptions, pveOptions, nasOptions, rosOptions, generalOptions, customOptions]);
+  await filter('全部', [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], generalOptions, customOptions]);
   assert.deepEqual(headings(), allHeadings);
   await filter('PVE 模块', [pveOptions]);
   button(sections()[0], 'PVE 实例速览').click();
@@ -4725,4 +4757,250 @@ test('Telegram bot commands work independently of alerts, restore controls and c
   const disabled = await save(next.dialog);
   assert.equal(disabled.commands_enabled, false);
   assert.equal(disabled.allow_control, false);
+});
+
+const linuxService = { ...testServices[0], id: 'linux-1', name: '机房主机', adapter_type: 'linux', auth_mode: 'ssh_key',
+  url: 'ssh://server.invalid', insecure_skip_verify: false, probe_type: 'tcp', ssh_host_fingerprint: 'SHA256:' + 'A'.repeat(43) };
+function linuxDashboard() {
+  return {
+    host: { hostname: 'node-1', os: 'Debian 12', arch: 'x86_64', kernel: '6.1.0', uptime: 86460, loadavg: [1, 2, 3],
+      cpu_percent: 23.5, cpu_cores: 8, memory: { used: 2 ** 30, total: 4 * 2 ** 30 }, swap: { used: 0, total: 1024 }, host_locked: false },
+    disks: [{ device: '/dev/vda1', mount: '/', fstype: 'ext4', used: 2 ** 30, total: 8 * 2 ** 30 }],
+    interfaces: [{ name: 'eth0', rx_rate: 2048, tx_rate: 1024, rx_bytes: 4096, tx_bytes: 2304 }],
+    systemd: [
+      { unit: 'sshd.service', description: 'SSH server', load: 'loaded', active: 'active', sub: 'running', locked: false },
+      { unit: 'web.service', description: 'HTTP server', load: 'loaded', active: 'failed', sub: 'failed', locked: false },
+    ],
+    docker: { available: true, containers: [{ id: 'abc123', name: 'wiki', image: 'wiki:1', state: 'running', status: 'Up 2 hours', locked: false }] },
+    processes: [{ pid: 1, user: 'root', command: 'init', cpu: 1, mem: 0, rss_bytes: 42 },
+      { pid: 47, user: 'www', command: 'worker', cpu: 2, mem: 5, rss_bytes: 2048 }],
+    ports: [{ proto: 'tcp', local: '0.0.0.0:22', process: 'sshd', pid: 42 }], warnings: [],
+  };
+}
+
+test('Linux form verifies a new host before pinning it, defaults to TCP and never mixes auth modes', async t => {
+  const pin = linuxService.ssh_host_fingerprint;
+  const app = fixture(t, '#/', { initialServices: [], extraLinux: ({ payload }) => payload.ssh_host_fingerprint
+    ? { data: { ...linuxDashboard().host, docker: true, ssh_host_fingerprint: pin } }
+    : { status: 502, data: { error: '尚未验证', ssh_host_fingerprint: pin } } });
+  const { document, window, calls } = app;
+  await until(() => document.querySelector('.welcome'), 'welcome');
+  button(document, '添加服务').click();
+  await until(() => document.querySelector('.service-type-grid'), 'service form');
+  const form = document.querySelector('dialog form');
+  button(form, 'Linux').click();
+  await until(() => form.querySelector('.ssh-private-key'), 'SSH key selected');
+  const auth = form.querySelector('[aria-labelledby=auth-heading]');
+  assert.equal(button(auth, 'SSH 私钥').getAttribute('aria-pressed'), 'true');
+  assert.equal(form.querySelector('.service-probes [aria-pressed=true]').textContent, 'TCP 端口');
+  assert.doesNotMatch(form.textContent, /自签 TLS|HTTP \/ HTTPS/);
+  setField(window, form.querySelector('input[required]'), '机房');
+  setField(window, form.querySelector('input[inputmode=url]'), '192.168.1.20:2222');
+  setField(window, auth.querySelector('input'), 'admin');
+  setField(window, auth.querySelector('textarea'), 'test-PEM');
+  setField(window, auth.querySelector('input[type=password]'), 'test-passphrase');
+  button(form, '测试连接').click();
+  await until(() => form.querySelector('.feedback code'), 'server fingerprint presented');
+  assert.equal(form.querySelector('.feedback code').textContent, pin);
+  const keyRequest = JSON.parse(calls.find(c => c.url === '/api/linux/test').body);
+  assert.equal(keyRequest.url, 'ssh://192.168.1.20:2222');
+  assert.equal(keyRequest.password, 'test-PEM');
+  assert.equal(keyRequest.passphrase, 'test-passphrase');
+  assert.equal(keyRequest.auth_mode, 'ssh_key');
+  assert.equal(keyRequest.insecure_skip_verify, false);
+  const fingerprint = form.querySelector('input[placeholder^="SHA256"]');
+  assert.equal(fingerprint.value, '');
+  button(form, '确认并填入指纹').click();
+  await until(() => fingerprint.value === pin, 'pinned');
+  button(form, '测试连接').click();
+  await until(() => form.textContent.includes('Debian 12'), 'test succeeded');
+  assert.match(form.textContent, /内核 6.1.0/);
+  button(auth, '密码').click();
+  await until(() => !auth.querySelector('textarea'), 'password mode');
+  assert.equal(auth.querySelector('input[type=password]').value, '');
+  setField(window, auth.querySelector('input[type=password]'), 'test-password');
+  button(form, '保存服务').click();
+  const save = () => calls.find(c => c.url === '/api/services' && c.method === 'POST');
+  await until(save, 'save');
+  const payload = JSON.parse(save().body);
+  assert.equal(payload.auth_mode, 'password');
+  assert.equal(payload.ssh_host_fingerprint, pin);
+  assert.equal(payload.probe_type, 'tcp');
+  assert.ok(!('passphrase' in payload || 'token_secret' in payload));
+});
+
+test('Linux console renders metrics, filters services, confirms control, enforces locks and opens both logs', async t => {
+  const data = linuxDashboard();
+  const { window, document, calls, intervals } = fixture(t, '#/linux/linux-1', { initialServices: [linuxService], extraLinux: ({ url, payload }) => {
+    if (url.endsWith('/dashboard')) return { data };
+    if (url.includes('/logs?')) return { data: { logs: '启动成功 ' + url } };
+    if (url.endsWith('/lock')) {
+      if (payload.scope === 'host') data.host.host_locked = payload.locked;
+      else if (payload.scope === 'systemd') data.systemd[0].locked = payload.locked;
+      else data.docker.containers[0].locked = payload.locked;
+    }
+    return { data: { ok: true } };
+  } });
+  const panel = () => document.querySelector('.linux-panel');
+  const dialog = () => document.querySelector('dialog[open]');
+  const writes = () => calls.filter(c => c.method !== 'GET' && c.url.includes('/linux/'));
+  const tab = async name => {
+    button(panel().querySelector('.tabs'), name).click();
+    await until(() => panel().querySelector('.tab.active').textContent === name, name);
+  };
+  async function confirm(label) {
+    await until(dialog, 'confirm ' + label);
+    button(dialog(), '确认' + label).click();
+    await until(() => !dialog() && !button(panel(), '刷新').disabled, 'action done');
+    assert.equal(JSON.parse(writes().at(-1).body).confirmed, true);
+  }
+  async function logs(name, path) {
+    button(row(document, name), '日志').click();
+    await until(() => dialog()?.querySelector('pre')?.textContent.includes('启动成功'), 'logs');
+    assert.ok(dialog().textContent.includes(path));
+    button(dialog(), '关闭').click();
+    await until(() => !dialog(), 'logs closed');
+  }
+  await until(() => panel()?.querySelector('.stats'), 'stats');
+  assert.equal(panel().querySelectorAll('.stat').length, 4);
+  assert.match(panel().textContent, /Debian 12.*23.5%.*Swap.*根分区/);
+  assert.match(panel().textContent, /vda1.*eth0.*2 KiB\/s/);
+  await tab('Systemd 服务');
+  const select = panel().querySelector('select');
+  select.value = '失败'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => panel().querySelectorAll('tbody tr').length === 1, 'failed filter');
+  assert.ok(row(document, 'web.service'));
+  button(row(document, 'web.service'), '启动').click();
+  await until(() => writes().length && !button(panel(), '刷新').disabled, 'start without confirmation');
+  assert.equal(JSON.parse(writes()[0].body).action, 'start');
+  select.value = '全部'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => panel().querySelectorAll('tbody tr').length === 2, 'clear filter');
+  setField(window, panel().querySelector('input[type=search]'), 'sshd');
+  await until(() => panel().querySelectorAll('tbody tr').length === 1, 'search');
+  await logs('sshd', '/systemd/sshd.service/logs?lines=100');
+  button(row(document, 'sshd'), '重启').click();
+  assert.equal(writes().length, 1);
+  await confirm('重启');
+  assert.ok(writes().at(-1).url.endsWith('/systemd/sshd.service/action'));
+  button(row(document, 'sshd'), '锁定').click();
+  await until(() => button(row(document, 'sshd'), '重启').disabled && row(document, 'sshd').textContent.includes('解锁'), 'locked');
+  await until(() => !button(panel(), '刷新').disabled, 'refreshed');
+  button(row(document, 'sshd'), '解锁').click(); await confirm('解除核心锁定');
+  await tab('Docker 容器');
+  await logs('wiki', '/docker/abc123/logs?lines=200');
+  button(row(document, 'wiki'), '停止').click(); await confirm('停止');
+  assert.ok(writes().at(-1).url.endsWith('/docker/abc123/action'));
+  button(row(document, 'wiki'), '锁定').click();
+  await until(() => row(document, 'wiki').textContent.includes('解锁') && !button(panel(), '刷新').disabled, 'container locked');
+  assert.equal(button(row(document, 'wiki'), '停止').disabled, true);
+  await tab('进程与端口');
+  assert.match(panel().textContent, /0.0.0.0:22/);
+  assert.ok(button(row(document, 'init'), 'KILL').disabled);
+  button(row(document, 'worker'), 'TERM').click(); await confirm('发送 TERM');
+  assert.ok(writes().at(-1).url.endsWith('/processes/47/signal'));
+  await tab('Web 终端');
+  assert.ok(button(panel(), '连接终端'));
+  assert.ok(button(panel(), '清屏').disabled);
+  async function power() {
+    button(panel(), '电源').click();
+    await until(() => panel().querySelector('[role=menu]'), 'power menu');
+  }
+  await power(); button(panel(), '锁定主机电源').click();
+  await until(() => data.host.host_locked && !button(panel(), '刷新').disabled, 'host locked');
+  await power(); assert.ok(button(panel(), '关机').disabled);
+  button(panel(), '解除主机核心锁定').click(); await confirm('解除核心锁定');
+  await power(); button(panel(), '关机').click(); await confirm('关机');
+  assert.deepEqual(JSON.parse(writes().at(-1).body), { action: 'poweroff', confirmed: true });
+  const before = calls.length;
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  for (const timer of intervals.values()) if (timer.ms === 5000) timer.callback();
+  assert.equal(calls.length, before);
+  window.location.hash = '#/';
+  await until(() => !panel(), 'left Linux console');
+});
+
+test('Linux Web SSH loads xterm, fits the PTY, exchanges bytes and closes on disconnect and unmount', async t => {
+  const { window, document } = fixture(t, '#/linux/linux-1', {
+    initialServices: [linuxService], extraLinux: () => ({ data: linuxDashboard() }),
+  });
+  // Supply jsdom's missing layout and transport, leaving both built xterm modules intact.
+  window.HTMLCanvasElement.prototype.getContext = () => null;
+  window.requestAnimationFrame = callback => window.setTimeout(() => callback(window.performance.now()), 0);
+  window.cancelAnimationFrame = window.clearTimeout;
+  Object.defineProperties(window.HTMLSpanElement.prototype, {
+    offsetWidth: { get() { return this.textContent.length * 8; } }, offsetHeight: { value: 16 },
+  });
+  let observer;
+  window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(element) { this.element = element; observer = this; }
+    disconnect() { observer = undefined; }
+  };
+  const sockets = [];
+  window.WebSocket = class {
+    static OPEN = 1;
+    sent = [];
+    constructor(url) { this.url = String(url); sockets.push(this); }
+    send(data) { this.sent.push(data); }
+    close(code) { this.closeCode = code; this.readyState = 3; }
+  };
+  await until(() => document.querySelector('.linux-panel .stats'), 'Linux loaded');
+  button(document, 'Web 终端').click();
+  await until(() => document.querySelector('.linux-terminal'), 'terminal tab');
+  assert.equal(sockets.length, 0);
+  async function connect() {
+    const index = sockets.length;
+    button(document, '连接终端').click();
+    await until(() => sockets[index], 'xterm opened');
+    const ws = sockets[index];
+    ws.readyState = window.WebSocket.OPEN;
+    ws.onopen();
+    await until(() => document.querySelector('.linux-terminal [role=status]').textContent === '已连接', 'connected');
+    return ws;
+  }
+  const ws = await connect();
+  assert.equal(ws.url, 'ws://localhost:8080/api/services/linux-1/linux/terminal');
+  assert.equal(ws.binaryType, 'arraybuffer');
+  assert.equal(JSON.parse(ws.sent[0]).type, 'resize');
+  const host = observer.element;
+  assert.equal(host.getAttribute('aria-label'), 'SSH 终端');
+  // 120 × 36 cells of 8 × 16 pixels, plus xterm's 15px fallback scrollbar.
+  host.style.cssText = 'width: 975px; height: 576px';
+  observer.callback();
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: 'resize', cols: 120, rows: 36 });
+  host.querySelector('textarea').dispatchEvent(new window.InputEvent('input', { inputType: 'insertText', data: '测试' }));
+  assert.equal(new TextDecoder().decode(ws.sent.at(-1)), '测试');
+  const rows = () => host.querySelector('.xterm-rows').textContent;
+  ws.onmessage({ data: new TextEncoder().encode('welcome\r\n$').buffer });
+  await until(() => rows().includes('welcome'), 'PTY output rendered');
+  button(document, '清屏').click();
+  await until(() => !rows().includes('welcome') && rows().includes('$'), 'only prompt remains');
+  button(document, '断开连接').click();
+  await until(() => ws.closeCode === 1000 && !observer && !document.querySelector('.xterm'), 'disconnected');
+  assert.ok(button(document, '清屏').disabled);
+  const next = await connect();
+  window.location.hash = '#/';
+  await until(() => next.closeCode === 1000 && !observer && !document.querySelector('.linux-terminal'), 'unmounted');
+});
+
+test('Linux overview shares the dashboard, renders audit and routes to hosts without Docker', async t => {
+  const data = linuxDashboard(); data.docker.available = false;
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [linuxService], extraLinux: () => ({ data }),
+    auditEntries: [auditEntry('已重启', 'linux-1', 'systemd_restart', 'linux/systemd/web.service'),
+      auditEntry('已关闭', 'old', 'terminal_open', 'linux/host'), auditEntry('发送成功', 'old', 'process_signal', 'linux/process/42 TERM')],
+    initialWidgets: { widgets: ['linux_host', 'linux_audit'].map(kind => ({ kind, id: kind, span: '1', title: kind, service_id: 'linux-1' })) } });
+  await until(() => document.querySelector('[data-kind=linux_host]')?.textContent.includes('23.5%'), 'host widget');
+  assert.match(document.querySelector('[data-kind=linux_audit]').textContent, /重启服务.*已重启/);
+  assert.equal(calls.filter(c => c.url.endsWith('/linux/dashboard')).length, 1);
+  const audit = await openAudit(document);
+  button(audit, 'Linux (3)').click();
+  await until(() => audit.textContent.includes('SSH 终端会话'), 'Linux audit');
+  assert.match(audit.textContent, /发送进程信号/);
+  button(audit, '关闭').click();
+  await until(() => !document.querySelector('dialog'), 'settings closed');
+  button(document.querySelector('.service-card'), 'Linux 控制').click();
+  await until(() => document.querySelector('.linux-panel .stats'), 'routed');
+  assert.equal(window.location.hash, '#/linux/linux-1');
+  assert.doesNotMatch(document.querySelector('.linux-panel .tabs').textContent, /Docker/);
+  assert.ok(!calls.some(c => c.url.includes('/pve/nodes')));
 });

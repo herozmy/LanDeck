@@ -39,7 +39,7 @@ export function Toasts({ toasts }: { toasts: Toast[] }) {
 
 /* Overflow (···) menu for secondary / dangerous actions. */
 export interface MenuItem { label: string; danger?: boolean; disabled?: boolean; title?: string; run: () => void }
-export function OverflowMenu({ label, items }: { label: string; items: MenuItem[] }) {
+export function OverflowMenu({ label, items, text }: { label: string; items: MenuItem[]; text?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -51,8 +51,8 @@ export function OverflowMenu({ label, items }: { label: string; items: MenuItem[
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc); };
   }, [open ]);
   return <span className="overflow-menu" ref={ref}>
-    <button type="button" className="op-btn" aria-label={label} aria-haspopup="menu" aria-expanded={open}
-      onClick={() => setOpen(value => !value)}>···</button>
+    <button type="button" className={text ? 'btn' : 'op-btn'} aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      onClick={() => setOpen(value => !value)}>{text ?? '···'}</button>
     {open && <span className="overflow-items" role="menu">{items.map(item =>
       <button key={item.label} type="button" role="menuitem" disabled={item.disabled} title={item.title}
         className={'overflow-item' + (item.danger ? ' danger' : '')}

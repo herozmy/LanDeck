@@ -20,17 +20,18 @@ const configImportLimit = 512 << 10
 // Explicit allowlist in both directions: never serialize a record or accept
 // serviceInput here, even if those types acquire more fields in the future.
 type configService struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Group       string `json:"group"`
-	URL         string `json:"url"`
-	ExternalURL string `json:"external_url"`
-	ProbeType   string `json:"probe_type"`
-	Insecure    bool   `json:"insecure_skip_verify"`
-	Adapter     string `json:"adapter_type"`
-	Description string `json:"description"`
-	SortOrder   int    `json:"sort_order"`
-	AuthMode    string `json:"auth_mode"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Group           string `json:"group"`
+	URL             string `json:"url"`
+	ExternalURL     string `json:"external_url"`
+	ProbeType       string `json:"probe_type"`
+	Insecure        bool   `json:"insecure_skip_verify"`
+	Adapter         string `json:"adapter_type"`
+	Description     string `json:"description"`
+	SortOrder       int    `json:"sort_order"`
+	AuthMode        string `json:"auth_mode"`
+	HostFingerprint string `json:"ssh_host_fingerprint,omitempty"`
 }
 
 type configBackup struct {
@@ -88,7 +89,7 @@ func (s *store) configBackup() configBackup {
 		out.Services = append(out.Services, configService{
 			ID: rec.ID, Name: rec.Name, Group: rec.Group, URL: rec.URL, ExternalURL: rec.ExternalURL,
 			ProbeType: rec.ProbeType, Insecure: rec.Insecure, Adapter: rec.Adapter, Description: rec.Description,
-			SortOrder: rec.SortOrder, AuthMode: rec.AuthMode,
+			SortOrder: rec.SortOrder, AuthMode: rec.AuthMode, HostFingerprint: rec.HostFingerprint,
 		})
 	}
 	for key, locked := range st.Locks {
@@ -115,7 +116,7 @@ func validPhysicalLockKey(key string) bool {
 	adapter, rest, _ := strings.Cut(rest, "/")
 	target, object, _ := strings.Cut(rest, "/")
 	raw, err := url.PathUnescape(target)
-	if err != nil || !validURL(raw, false) || strings.ContainsFunc(raw, unicode.IsControl) {
+	if err != nil || (adapter != "linux" && !validURL(raw, false)) || strings.ContainsFunc(raw, unicode.IsControl) {
 		return false
 	}
 	rec := record{Service: Service{Adapter: adapter, URL: raw}}
@@ -124,6 +125,9 @@ func validPhysicalLockKey(key string) bool {
 	}
 	kind, id, _ := strings.Cut(object, "/")
 	switch adapter {
+	case "linux":
+		_, valid := sshAddress(raw)
+		return valid && validLinuxObject(kind, id) && (kind != "host" || object == "host")
 	case "pve":
 		n, err := strconv.Atoi(id)
 		return (kind == "qemu" || kind == "lxc") && err == nil && n >= 100 && n <= 999999999 && strconv.Itoa(n) == id
@@ -167,7 +171,7 @@ func (in *configImportRequest) validate() ([]record, error) {
 		rec, err := prepareServiceConfig(Service{
 			Name: item.Name, Group: item.Group, URL: item.URL, ExternalURL: item.ExternalURL,
 			ProbeType: item.ProbeType, Insecure: item.Insecure, Adapter: item.Adapter,
-			Description: item.Description, SortOrder: item.SortOrder, AuthMode: item.AuthMode,
+			Description: item.Description, SortOrder: item.SortOrder, AuthMode: item.AuthMode, HostFingerprint: item.HostFingerprint,
 		}, item.ID, record{})
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 项服务：%w", i+1, err)
@@ -354,6 +358,9 @@ func (a *app) importConfig(w http.ResponseWriter, r *http.Request) {
 		clear(a.fnos)
 		a.testedFNOS = nil
 		a.cacheMu.Unlock()
+		a.linuxMu.Lock()
+		clear(a.linuxSamples)
+		a.linuxMu.Unlock()
 		a.rosMu.Lock()
 		clear(a.rosCounters)
 		a.rosMu.Unlock()

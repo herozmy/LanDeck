@@ -120,7 +120,7 @@ func (a *app) checkResourcesOnce(ctx context.Context) {
 	a.store.mu.RLock()
 	for _, rec := range a.store.state.Services {
 		switch rec.Adapter {
-		case "pve", "fnos", "ros":
+		case "pve", "fnos", "ros", "linux":
 			targets = append(targets, rec)
 		}
 	}
@@ -220,6 +220,18 @@ func (a *app) collectResourceMetrics(ctx context.Context, rec record, config tel
 		}
 	}
 	switch rec.Adapter {
+	case "linux":
+		d, err := a.collectLinux(ctx, rec, false)
+		if err != nil {
+			return nil
+		}
+		if d.Host.CPUPercent != nil {
+			cpu("host", "", *d.Host.CPUPercent)
+		}
+		capacity("host:memory", "内存使用率", d.Host.Memory.Used, d.Host.Memory.Total, config.MemoryThreshold)
+		for _, disk := range d.Disks {
+			capacity("mount/"+disk.Mount+":storage", "挂载点 "+disk.Mount+" · 存储使用率", disk.Used, disk.Total, config.StorageThreshold)
+		}
 	case "pve":
 		client, err := a.pveClient(rec)
 		if err != nil {
