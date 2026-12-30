@@ -26,6 +26,7 @@ type telegramNotification struct {
 	downSince   time.Time
 	latencyMS   int64
 	recoveredAt time.Time
+	resource    *resourceMetric
 }
 
 func (a *app) telegramSnapshot() (telegramConfig, string, error) {
@@ -144,24 +145,24 @@ func (a *app) deliverTelegramNotification(notification *telegramNotification) {
 		return
 	}
 	client := a.telegramClient(notification.token, notification.apiBase)
-	var err error
+	var message, label string
 	switch notification.kind {
 	case "offline":
-		err = client.sendHTML(a.ctx, notification.chatID, offlineTelegramMessage(notification))
+		label, message = "服务离线", offlineTelegramMessage(notification)
 	case "recovery":
-		err = client.sendHTML(a.ctx, notification.chatID, recoveryTelegramMessage(notification))
-	default:
+		label, message = "服务恢复", recoveryTelegramMessage(notification)
+	case "resource_alert", "resource_recovery":
+		label, message = resourceTelegramMessage(notification)
+	}
+	var err error
+	if message == "" {
 		err = errors.New("Telegram 通知类型无效")
+	} else {
+		err = client.sendHTML(a.ctx, notification.chatID, message)
 	}
-	label := "通知"
-	if notification.kind == "offline" {
-		label = "离线"
-	} else if notification.kind == "recovery" {
-		label = "恢复"
-	}
-	result := "服务" + label + "通知发送成功"
+	result := label + "通知发送成功"
 	if err != nil {
-		result = "服务" + label + "通知发送失败: " + safeTelegramError(err, notification.token)
+		result = label + "通知发送失败: " + safeTelegramError(err, notification.token)
 	}
 	if auditErr := a.store.addAudit(Audit{
 		ID:          randomID(),

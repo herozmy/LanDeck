@@ -367,6 +367,9 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 	if old.ID != "" && (old.URL != next.URL || old.ProbeType != next.ProbeType || old.Insecure != next.Insecure || next.ProbeType == "none") {
 		a.resetNotifyState(id)
 	}
+	if old.ID != "" {
+		a.resetResourceState(id)
+	}
 	send(w, status, next.Service)
 }
 
@@ -404,6 +407,7 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 	a.forgetFNOS(id)
 	a.forgetROSCounters(id)
 	a.resetNotifyState(id)
+	a.resetResourceState(id)
 	w.WriteHeader(http.StatusNoContent)
 }
 

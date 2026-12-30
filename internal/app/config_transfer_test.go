@@ -135,7 +135,8 @@ func TestConfigImportMerge(t *testing.T) {
 			c.Locks = []string{lock}
 			c.PinnedIDs = []string{added.ID}
 			c.OverviewWidgets = overviewWidgets{Customized: true, Widgets: []OverviewWidget{{ID: "new-card", Kind: "service_card", Title: added.Name, ServiceID: added.ID, Span: "1"}}}
-			c.Telegram = &telegramSettings{Enabled: true, CommandsEnabled: true, AllowControl: true, APIBase: "https://remote.invalid", ChatID: "-123", FailureThreshold: 10}
+			c.Telegram.Enabled, c.Telegram.CommandsEnabled, c.Telegram.AllowControl = true, true, true
+			c.Telegram.APIBase, c.Telegram.ChatID, c.Telegram.FailureThreshold, c.Telegram.NotifyRecovery = "https://remote.invalid", "-123", 10, false
 			res := request(t, a.routes(nil), "POST", "/api/config/import", configImportRequest{Mode: "merge", Config: c}, 200)
 			want := map[string]int{"added_services": 1, "skipped_services": 1, "replaced_services": 0, "need_credentials_count": 1, "groups_count": 3, "locks_count": 2}
 			if got := readJSON[map[string]int](t, res); !reflect.DeepEqual(got, want) {
@@ -156,7 +157,9 @@ func TestConfigImportMerge(t *testing.T) {
 				if !reflect.DeepEqual(st.OverviewWidgets, c.OverviewWidgets) || !slices.Equal(st.PinnedIDs, c.PinnedIDs) {
 					t.Fatal("merge did not apply imported layout to an uncustomized home page")
 				}
-				if !reflect.DeepEqual(st.Telegram, telegramConfig{APIBase: c.Telegram.APIBase, ChatID: "-123", FailureThreshold: 10}) || len(a.notifyStates) != 0 {
+				want := defaultTelegramConfig()
+				want.APIBase, want.ChatID, want.FailureThreshold, want.NotifyRecovery = c.Telegram.APIBase, "-123", 10, false
+				if !reflect.DeepEqual(st.Telegram, want) || len(a.notifyStates) != 0 {
 					t.Fatal("merge must import only non-sensitive settings and reset alerts")
 				}
 			}
@@ -255,9 +258,12 @@ func TestConfigImportReplaceTelegramWithoutReusableToken(t *testing.T) {
 				configureTelegramForTest(t, a, "https://bot.invalid", tc.token, 2)
 			}
 			c, reload := a.store.configBackup(), a.botReload
-			c.Telegram = &telegramSettings{APIBase: tc.base, ChatID: "-456", FailureThreshold: 1, Enabled: true, CommandsEnabled: true, AllowControl: true, NotifyRecovery: true}
+			c.Telegram.APIBase, c.Telegram.ChatID, c.Telegram.FailureThreshold = tc.base, "-456", 1
+			c.Telegram.Enabled, c.Telegram.CommandsEnabled, c.Telegram.AllowControl = true, true, true
 			request(t, a.routes(nil), "POST", "/api/config/import", configImportRequest{Mode: "replace", Confirmed: true, Config: c}, 200)
-			if !reflect.DeepEqual(a.store.state.Telegram, telegramConfig{APIBase: tc.base, ChatID: "-456", FailureThreshold: 1, NotifyRecovery: true}) {
+			want := defaultTelegramConfig()
+			want.APIBase, want.ChatID, want.FailureThreshold = tc.base, "-456", 1
+			if !reflect.DeepEqual(a.store.state.Telegram, want) {
 				t.Fatal("without a reusable token all Telegram switches must be off")
 			}
 			checkBotReload(t, a, reload, true)

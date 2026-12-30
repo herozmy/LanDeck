@@ -10,45 +10,66 @@ import (
 )
 
 type telegramSettings struct {
-	Enabled          bool   `json:"enabled"`
-	CommandsEnabled  bool   `json:"commands_enabled"`
-	AllowControl     bool   `json:"allow_control"`
-	ChatID           string `json:"chat_id"`
-	APIBase          string `json:"api_base"`
-	FailureThreshold int    `json:"failure_threshold"`
-	NotifyRecovery   bool   `json:"notify_recovery"`
+	Enabled              bool   `json:"enabled"`
+	CommandsEnabled      bool   `json:"commands_enabled"`
+	AllowControl         bool   `json:"allow_control"`
+	ChatID               string `json:"chat_id"`
+	APIBase              string `json:"api_base"`
+	FailureThreshold     int    `json:"failure_threshold"`
+	NotifyRecovery       bool   `json:"notify_recovery"`
+	ResourceAlertEnabled bool   `json:"resource_alert_enabled"`
+	CPUThreshold         int    `json:"cpu_threshold"`
+	MemoryThreshold      int    `json:"memory_threshold"`
+	StorageThreshold     int    `json:"storage_threshold"`
+	ResourceConsecutive  int    `json:"resource_consecutive"`
+	ResourceCooldownMin  int    `json:"resource_cooldown_minutes"`
 }
 
+// Keep the backup decoder on telegramSettings out of the flattened API response.
+type telegramResponseSettings telegramSettings
+
 type telegramNotifyResponse struct {
-	telegramSettings
+	telegramResponseSettings
 	HasToken bool `json:"has_token"`
 }
 
 type telegramNotifyInput struct {
-	Enabled          *bool   `json:"enabled"`
-	CommandsEnabled  *bool   `json:"commands_enabled"`
-	AllowControl     *bool   `json:"allow_control"`
-	ChatID           *string `json:"chat_id"`
-	APIBase          *string `json:"api_base"`
-	FailureThreshold *int    `json:"failure_threshold"`
-	NotifyRecovery   *bool   `json:"notify_recovery"`
-	BotToken         *string `json:"bot_token"`
+	Enabled              *bool   `json:"enabled"`
+	CommandsEnabled      *bool   `json:"commands_enabled"`
+	AllowControl         *bool   `json:"allow_control"`
+	ChatID               *string `json:"chat_id"`
+	APIBase              *string `json:"api_base"`
+	FailureThreshold     *int    `json:"failure_threshold"`
+	NotifyRecovery       *bool   `json:"notify_recovery"`
+	ResourceAlertEnabled *bool   `json:"resource_alert_enabled"`
+	CPUThreshold         *int    `json:"cpu_threshold"`
+	MemoryThreshold      *int    `json:"memory_threshold"`
+	StorageThreshold     *int    `json:"storage_threshold"`
+	ResourceConsecutive  *int    `json:"resource_consecutive"`
+	ResourceCooldownMin  *int    `json:"resource_cooldown_minutes"`
+	BotToken             *string `json:"bot_token"`
 }
 
 func publicTelegramConfig(config telegramConfig) telegramNotifyResponse {
-	return telegramNotifyResponse{telegramSettings: config.settings(), HasToken: len(config.BotToken) > 0}
+	return telegramNotifyResponse{telegramResponseSettings: telegramResponseSettings(config.settings()), HasToken: len(config.BotToken) > 0}
 }
 
 func (config telegramConfig) settings() telegramSettings {
 	config = normalizeTelegramConfig(config)
 	return telegramSettings{
-		Enabled:          config.Enabled,
-		CommandsEnabled:  config.CommandsEnabled,
-		AllowControl:     config.AllowControl,
-		ChatID:           config.ChatID,
-		APIBase:          config.APIBase,
-		FailureThreshold: config.FailureThreshold,
-		NotifyRecovery:   config.NotifyRecovery,
+		Enabled:              config.Enabled,
+		CommandsEnabled:      config.CommandsEnabled,
+		AllowControl:         config.AllowControl,
+		ChatID:               config.ChatID,
+		APIBase:              config.APIBase,
+		FailureThreshold:     config.FailureThreshold,
+		NotifyRecovery:       config.NotifyRecovery,
+		ResourceAlertEnabled: config.ResourceAlertEnabled,
+		CPUThreshold:         config.CPUThreshold,
+		MemoryThreshold:      config.MemoryThreshold,
+		StorageThreshold:     config.StorageThreshold,
+		ResourceConsecutive:  config.ResourceConsecutive,
+		ResourceCooldownMin:  config.ResourceCooldownMin,
 	}
 }
 
@@ -82,6 +103,24 @@ func validateTelegramDestination(config telegramConfig, token string) error {
 	return nil
 }
 
+func validResourceThreshold(value int) bool {
+	return value == 0 || (value >= 50 && value <= 99)
+}
+
+func (config telegramConfig) validateResourceAlerts() error {
+	switch {
+	case !validResourceThreshold(config.CPUThreshold) || !validResourceThreshold(config.MemoryThreshold) || !validResourceThreshold(config.StorageThreshold):
+		return errors.New("CPU、内存和存储告警阈值必须为 0 或 50 到 99 之间的整数")
+	case config.ResourceAlertEnabled && config.CPUThreshold == 0 && config.MemoryThreshold == 0 && config.StorageThreshold == 0:
+		return errors.New("请至少保留一项告警阈值，或关闭宿主机资源阈值告警")
+	case config.ResourceConsecutive < 1 || config.ResourceConsecutive > 10:
+		return errors.New("连续超标次数必须在 1 到 10 之间")
+	case config.ResourceCooldownMin < 5 || config.ResourceCooldownMin > 1440:
+		return errors.New("告警冷却时间必须在 5 到 1440 分钟之间")
+	}
+	return nil
+}
+
 func mergeTelegramInput(current telegramConfig, token string, in telegramNotifyInput, requireEnabled bool) (telegramConfig, string, error) {
 	current = normalizeTelegramConfig(current)
 	previousAPIBase := current.APIBase
@@ -106,6 +145,27 @@ func mergeTelegramInput(current telegramConfig, token string, in telegramNotifyI
 	}
 	if in.NotifyRecovery != nil {
 		current.NotifyRecovery = *in.NotifyRecovery
+	}
+	if in.ResourceAlertEnabled != nil {
+		current.ResourceAlertEnabled = *in.ResourceAlertEnabled
+	}
+	if in.CPUThreshold != nil {
+		current.CPUThreshold = *in.CPUThreshold
+	}
+	if in.MemoryThreshold != nil {
+		current.MemoryThreshold = *in.MemoryThreshold
+	}
+	if in.StorageThreshold != nil {
+		current.StorageThreshold = *in.StorageThreshold
+	}
+	if in.ResourceConsecutive != nil {
+		current.ResourceConsecutive = *in.ResourceConsecutive
+	}
+	if in.ResourceCooldownMin != nil {
+		current.ResourceCooldownMin = *in.ResourceCooldownMin
+	}
+	if err := current.validateResourceAlerts(); err != nil {
+		return telegramConfig{}, "", err
 	}
 	if in.FailureThreshold != nil && (current.FailureThreshold < 1 || current.FailureThreshold > 10) {
 		return telegramConfig{}, "", errors.New("连续失败次数阈值必须在 1 到 10 之间")
@@ -161,6 +221,7 @@ func (a *app) saveTelegramNotify(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	a.resetResourceConfig(current, config)
 	close(a.botReload)
 	a.botReload = make(chan struct{})
 	send(w, http.StatusOK, publicTelegramConfig(config))

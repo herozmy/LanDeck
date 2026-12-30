@@ -34,13 +34,16 @@ type app struct {
 	rosMu            sync.Mutex
 	rosCounters      map[string]map[string]rosCounterSample
 	composeTasks     map[string]*fnosComposeTask
-	notifyMu         sync.Mutex
-	notifyStates     map[string]telegramNotificationState
-	telegramHTTP     *http.Client
-	botReload        chan struct{} // Closed and replaced under changeMu on every successful save.
-	updater          *updater
-	updateMu         sync.Mutex
-	restart          chan *RestartRequest
+
+	notifyMu            sync.Mutex
+	notifyStates        map[string]telegramNotificationState
+	resourceAlertStates map[string]resourceAlertState
+
+	telegramHTTP *http.Client
+	botReload    chan struct{} // Closed and replaced under changeMu on every successful save.
+	updater      *updater
+	updateMu     sync.Mutex
+	restart      chan *RestartRequest
 }
 
 func newApp(s *store) *app {
@@ -51,10 +54,13 @@ func newApp(s *store) *app {
 		fnos:         map[string]cachedFNOS{},
 		rosCounters:  map[string]map[string]rosCounterSample{},
 		composeTasks: map[string]*fnosComposeTask{},
-		notifyStates: map[string]telegramNotificationState{},
-		botReload:    make(chan struct{}),
-		updater:      newUpdater(),
-		restart:      make(chan *RestartRequest, 1),
+
+		notifyStates:        map[string]telegramNotificationState{},
+		resourceAlertStates: map[string]resourceAlertState{},
+
+		botReload: make(chan struct{}),
+		updater:   newUpdater(),
+		restart:   make(chan *RestartRequest, 1),
 	}
 	return a
 }

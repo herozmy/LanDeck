@@ -70,14 +70,20 @@ type Audit struct {
 }
 
 type telegramConfig struct {
-	Enabled          bool   `json:"enabled"`
-	CommandsEnabled  bool   `json:"commands_enabled,omitempty"`
-	AllowControl     bool   `json:"allow_control,omitempty"`
-	ChatID           string `json:"chat_id"`
-	APIBase          string `json:"api_base,omitempty"`
-	FailureThreshold int    `json:"failure_threshold"`
-	NotifyRecovery   bool   `json:"notify_recovery"`
-	BotToken         []byte `json:"bot_token,omitempty"`
+	Enabled              bool   `json:"enabled"`
+	CommandsEnabled      bool   `json:"commands_enabled,omitempty"`
+	AllowControl         bool   `json:"allow_control,omitempty"`
+	ChatID               string `json:"chat_id"`
+	APIBase              string `json:"api_base,omitempty"`
+	FailureThreshold     int    `json:"failure_threshold"`
+	NotifyRecovery       bool   `json:"notify_recovery"`
+	ResourceAlertEnabled bool   `json:"resource_alert_enabled"`
+	CPUThreshold         int    `json:"cpu_threshold"`
+	MemoryThreshold      int    `json:"memory_threshold"`
+	StorageThreshold     int    `json:"storage_threshold"`
+	ResourceConsecutive  int    `json:"resource_consecutive"`
+	ResourceCooldownMin  int    `json:"resource_cooldown_minutes"`
+	BotToken             []byte `json:"bot_token,omitempty"`
 }
 
 type state struct {
@@ -464,7 +470,11 @@ func telegramTokenContext(apiBase string) []byte {
 }
 
 func defaultTelegramConfig() telegramConfig {
-	return telegramConfig{FailureThreshold: 2, NotifyRecovery: true}
+	return telegramConfig{
+		FailureThreshold: 2, NotifyRecovery: true,
+		CPUThreshold: 90, MemoryThreshold: 90, StorageThreshold: 85,
+		ResourceConsecutive: 2, ResourceCooldownMin: 60,
+	}
 }
 
 func (s *store) encryptTelegramToken(token, apiBase string) []byte {
@@ -486,11 +496,30 @@ func (s *store) decryptTelegramToken(ciphertext []byte, apiBase string) (string,
 }
 
 func normalizeTelegramConfig(config telegramConfig) telegramConfig {
+	defaults := defaultTelegramConfig()
 	if !config.CommandsEnabled {
 		config.AllowControl = false
 	}
 	if config.FailureThreshold < 1 || config.FailureThreshold > 10 {
-		config.FailureThreshold = defaultTelegramConfig().FailureThreshold
+		config.FailureThreshold = defaults.FailureThreshold
+	}
+	// load decodes over defaults, so a persisted zero explicitly disables a metric.
+	legacy := config.ResourceConsecutive == 0 && config.ResourceCooldownMin == 0 &&
+		config.CPUThreshold == 0 && config.MemoryThreshold == 0 && config.StorageThreshold == 0
+	if legacy || !validResourceThreshold(config.CPUThreshold) {
+		config.CPUThreshold = defaults.CPUThreshold
+	}
+	if legacy || !validResourceThreshold(config.MemoryThreshold) {
+		config.MemoryThreshold = defaults.MemoryThreshold
+	}
+	if legacy || !validResourceThreshold(config.StorageThreshold) {
+		config.StorageThreshold = defaults.StorageThreshold
+	}
+	if config.ResourceConsecutive < 1 || config.ResourceConsecutive > 10 {
+		config.ResourceConsecutive = defaults.ResourceConsecutive
+	}
+	if config.ResourceCooldownMin < 5 || config.ResourceCooldownMin > 1440 {
+		config.ResourceCooldownMin = defaults.ResourceCooldownMin
 	}
 	return config
 }

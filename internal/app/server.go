@@ -131,6 +131,7 @@ func run(assets fs.FS, version string, createApp func(*store) *app) (*RestartReq
 	a.ctx = ctx
 	var watchers sync.WaitGroup
 	watchers.Go(func() { a.watch(ctx) })
+	watchers.Go(func() { a.watchResources(ctx) })
 	watchers.Go(func() { a.watchTelegram(ctx) })
 
 	server := &http.Server{

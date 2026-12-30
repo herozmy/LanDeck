@@ -12,7 +12,21 @@ const blank: TelegramNotifyDraft = {
   api_base: defaultAPIBase,
   failure_threshold: 2,
   notify_recovery: true,
+  resource_alert_enabled: false,
+  cpu_threshold: 90,
+  memory_threshold: 90,
+  storage_threshold: 85,
+  resource_consecutive: 2,
+  resource_cooldown_minutes: 60,
 };
+
+const resourceFields = [
+  ['cpu_threshold', 'CPU 告警阈值 (%)', 0, 99],
+  ['memory_threshold', '内存告警阈值 (%)', 0, 99],
+  ['storage_threshold', '存储告警阈值 (%)', 0, 99],
+  ['resource_consecutive', '连续超标次数', 1, 10],
+  ['resource_cooldown_minutes', '告警冷却时间（分钟）', 5, 1440],
+] as const;
 
 function toDraft(config: TelegramNotifyConfig): TelegramNotifyDraft {
   return {
@@ -24,6 +38,12 @@ function toDraft(config: TelegramNotifyConfig): TelegramNotifyDraft {
     api_base: config.api_base || defaultAPIBase,
     failure_threshold: config.failure_threshold || 2,
     notify_recovery: config.notify_recovery,
+    resource_alert_enabled: config.resource_alert_enabled ?? blank.resource_alert_enabled,
+    cpu_threshold: config.cpu_threshold ?? blank.cpu_threshold,
+    memory_threshold: config.memory_threshold ?? blank.memory_threshold,
+    storage_threshold: config.storage_threshold ?? blank.storage_threshold,
+    resource_consecutive: config.resource_consecutive ?? blank.resource_consecutive,
+    resource_cooldown_minutes: config.resource_cooldown_minutes ?? blank.resource_cooldown_minutes,
   };
 }
 
@@ -39,6 +59,12 @@ export function TelegramNotifyPanel() {
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const invalid = resourceFields.find(([key, , min, max]) => {
+    const value = form[key];
+    return !Number.isInteger(value) || value < min || value > max || (min === 0 && value > 0 && value < 50);
+  });
+  const allOff = form.resource_alert_enabled && !form.cpu_threshold && !form.memory_threshold && !form.storage_threshold;
+  const busyOrInvalid = saving || testing || !!invalid || allOff;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,16 +146,30 @@ export function TelegramNotifyPanel() {
             <label>连续失败次数阈值
               <input type="number" min="1" max="10" step="1" value={form.failure_threshold} onChange={event => update('failure_threshold', Number(event.target.value))} />
             </label>
-            <label className="check notify-recovery"><input type="checkbox" checked={form.notify_recovery} onChange={event => update('notify_recovery', event.target.checked)} />发送恢复上线通知</label>
+            <label className="check notify-recovery"><input type="checkbox" checked={form.notify_recovery} onChange={event => update('notify_recovery', event.target.checked)} />发送上线和资源恢复通知</label>
           </div>
+        </div>
+        <div className="sec-box notify-section">
+          <div className="sec-title">宿主机资源阈值告警</div>
+          <label className="check"><input type="checkbox" checked={form.resource_alert_enabled} onChange={event => update('resource_alert_enabled', event.target.checked)} />启用宿主机资源阈值告警（PVE / 飞牛 NAS / RouterOS）</label>
+          {!form.enabled && <p className="field-help">可先保存阈值，开启 Telegram 故障通知后才会开始巡检。</p>}
+          <div className="grid-2">
+            {resourceFields.map(([key, label, min, max]) => <label key={key}>{label}
+              <input type="number" min={min} max={max} step="1" required aria-invalid={invalid?.[0] === key}
+                value={Number.isNaN(form[key]) ? '' : form[key]} onChange={event => update(key, event.target.valueAsNumber)} />
+            </label>)}
+          </div>
+          {invalid ? <p className="status-note error" role="alert">{invalid[1]} 请填写{invalid[2] === 0 ? ' 0 或 50 到 99' : ` ${invalid[2]} 到 ${invalid[3]}`} 之间的整数。</p>
+            : allOff && <p className="status-note error" role="alert">请至少保留一项告警阈值，或关闭宿主机资源阈值告警。</p>}
+          <p className="field-help">每 2 分钟巡检一次。任一百分比填 0 可关闭该项；回落至阈值下方 5% 且开启恢复通知时发送恢复提醒；飞牛存储池降级或异常也会触发告警。</p>
         </div>
       </>}
     </div>
     {!loading && <div className="modal-foot">
       <span className="feedback">{hasToken ? 'Bot Token 已安全保存' : '尚未保存 Bot Token'}</span>
       <div className="foot-btns">
-        <button type="button" className="btn" disabled={saving || testing} onClick={() => void test()}>{testing ? '正在发送…' : '发送测试'}</button>
-        <button type="button" className="btn primary" disabled={saving || testing} onClick={() => void save()}>{saving ? '正在保存…' : '保存'}</button>
+        <button type="button" className="btn" disabled={busyOrInvalid} onClick={() => void test()}>{testing ? '正在发送…' : '发送测试'}</button>
+        <button type="button" className="btn primary" disabled={busyOrInvalid} onClick={() => void save()}>{saving ? '正在保存…' : '保存'}</button>
       </div>
     </div>}
   </>;

@@ -65,6 +65,12 @@ export interface TelegramNotifyConfig {
   api_base: string;
   failure_threshold: number;
   notify_recovery: boolean;
+  resource_alert_enabled: boolean;
+  cpu_threshold: number;
+  memory_threshold: number;
+  storage_threshold: number;
+  resource_consecutive: number;
+  resource_cooldown_minutes: number;
   has_token: boolean;
 }
 export interface TelegramNotifyDraft extends Omit<TelegramNotifyConfig, 'has_token'> {

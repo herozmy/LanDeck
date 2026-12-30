@@ -4635,6 +4635,51 @@ test('Telegram notification panel opens from settings and the command palette, s
   assert.equal(button(document.querySelector('.settings-modal'), 'Telegram 通知').getAttribute('aria-selected'), 'true');
 });
 
+test('Telegram resource thresholds can be preset, validated and reopened with a disabled metric', async t => {
+  const { document, window, calls } = fixture(t, '#/', { viewportWidth: 375 });
+  const open = async () => {
+    const settings = await openSettings(document);
+    button(settings, 'Telegram 通知').click();
+    await until(() => settings.querySelector('.notify-body input[type="password"]'), 'notification settings loaded');
+    return settings;
+  };
+  const field = text => [...document.querySelectorAll('.notify-section label')]
+    .find(label => label.textContent.trim().startsWith(text)).querySelector('input');
+  const type = (label, value) => {
+    const input = field(label);
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  };
+  const dialog = await open();
+  const toggle = '启用宿主机资源阈值告警';
+  const labels = ['CPU 告警阈值', '内存告警阈值', '存储告警阈值', '连续超标次数', '告警冷却时间'];
+  assert.match(dialog.textContent, /开启 Telegram 故障通知后才会开始巡检/);
+  assert.equal(field(toggle).checked, false);
+  assert.deepEqual(labels.map(label => field(label).value), ['90', '90', '85', '2', '60']);
+  assert.deepEqual(labels.map(label => [field(label).min, field(label).max]),
+    [['0', '99'], ['0', '99'], ['0', '99'], ['1', '10'], ['5', '1440']]);
+  field(toggle).click();
+  type(labels[0], '49');
+  assert.equal(button(dialog, '保存').disabled, true);
+  assert.match(dialog.querySelector('[role=alert]').textContent, /50 到 99/);
+  for (const label of labels.slice(0, 3)) type(label, '0');
+  assert.match(dialog.querySelector('[role=alert]').textContent, /至少保留一项/);
+  const values = ['0', '80', '99', '4', '120'];
+  labels.forEach((label, index) => type(label, values[index]));
+  button(dialog, '保存').click();
+  await until(() => dialog.querySelector('[role=status]')?.textContent.includes('已保存'), 'resource settings saved');
+  const saved = JSON.parse(calls.find(call => call.url === '/api/notify/telegram' && call.method === 'PUT').body);
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.resource_alert_enabled, true);
+  assert.deepEqual([saved.cpu_threshold, saved.memory_threshold, saved.storage_threshold,
+    saved.resource_consecutive, saved.resource_cooldown_minutes], values.map(Number));
+  dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }));
+  await until(() => !document.querySelector('dialog[open]'), 'settings closed');
+  await open();
+  assert.equal(field(toggle).checked, true);
+  assert.deepEqual(labels.map(label => field(label).value), values);
+});
+
 test('Telegram bot commands work independently of alerts, restore controls and clear them on disable', async t => {
   const { document, window, calls } = fixture(t);
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');

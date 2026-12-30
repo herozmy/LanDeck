@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,6 +48,21 @@ type configImportRequest struct {
 	Mode      string       `json:"mode"`
 	Confirmed bool         `json:"confirmed"`
 	Config    configBackup `json:"config"`
+}
+
+// Version 1 backups predate resource alerts. Decode over defaults so omitted
+// thresholds and explicit zeros are distinct, including in partial backups.
+func (tg *telegramSettings) UnmarshalJSON(data []byte) error {
+	defaults := defaultTelegramConfig().settings()
+	defaults.FailureThreshold = 0 // Still required in the original format.
+	defaults.NotifyRecovery = false
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode((*telegramResponseSettings)(&defaults)); err != nil {
+		return err
+	}
+	*tg = defaults
+	return nil
 }
 
 type configImportSummary struct {
@@ -181,6 +197,9 @@ func (in *configImportRequest) validate() ([]record, error) {
 		if tg.FailureThreshold < 1 || tg.FailureThreshold > 10 {
 			return nil, errors.New("连续失败次数阈值必须在 1 到 10 之间")
 		}
+		if err := tg.importConfig().validateResourceAlerts(); err != nil {
+			return nil, err
+		}
 	}
 	return records, nil
 }
@@ -221,12 +240,21 @@ func (c configBackup) applyLayout(st *state, replace bool) error {
 	return nil
 }
 
+func (tg telegramSettings) importConfig() telegramConfig {
+	return telegramConfig{
+		ChatID: tg.ChatID, APIBase: tg.APIBase, FailureThreshold: tg.FailureThreshold, NotifyRecovery: tg.NotifyRecovery,
+		ResourceAlertEnabled: tg.ResourceAlertEnabled, CPUThreshold: tg.CPUThreshold,
+		MemoryThreshold: tg.MemoryThreshold, StorageThreshold: tg.StorageThreshold,
+		ResourceConsecutive: tg.ResourceConsecutive, ResourceCooldownMin: tg.ResourceCooldownMin,
+	}
+}
+
 func (s *store) importTelegram(st *state, tg *telegramSettings, replace bool) (bool, error) {
 	old := st.Telegram
 	if tg == nil || (!replace && (len(old.BotToken) != 0 || old.settings() != defaultTelegramConfig().settings())) {
 		return false, nil
 	}
-	next := telegramConfig{ChatID: tg.ChatID, APIBase: tg.APIBase, FailureThreshold: tg.FailureThreshold, NotifyRecovery: tg.NotifyRecovery}
+	next := tg.importConfig()
 	if replace && normalizedTelegramAPIBase(old.APIBase) == normalizedTelegramAPIBase(next.APIBase) {
 		token, err := s.decryptTelegramToken(old.BotToken, old.APIBase)
 		if err == nil && telegramTokenPattern.MatchString(token) {
@@ -337,6 +365,7 @@ func (a *app) importConfig(w http.ResponseWriter, r *http.Request) {
 	if replace || reload {
 		a.notifyMu.Lock()
 		clear(a.notifyStates)
+		clear(a.resourceAlertStates)
 		a.notifyMu.Unlock()
 	}
 	if reload {
