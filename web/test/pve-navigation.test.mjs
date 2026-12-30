@@ -129,6 +129,10 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
     } else if (url === '/api/services/order') {
       services = payload.ids.map((id, sort_order) => ({ ...services.find(s => s.id === id), sort_order }));
       data = services;
+    } else if (method === 'PUT' && /^\/api\/services\/[^/]+$/.test(url)) {
+      const service = services.find(item => item.id === decodeURIComponent(url.split('/').at(-1)));
+      service.url = payload.url;
+      data = service;
     } else if (url === '/api/overview/widgets') {
       if (widgetFailure) throw new window.Error(widgetFailure);
       if (method === 'PUT') {
@@ -2700,6 +2704,73 @@ test('connection failures keep the error banner alongside the header badge', asy
   assert.ok(document.querySelector('.ros-panel .status-note.error[role=alert]'));
 });
 
+for (const probe_type of ['http', 'none']) {
+  test(`overview refresh updates host, device cards and audit immediately with probe type ${probe_type}`, async t => {
+    const auditEntries = [];
+    const nas = structuredClone(nasDashboard);
+    const router = structuredClone(rosDashboard);
+    const { document, calls, guests } = fixture(t, '#/', {
+      initialServices: [testServices[0], nasService, routerService].map(service => ({ ...service, probe_type })),
+      initialWidgets: { trigger: 'always', customized: true, widgets: [
+        { id: 'audit', kind: 'recent_audit', title: '最近日志', span: '1' },
+      ] },
+      auditEntries, extraFNOS: () => ({ data: nas }), extraROS: () => ({ data: router }),
+    });
+    const metrics = type => document.querySelector(`[data-adapter=${type}] .device-strip-metrics`)?.textContent;
+    await until(() => metrics('pve')?.includes('1 / 2') && metrics('fnos')?.includes('13%') &&
+      metrics('ros')?.includes('14%') && document.querySelector('#host-metrics')?.textContent.includes('10%'), 'initial cards');
+    guests[1].status = 'running';
+    nas.host.cpu_usage = .37;
+    router.system.resource['cpu-load'] = '42';
+    auditEntries.push(nasAudit);
+    const before = calls.length;
+    const refresh = button(document, '刷新服务');
+    assert.equal(refresh.disabled, false);
+    refresh.click();
+    await until(() => metrics('pve')?.includes('2 / 2') && metrics('fnos')?.includes('37%') &&
+      metrics('ros')?.includes('42%') && document.querySelector('#host-metrics').textContent.includes('20%') &&
+      document.querySelector('[data-widget-id=audit]').textContent.includes(nasAudit.result), 'updated cards before any timer tick');
+    const requests = calls.slice(before).map(call => call.method + ' ' + call.url);
+    if (probe_type !== 'none') assert.equal(requests.shift(), 'POST /api/probes');
+    assert.deepEqual(requests.sort(), ['GET /api/services', 'GET /api/system', 'GET /api/audit',
+      'GET /api/services/pve-1/pve/nodes', 'GET /api/services/pve-1/pve/nodes/pve',
+      'GET /api/services/nas-1/fnos/dashboard', 'GET /api/services/edge/ros/dashboard'].sort());
+    assert.match(document.querySelector('.toast.success').textContent, probe_type === 'none' ? /已刷新/ : /探活完成 · 3 项服务/);
+  });
+}
+
+test('overview with only an audit widget can refresh without any services', async t => {
+  const auditEntries = [];
+  const { document, calls } = fixture(t, '#/', { initialServices: [], auditEntries,
+    initialWidgets: { trigger: 'always', customized: true, widgets: [
+      { id: 'audit', kind: 'recent_audit', title: '最近日志', span: '1' },
+    ] },
+  });
+  await until(() => document.querySelector('.overview-widget')?.textContent.includes('暂无操作记录'), 'audit loaded');
+  assert.equal(document.querySelectorAll('#host-metrics').length, 1);
+  auditEntries.push(nasAudit);
+  button(document, '刷新服务').click();
+  await until(() => document.querySelector('.widget-audit')?.textContent.includes(nasAudit.result), 'audit refreshed');
+  assert.ok(!calls.some(call => call.url === '/api/probes'));
+});
+
+test('overview refreshes the same device immediately after editing its address', async t => {
+  const { document, window, calls, guests } = fixture(t, '#/', { initialServices: [testServices[0]] });
+  const card = () => document.querySelector('#service-card-pve-1');
+  await until(() => card()?.textContent.includes('1 / 2'), 'initial PVE card');
+  button(card(), '编辑').click();
+  await until(() => document.querySelector('.service-modal[open]'), 'edit PVE service');
+  const form = document.querySelector('.service-modal');
+  setField(window, form.querySelector('input[inputmode=url]'), 'https://new.invalid:8006');
+  setField(window, form.querySelector('input[autocomplete=off]'), 'test@pam!demo');
+  setField(window, form.querySelector('input[type=password]'), 'test-only');
+  guests[1].status = 'running';
+  button(form, '保存服务').click();
+  await until(() => card().textContent.includes('new.invalid:8006'), 'saved address loaded');
+  await until(() => card().textContent.includes('2 / 2'), 'PVE metrics refreshed without a timer tick');
+  assert.equal(calls.filter(call => call.url === '/api/services/pve-1/pve/nodes').length, 2);
+});
+
 test('overview probe success disappears with its toast', async t => {
   const { document, window, deadlines } = fixture(t);
   await until(() => document.querySelector('.overview-summary'), 'overview ready');
@@ -4138,6 +4209,21 @@ for (const importFailure of ['', '导入暂不可用']) {
     await until(() => !document.querySelector('dialog'), 'Escape closing restored');
   });
 }
+
+test('backup import refreshes an unchanged PVE card binding', async t => {
+  const { window, document, guests, widgetLayout } = fixture(t, '#/', { backup, initialServices: [testServices[0]] });
+  const card = () => document.querySelector('#service-card-pve-1');
+  await until(() => card()?.textContent.includes('1 / 2'), 'initial PVE card');
+  const dialog = await openBackup(document);
+  const picker = dialog.querySelector('input[type=file]');
+  const config = { ...backup, overview_widgets: widgetLayout() };
+  Object.defineProperty(picker, 'files', { value: [new File([JSON.stringify(config)], 'migration.json')] });
+  picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await until(() => dialog.querySelector('.backup-preview'), 'backup preview loaded');
+  guests[1].status = 'running';
+  button(dialog, '合并导入').click();
+  await until(() => card()?.textContent.includes('2 / 2'), 'import refreshed the same PVE card');
+});
 
 for (const mode of ['merge', 'replace']) {
   test(`backup previews local JSON, confirms ${mode} and refreshes services and home layout`, async t => {

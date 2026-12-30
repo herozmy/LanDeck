@@ -93,7 +93,7 @@ function widgetSources(widget: OverviewWidget, service?: Service): Source[] {
   return sources;
 }
 
-export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], defaultPVE?: Service) {
+export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], defaultPVE?: Service, refreshVersion = 0) {
   const sources = [...new Set(
     widgets.flatMap(widget => widgetSources(widget, resolveService(widget, services, defaultPVE)).map(sourceKey)),
   )].sort().join('\n');
@@ -206,7 +206,7 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
       window.clearInterval(timer);
       window.clearInterval(trafficTimer);
     };
-  }, [sources, trafficKeys]);
+  }, [sources, trafficKeys, refreshVersion]);
   function readWidget(widget: OverviewWidget) {
     const service = resolveService(widget, services, defaultPVE);
     const sources = widgetSources(widget, service);

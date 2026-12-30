@@ -77,10 +77,12 @@ function App() {
   const onComposeDirtyChange = useCallback((dirty: boolean) => { composeDirty.current = dirty; }, []);
   const { view, selectedID, canonical } = readRoute(hash);
   const overview = view === 'services';
+  const [overviewRefresh, setOverviewRefresh] = useState(0);
   const [panelVersion, setPanelVersion] = useState(0);
   const [form, setForm] = useState<ServiceDraft | Service>();
   const [system, setSystem] = useState<SystemInfo>();
   const [systemError, setSystemError] = useState('');
+  const systemRequest = useRef<AbortController | null>(null);
   const [deleting, setDeleting] = useState<Service>();
   const [removing, setRemoving] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -117,6 +119,20 @@ function App() {
       const items = await api<Service[]>('/api/services', 'GET', undefined, signal);
       if (request === servicesRequest.current) { setServices(items); setError(''); setLoaded(true); }
     } catch (e) { if (request === servicesRequest.current && !signal?.aborted) setError(message(e)); }
+  }, []);
+  const loadSystem = useCallback(async () => {
+    systemRequest.current?.abort();
+    const controller = new AbortController();
+    systemRequest.current = controller;
+    const { signal } = controller;
+    try {
+      const data = await api<SystemInfo>('/api/system', 'GET', undefined, signal);
+      if (!signal.aborted) { setSystem(data); setSystemError(''); }
+    } catch (e) {
+      if (!signal.aborted) setSystemError(message(e));
+    } finally {
+      if (systemRequest.current === controller) systemRequest.current = null;
+    }
   }, []);
   const loadWidgets = useCallback(async (signal?: AbortSignal) => {
     if (widgetsPending.current) return;
@@ -173,6 +189,7 @@ function App() {
     setLayout(false);
     setWidgetError('');
     await Promise.all([load(), loadWidgets()]);
+    setOverviewRefresh(version => version + 1);
     setPanelVersion(version => version + 1);
   }
   async function loadAudit() {
@@ -201,21 +218,12 @@ function App() {
   }, []);
   useEffect(() => {
     const controllers = new Set<AbortController>();
-    let systemPending = false;
     function refresh(includeWidgets = false) {
       const controller = new AbortController();
       controllers.add(controller);
       const requests: Promise<unknown>[] = [load(controller.signal)];
       if (includeWidgets) requests.push(loadWidgets(controller.signal));
-      if (overview && !systemPending) {
-        systemPending = true;
-        requests.push(api<SystemInfo>('/api/system', 'GET', undefined, controller.signal)
-          .then(data => {
-            if (!controller.signal.aborted) { setSystem(data); setSystemError(''); }
-          })
-          .catch(e => { if (!controller.signal.aborted) setSystemError(message(e)); })
-          .finally(() => { systemPending = false; }));
-      }
+      if (overview && !systemRequest.current) void loadSystem();
       void Promise.all(requests).finally(() => controllers.delete(controller));
     }
     let wasHidden = document.hidden;
@@ -231,9 +239,10 @@ function App() {
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.clearInterval(id);
       controllers.forEach(controller => controller.abort());
-      systemPending = false;
+      systemRequest.current?.abort();
+      systemRequest.current = null;
     };
-  }, [load, loadWidgets, overview]);
+  }, [load, loadSystem, loadWidgets, overview]);
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => {
@@ -343,9 +352,10 @@ function App() {
   async function runProbes() {
     setProbing(true); setError('');
     try {
-      const results = await api<Service[]>('/api/probes', 'POST');
-      await load();
-      toast('探活完成 · ' + results.filter(s => s.probe_type !== 'none').length + ' 项服务');
+      const results = services.some(s => s.probe_type !== 'none') ? await api<Service[]>('/api/probes', 'POST') : null;
+      setOverviewRefresh(version => version + 1);
+      await Promise.all([load(), overview && loadSystem()]);
+      toast(results ? '探活完成 · ' + results.filter(s => s.probe_type !== 'none').length + ' 项服务' : '已刷新');
     } catch (e) { setError(message(e)); }
     finally { setProbing(false); }
   }
@@ -369,6 +379,8 @@ function App() {
   }
 
   const overviewReady = loaded && (!services.length || !!widgets);
+  const activeWidgets = mobile ? widgets?.mobile_widgets : widgets?.widgets;
+  const overviewLayout = services.length || activeWidgets?.length ? widgets : undefined;
   const themeLabel = dark ? '切换为浅色主题' : '切换为深色主题';
   const paletteItems: PaletteItem[] = [
     ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary ||
@@ -398,11 +410,12 @@ function App() {
         {widgetLoadError && <p role="alert" className="status-note error mb-3">{widgetLoadError}</p>}
         {overviewReady ? <HomeServices key={mobile ? 'mobile' : 'desktop'} mobile={mobile} services={services}
           add={add} openBackup={() => openSettings('backup')} layout={layout} setLayout={setLayout} probing={probing} runProbes={runProbes}
-          widgetLayout={widgets} saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
+          widgetLayout={overviewLayout} overviewRefresh={overviewRefresh}
+          saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
           edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} />
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
-        {(!overviewReady || !services.length) && <SystemOverview system={system} error={systemError} />}
+        {(!overviewReady || !overviewLayout) && <SystemOverview system={system} error={systemError} />}
       </> : view === 'ros' && current ?
         <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
       : view === 'fnos' && current ?
@@ -424,6 +437,7 @@ function App() {
     {form && <ServiceForm initial={form} close={() => setForm(undefined)}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
       setForm(undefined); toast('服务已保存'); void load();
+      setOverviewRefresh(version => version + 1);
       if (form.id && form.id !== current?.id) return;
       if (view === 'pve' && service.adapter_type === 'pve') {
         openPVE(service.id); setPanelVersion(version => version + 1);

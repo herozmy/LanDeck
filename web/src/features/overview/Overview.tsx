@@ -189,7 +189,7 @@ const columnsKey = 'landeck-overview-columns';
 
 type HomeProps = {
   mobile: boolean; services: Service[]; layout: boolean; setLayout: (active: boolean) => void;
-  probing: boolean; runProbes: () => void;
+  probing: boolean; runProbes: () => void; overviewRefresh: number;
   edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void;
   saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
@@ -198,7 +198,7 @@ type HomeProps = {
 export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomeProps & {
   add: (adapter?: Service['adapter_type']) => void; openBackup: () => void; widgetLayout?: OverviewWidgets;
 }) {
-  if (!props.services.length) return <section className="empty welcome">
+  if (!widgetLayout) return <section className="empty welcome">
     <h1 className="page-h">欢迎使用 LanDeck</h1>
     <h2>快速接入</h2>
     <div className="welcome-actions">
@@ -210,10 +210,10 @@ export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomePr
     <button className="btn" onClick={openBackup}><Icon name="backup" />从备份导入配置</button>
   </section>;
 
-  return widgetLayout && <HomeModules {...props} widgetLayout={widgetLayout} />;
+  return <HomeModules {...props} widgetLayout={widgetLayout} />;
 }
 
-function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, edit, openPVE, openFNOS, openROS,
+function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, overviewRefresh, edit, openPVE, openFNOS, openROS,
   widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: HomeProps & { widgetLayout: OverviewWidgets }) {
   const [localDesktopColumns] = useState<DesktopColumns>(() => {
     const stored = localStorage.getItem(columnsKey) ?? localStorage.getItem('homelable-overview-columns');
@@ -228,7 +228,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
   const homeServices = displayed.flatMap(widget => widget.kind === 'service_card' ? [byID.get(widget.service_id!)!] : []);
   const defaultPVE = homeServices.find(service => service.adapter_type === 'pve') ?? services.find(service => service.adapter_type === 'pve');
   const hint = useId();
-  const { readWidget } = useWidgetFeeds(displayed, services, defaultPVE);
+  const { readWidget } = useWidgetFeeds(displayed, services, defaultPVE, overviewRefresh);
 
   function commit(widgets: OverviewWidget[]) {
     return saveWidgets(mobile ? { mobile_widgets: widgets } : { widgets, trigger: widgetLayout.trigger });
@@ -391,7 +391,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
         {alerts.size ? <button className="health-pill warn" aria-haspopup="dialog" onClick={() => setDialog('alerts')}>
           {alerts.size} 项待处理<Icon name="right" size={14} /></button>
           : <span className="health-pill"><Icon name="check" size={15} />全部正常</span>}
-        <button className="icon-action" aria-label="刷新服务" title="刷新服务" disabled={probing || !enabled.length} onClick={runProbes}>
+        <button className="icon-action" aria-label="刷新服务" title="刷新服务" disabled={probing} onClick={runProbes}>
           {probing ? <Spinner /> : <Icon name="refresh" size={16} />}</button>
         <button className="icon-action" aria-pressed={layout} title={layoutLabel} aria-label={layoutLabel} disabled={savingWidgets} onClick={() => setLayout(!layout)}>
           <Icon name={layout ? 'check' : 'layout'} size={16} /></button>
