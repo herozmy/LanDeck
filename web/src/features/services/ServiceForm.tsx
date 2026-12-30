@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, message, servicePath, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from '../../shared/api';
+import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 
 export const blank: ServiceDraft = {
@@ -7,13 +8,14 @@ export const blank: ServiceDraft = {
   insecure_skip_verify: false, adapter_type: 'none', description: '', sort_order: 0, auth_mode: 'token',
 };
 
-const templates: Pick<ServiceDraft, 'name' | 'adapter_type' | 'description'>[] = [
-  { name: 'Proxmox VE', adapter_type: 'pve', description: '虚拟化主机' },
-  { name: 'RouterOS 路由', adapter_type: 'ros', description: 'RouterOS v7 路由器' },
-  { name: '飞牛 NAS', adapter_type: 'fnos', description: '飞牛私有云 NAS' },
-  { name: '媒体服务器', adapter_type: 'none', description: '' },
-  { name: '无线接入点', adapter_type: 'none', description: '' },
-];
+const serviceTypes = [
+  { type: 'none', label: '普通服务', placeholder: '例如 家庭 Wiki', hint: '含协议和端口' },
+  { type: 'pve', label: 'Proxmox VE', placeholder: '例如 Proxmox VE 主节点', hint: '8006 自动 HTTPS' },
+  { type: 'fnos', label: '飞牛 NAS', placeholder: '例如 飞牛 NAS', hint: '推荐 https://IP:5667' },
+  { type: 'ros', label: 'RouterOS', placeholder: '例如 RouterOS 主路由', hint: '推荐 www-ssl' },
+] as const;
+
+const probes = [['http', 'HTTP / HTTPS'], ['tcp', 'TCP 端口'], ['none', '关闭探活']] as const;
 
 function normalizePVEURL(address: string): string {
   const url = address.trim();
@@ -104,8 +106,8 @@ function ROSCertificateGuide({ url, useCertificate }: { url: string; useCertific
   </details>;
 }
 
-function ROSGuide({ expanded, url, password, fill }: {
-  expanded: boolean; url: string; password?: string; fill: (username: string, password: string) => void;
+function ROSGuide({ url, password, fill }: {
+  url: string; password?: string; fill: (username: string, password: string) => void;
 }) {
   const [writable, setWritable] = useState(false);
   const [source, setSource] = useState('');
@@ -155,7 +157,7 @@ function ROSGuide({ expanded, url, password, fill }: {
       }
     }
     fill(account, secret);
-    setFeedback('已生成强密码并填入账号密码栏。');
+    setFeedback('已生成强密码，用户名和密码已填入「基本配置」。');
   }
 
   async function copy() {
@@ -170,8 +172,7 @@ function ROSGuide({ expanded, url, password, fill }: {
     }
   }
 
-  return <details className="ros-guide mt-2" open={expanded}>
-    <summary>RouterOS 落地安全配置提醒与教程</summary>
+  return <div className="ros-guide">
     <p className="status-note warning">禁用明文 www，启用 www-ssl。通过 address= 限制 LanDeck 来源地址，使用专用账号，避免使用 admin，勿授予 policy 或 sensitive。</p>
     <div className="seg" role="group" aria-label="RouterOS 权限方案">
       <button type="button" className={!writable ? 'active' : ''} aria-pressed={!writable}
@@ -201,10 +202,10 @@ function ROSGuide({ expanded, url, password, fill }: {
       <button type="button" className="btn" onClick={generate}>生成随机强密码</button>
       <button type="button" className="btn" disabled={invalidSource} onClick={() => void copy()}>复制 .rsc 脚本</button>
     </div>
+    <p role="status" className="note-right">{feedback}</p>
     <label>配置脚本实时预览<textarea ref={scriptRef} className="mono" rows={4} readOnly
       value={manualCopy ? script : scriptPreview} onBlur={() => setManualCopy(false)} /></label>
-    <p role="status" className="note-right">{feedback}</p>
-  </details>;
+  </div>;
 }
 
 export function ServiceForm({ initial, close, saved, remove }: {
@@ -217,6 +218,8 @@ export function ServiceForm({ initial, close, saved, remove }: {
     return { ...draft, auth_mode: draft.auth_mode ?? 'token' };
   });
   const [pending, setPending] = useState<'test' | 'save' | 'group'>();
+  const [tab, setTab] = useState<'basic' | 'script'>('basic');
+  const body = useRef<HTMLDivElement>(null);
   const [groups, setGroups] = useState<string[]>([]);
   const [newGroup, setNewGroup] = useState<string>();
   const [groupError, setGroupError] = useState('');
@@ -227,6 +230,9 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const pve = value.adapter_type === 'pve';
   const fnos = value.adapter_type === 'fnos';
   const ros = value.adapter_type === 'ros';
+  const selectedType = serviceTypes.find(item => item.type === value.adapter_type)!;
+  const advancedOpen = !!initial.id && !!(initial.external_url || initial.description || initial.group || initial.probe_type !== 'http');
+  const groupOptions = value.group && !groups.includes(value.group) ? [value.group, ...groups] : groups;
   const mode = value.auth_mode === 'ticket' ? 'ticket' : 'token';
   const upgradesURL = pve && normalizePVEURL(value.url) !== value.url.trim();
   const currentURL = pve ? normalizePVEURL(value.url) : value.url.trim();
@@ -278,7 +284,14 @@ export function ServiceForm({ initial, close, saved, remove }: {
     setError('');
   };
 
+  function showTab(next: typeof tab) {
+    setTab(next);
+    if (body.current) body.current.scrollTop = 0;
+    form.current?.querySelector<HTMLButtonElement>('#service-tab-' + next)?.focus();
+  }
+
   function selectAdapter(adapter_type: ServiceDraft['adapter_type']) {
+    if (adapter_type !== 'ros') setTab('basic');
     setValue(current => {
       const account = adapter_type === 'fnos' || adapter_type === 'ros';
       if (adapter_type === current.adapter_type || (!account && current.adapter_type !== 'fnos' && current.adapter_type !== 'ros')) {
@@ -300,7 +313,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (pending) return;
+    if (pending || tab === 'script') return;
     setPending('save'); setError('');
     try {
       saved(await api<Service>(value.id ? servicePath(value.id) : '/api/services', value.id ? 'PUT' : 'POST', payload()));
@@ -323,132 +336,145 @@ export function ServiceForm({ initial, close, saved, remove }: {
     finally { setPending(undefined); }
   }
 
-  return <Modal title={value.id ? '配置服务' : '添加服务'}
-    subtitle="配置导航入口、探活方式和控制权限"
+  return <Modal title={value.id ? '配置服务' : '添加服务'} className="service-form-modal"
+    subtitle="配置导航入口、探活方式和控制权限" closeDisabled={!!pending}
     close={() => { if (!pending) close(); }}>
     <form ref={form} onSubmit={save}>
-      <div className="modal-body">
+      {ros && <div className="service-tabs" role="tablist" aria-label="RouterOS 配置">
+        {(['basic', 'script'] as const).map(key =>
+          <button key={key} type="button" role="tab" id={'service-tab-' + key} aria-controls={'service-' + key}
+            aria-selected={tab === key} tabIndex={tab === key ? 0 : -1} disabled={!!pending} onClick={() => showTab(key)}
+            onKeyDown={e => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                e.preventDefault();
+                showTab(e.key === 'Home' ? 'basic' : e.key === 'End' ? 'script' : key === 'basic' ? 'script' : 'basic');
+              }
+            }}>{key === 'basic' ? '基本配置' : 'RouterOS 配置脚本'}</button>)}
+      </div>}
+      <div className="modal-body service-form-body" ref={body}>
         <fieldset className="service-fields" disabled={!!pending}>
-          <section className="sec-box" aria-labelledby="basic-heading">
-            <h3 id="basic-heading" className="sec-title">基础入口与探活</h3>
-            <div className="grid-2">
-              {!initial.id && initial.adapter_type === 'none' && <label className="col-span-full">常见家居模板
-                <select value="" onChange={e => {
-                  const template = templates.find(item => item.name === e.target.value);
-                  if (template) {
-                    selectAdapter(template.adapter_type);
-                    setValue(current => ({ ...current, ...template }));
-                    setResult(undefined); setError('');
-                  }
-                }}>
-                  <option value="">手动配置</option>
-                  {templates.map(template => <option key={template.name}>{template.name}</option>)}
-                </select>
-              </label>}
-              <label>服务名称<input required maxLength={80} value={value.name} onChange={e => update('name', e.target.value)} /></label>
-              <div className="group-field">
-                <label>所属分组<select value={value.group} onChange={e => update('group', e.target.value)}>
-                  <option value="">未分组</option>
-                  {value.group && !groups.includes(value.group) && <option>{value.group}</option>}
-                  {groups.map(group => <option key={group}>{group}</option>)}
-                </select></label>
-                {newGroup === undefined ? <button type="button" className="btn" onClick={() => setNewGroup('')}>＋ 新建分组</button> :
-                  <div className="group-create">
-                    <label>分组名称<input autoFocus maxLength={160} value={newGroup} onChange={e => { setNewGroup(e.target.value); setGroupError(''); }}
-                      onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void createGroup(); } }} /></label>
-                    <div className="actions">
-                      <button type="button" className="btn" onClick={() => { setNewGroup(undefined); setGroupError(''); }}>取消新建</button>
-                      <button type="button" className="btn primary" disabled={!newGroup.trim()} onClick={() => void createGroup()}>保存分组</button>
-                    </div>
-                  </div>}
+          <div className="service-type-grid" role="group" aria-label="服务类型">
+            {serviceTypes.map(({ type, label }) => <button key={type} type="button" value={type}
+              aria-pressed={value.adapter_type === type} onClick={() => selectAdapter(type)}>
+              <Icon name={type === 'none' ? 'host' : type} />{label}
+            </button>)}
+          </div>
+          <div id="service-basic" role={ros ? 'tabpanel' : undefined} aria-labelledby={ros ? 'service-tab-basic' : undefined}
+            hidden={tab !== 'basic'}>
+            <section className="service-section" aria-labelledby="basic-heading">
+              <h3 className="service-section-head" id="basic-heading">基本连接</h3>
+              <div className="grid-2">
+                <label>服务名称<input required maxLength={80} placeholder={selectedType.placeholder}
+                  value={value.name} onChange={e => update('name', e.target.value)} /></label>
+                <label><span className="service-url-label">内网访问地址<small>{selectedType.hint}</small></span>
+                  <input required inputMode="url" className="mono" placeholder={fnos ? 'https://IP:5667' : 'https://主机:端口'}
+                    aria-describedby={urlDescribedBy} value={value.url} onChange={e => update('url', e.target.value)} /></label>
+              </div>
+              {tlsWarning && <p className="status-note warning" id="adapter-tls-warning" role="alert">{tlsWarning}</p>}
+              {fnos && <p className="note-right" id="fnos-url-hint">推荐 https://IP:5667（wss://）；http://IP:5666 为明文 ws://，不推荐</p>}
+              {upgradesURL && <p className="note-right" id="pve-https-hint">测试和保存时，PVE 的 8006 端口会自动使用 HTTPS。</p>}
+              <label className="service-switch-row">
+                <span>跳过自签 TLS 证书校验<small>内网设备使用自签 HTTPS 证书时开启</small></span>
+                <input type="checkbox" checked={value.insecure_skip_verify} onChange={e => update('insecure_skip_verify', e.target.checked)} />
+              </label>
+            </section>
+            {(pve || fnos || ros) && <section className="service-section" aria-labelledby="auth-heading">
+              <div className="service-section-head">
+                <h3 id="auth-heading">控制认证</h3><small><Icon name="lock" size={13} />AES-256-GCM 加密存储</small>
+              </div>
+              {securityChanged && <p className="status-note warning" role="alert">连接安全设置已变更，已保存凭证不会沿用，请重新填写凭证。</p>}
+              {pve ? <>
+                <div className="seg" role="group" aria-label="PVE 认证方式">
+                  <button type="button" className={mode === 'token' ? 'active' : ''} aria-pressed={mode === 'token'} onClick={() => update('auth_mode', 'token')}>API Token（推荐）</button>
+                  <button type="button" className={mode === 'ticket' ? 'active' : ''} aria-pressed={mode === 'ticket'} onClick={() => update('auth_mode', 'ticket')}>账号密码</button>
+                </div>
+                {mode === 'token' ? <>
+                  <div className="grid-2">
+                    <label>Token ID<input className="mono" autoComplete="off" placeholder={retainedHint ?? 'root@pam!landeck'}
+                      required={!retained} value={value.token_id ?? ''} onChange={e => update('token_id', e.target.value)} /></label>
+                    <label>Token Secret<input type="password" autoComplete="new-password" placeholder={retainedHint}
+                      required={!retained} value={value.token_secret ?? ''} onChange={e => update('token_secret', e.target.value)} /></label>
+                  </div>
+                  <p className="note-right">API Token 可单独分配权限。</p>
+                </> : <>
+                  <div className="grid-2">
+                    <label>用户名与认证域（Realm）<input className="mono" autoComplete="off" placeholder={retainedHint ?? 'root'}
+                      aria-describedby="pve-realm-hint" required={!retained} value={value.username ?? ''} onChange={e => update('username', e.target.value)} /></label>
+                    <label>后台登录密码<input type="password" autoComplete="new-password" placeholder={retainedHint}
+                      required={!retained} value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>
+                  </div>
+                  <p className="note-right" id="pve-realm-hint">可只填 root（默认补全 @pam），或填 user@pve。</p>
+                </>}
+              </> : <>
+                <div className="grid-2">
+                  <label>{ros ? 'RouterOS 用户名' : '管理员账号'}<input autoComplete="off" placeholder={retainedHint} required={!retained} maxLength={256}
+                    value={value.username ?? ''} onChange={e => update('username', e.target.value)} /></label>
+                  <label>登录密码<input type="password" autoComplete="new-password" placeholder={retainedHint}
+                    required={!retained || !!value.username} value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>
+                </div>
+                {fnos && <label>二次验证码（2FA，可选）<input type="password" inputMode="numeric" autoComplete="one-time-code"
+                  pattern="[0-9]{6}" maxLength={6} value={value.otp ?? ''} onChange={e => update('otp', e.target.value)} /></label>}
+                {ros && <button type="button" className="service-guide-link" onClick={() => showTab('script')}>需要初始化 RouterOS？前往配置脚本 →</button>}
+              </>}
+            </section>}
+            <details className="service-advanced" open={advancedOpen}>
+              <summary className="service-section-head"><span>高级与分组</span>
+                <small> · {value.probe_type === 'none' ? '关闭探活' : value.probe_type === 'tcp' ? '探活 TCP' : '探活 HTTP/S'} · {value.group || '未分组'}{value.external_url && ' · 已设外网地址'}</small>
+                <Icon name="down" size={16} />
+              </summary>
+              <div className="service-section">
+                <div>
+                  <h4>探活方式</h4>
+                  <div className="seg service-probes" role="group" aria-label="探活方式">
+                    {probes.map(([type, label]) => <button key={type} type="button" aria-pressed={value.probe_type === type}
+                      className={value.probe_type === type ? 'active' : ''} onClick={() => update('probe_type', type)}>{label}</button>)}
+                  </div>
+                </div>
+                <div className="grid-2">
+                  <label>外网访问地址（可选）<input type="url" className="mono" value={value.external_url}
+                    onInvalid={e => { e.currentTarget.closest('details')!.open = true; }}
+                    onChange={e => update('external_url', e.target.value)} /></label>
+                  <label>服务描述（可选）<input maxLength={1000} value={value.description} onChange={e => update('description', e.target.value)} /></label>
+                </div>
+                <div>
+                  <h4 id="service-group-heading">所属分组（可选）</h4>
+                  <div className="group-chips" role="group" aria-labelledby="service-group-heading">
+                    {['', ...groupOptions].map(group => <button type="button" key={group} aria-pressed={group === value.group}
+                      onClick={() => update('group', group)}>{group || '未分组'}</button>)}
+                    <button type="button" className="group-add" aria-expanded={newGroup !== undefined}
+                      onClick={() => { setNewGroup(newGroup === undefined ? '' : undefined); setGroupError(''); }}>＋ 新建分组</button>
+                  </div>
+                </div>
+                {newGroup !== undefined && <div className="group-create">
+                  <input autoFocus aria-label="分组名称" placeholder="分组名称" maxLength={160} value={newGroup}
+                    onChange={e => { setNewGroup(e.target.value); setGroupError(''); }}
+                    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void createGroup(); } }} />
+                  <button type="button" className="btn primary" disabled={!newGroup.trim()} onClick={() => void createGroup()}>保存分组</button>
+                  <button type="button" className="btn" onClick={() => { setNewGroup(undefined); setGroupError(''); }}>取消新建</button>
+                </div>}
                 {groupError && <p className="status-note error" role="alert">{groupError}</p>}
               </div>
+            </details>
+            {value.id && remove && 'has_credential' in initial && <section className="danger-zone" aria-labelledby="danger-heading">
               <div>
-                <label>内网访问地址<input required inputMode="url" className="mono" placeholder={fnos ? "https://IP:5667" : "https://主机:端口"}
-                  aria-describedby={urlDescribedBy} value={value.url} onChange={e => update('url', e.target.value)} /></label>
-                {tlsWarning && <p className="status-note warning mt-1" id="adapter-tls-warning" role="alert">{tlsWarning}</p>}
-                {fnos && <p className="note-right mt-1" id="fnos-url-hint">推荐 https://IP:5667（wss://）；http://IP:5666 为明文 ws://，不推荐</p>}
-                {upgradesURL && <p className="note-right mt-1" id="pve-https-hint">测试和保存时，PVE 的 8006 端口会自动使用 HTTPS。</p>}
+                <h3 id="danger-heading" className="service-section-head">删除服务</h3>
+                <p>删除此服务的配置与已保存凭证，总览服务卡片会一并移除。此操作不可撤销。</p>
               </div>
-              <label>探活方式<select value={value.probe_type} onChange={e => update('probe_type', e.target.value as ServiceDraft['probe_type'])}>
-                <option value="http">HTTP / HTTPS</option><option value="tcp">TCP</option><option value="none">无</option>
-              </select></label>
-              <label>外网访问地址（可选）<input type="url" className="mono" value={value.external_url} onChange={e => update('external_url', e.target.value)} /></label>
-              <label className="col-span-full">服务描述<input maxLength={1000} value={value.description} onChange={e => update('description', e.target.value)} /></label>
-            </div>
-            {!pve && !fnos && !ros && <label className="check mt-2"><input type="checkbox" checked={value.insecure_skip_verify} onChange={e => update('insecure_skip_verify', e.target.checked)} />跳过自签 TLS 证书校验</label>}
-          </section>
-          <section className="sec-box" aria-labelledby="adapter-heading">
-            <div className="sec-title">
-              <h3 id="adapter-heading">Web 控制适配器</h3>
-              <select aria-label="适配器类型" value={value.adapter_type} onChange={e => selectAdapter(e.target.value as ServiceDraft['adapter_type'])}>
-                <option value="none">类型：无</option><option value="pve">类型：PVE</option>
-                <option value="fnos">类型：飞牛 NAS (fnOS)</option>
-                <option value="ros">类型：RouterOS (REST API)</option>
-              </select>
-            </div>
-            {securityChanged && (pve || fnos || ros) &&
-              <p className="status-note warning" role="alert">连接安全设置已变更，已保存凭证不会沿用，请重新填写凭证。</p>}
-            {(fnos || ros) && <>
-              <div className="grid-2">
-                <label>{ros ? 'RouterOS 用户名' : '管理员账号'}<input autoComplete="off" placeholder={retainedHint} required={!retained} maxLength={256}
-                  value={value.username ?? ''} onChange={e => update('username', e.target.value)} /></label>
-                <label>登录密码<input type="password" autoComplete="new-password" placeholder={retainedHint}
-                  required={!retained || !!value.username} value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>
-                {fnos && <label>二次验证码（可选）<input type="password" inputMode="numeric" autoComplete="one-time-code"
-                  pattern="[0-9]{6}" maxLength={6} value={value.otp ?? ''} onChange={e => update('otp', e.target.value)} /></label>}
-              </div>
-              <label className="check mt-2"><input type="checkbox" checked={value.insecure_skip_verify}
-                onChange={e => update('insecure_skip_verify', e.target.checked)} />跳过自签 TLS 证书校验</label>
-
-              {ros && <ROSGuide expanded={!value.id} url={value.url} password={value.password} fill={(username, password) => {
-                setValue(current => ({ ...current, username, password }));
-                setError(''); setResult(undefined);
-              }} />}
-            </>}
-            {pve && <>
-              <div className="seg" role="group" aria-label="PVE 认证方式">
-                <button type="button" className={mode === 'token' ? 'active' : ''} aria-pressed={mode === 'token'} onClick={() => update('auth_mode', 'token')}>方式 A · API Token</button>
-                <button type="button" className={mode === 'ticket' ? 'active' : ''} aria-pressed={mode === 'ticket'} onClick={() => update('auth_mode', 'ticket')}>方式 B · 账号密码</button>
-              </div>
-              <div className="grid-2 auth-panels">
-                <div className={'auth-panel ' + (mode === 'token' ? 'selected' : '')}>
-                  <h4>方式 A · API Token <span className="pill">{mode === 'token' ? '已选中' : '备选切换'}</span></h4>
-                  <label>Token ID<input className="mono" autoComplete="off" placeholder={retained && mode === 'token' ? '已保存，留空沿用' : 'root@pam!landeck'}
-                    disabled={mode !== 'token'} required={mode === 'token' && !retained} value={value.token_id ?? ''} onChange={e => update('token_id', e.target.value)} /></label>
-                  <label>Token Secret<input type="password" autoComplete="new-password" placeholder={retained && mode === 'token' ? '已保存，留空沿用' : ''}
-                    disabled={mode !== 'token'} required={mode === 'token' && !retained} value={value.token_secret ?? ''} onChange={e => update('token_secret', e.target.value)} /></label>
-                  <p>通过 API Token 请求 PVE，支持独立分配权限。</p>
-                </div>
-                <div className={'auth-panel ' + (mode === 'ticket' ? 'selected' : '')}>
-                  <h4>方式 B · 账号密码 <span className="pill">{mode === 'ticket' ? '已选中' : '备选切换'}</span></h4>
-                  <div>
-                    <label>用户名与认证域（Realm）<input className="mono" autoComplete="off" placeholder={retained && mode === 'ticket' ? '已保存，留空沿用' : 'root'}
-                      aria-describedby="pve-realm-hint" disabled={mode !== 'ticket'} required={mode === 'ticket' && !retained} value={value.username ?? ''} onChange={e => update('username', e.target.value)} /></label>
-                    <p className="note-right mt-1" id="pve-realm-hint">可只填 root（默认补全 @pam），或填 user@pve。</p>
-                  </div>
-                  <label>后台登录密码<input type="password" autoComplete="new-password" placeholder={retained && mode === 'ticket' ? '已保存，留空沿用' : ''}
-                    disabled={mode !== 'ticket'} required={mode === 'ticket' && !retained} value={value.password ?? ''} onChange={e => update('password', e.target.value)} /></label>
-                  <p>后端登录 PVE，并在会话过期前自动续期。</p>
-                </div>
-              </div>
-              <div className="toggles">
-                <label className="check"><input type="checkbox" checked={value.insecure_skip_verify} onChange={e => update('insecure_skip_verify', e.target.checked)} />跳过自签 TLS 证书校验</label>
-                <span>凭证加密存储 · 实例可在控制中心开启核心锁定</span>
-              </div>
-            </>}
-          </section>
-        </fieldset>
-        {value.id && remove && 'has_credential' in initial && <section className="danger-zone" aria-labelledby="danger-heading">
-          <div>
-            <h3 id="danger-heading" className="sec-title">删除服务</h3>
-            <p>删除此服务的配置与已保存凭证，总览服务卡片会一并移除。此操作不可撤销。</p>
+              <button className="btn danger-ghost danger-zone-btn" type="button" disabled={!!pending}
+                onClick={() => remove(initial)}>删除服务</button>
+            </section>}
           </div>
-          <button className="btn danger-ghost danger-zone-btn" type="button" disabled={!!pending}
-            onClick={() => remove(initial)}>删除服务</button>
-        </section>}
+          {ros && <div id="service-script" role="tabpanel" aria-labelledby="service-tab-script" hidden={tab !== 'script'}>
+            <ROSGuide url={value.url} password={value.password} fill={(username, password) => {
+              setValue(current => ({ ...current, username, password }));
+              setError(''); setResult(undefined);
+            }} />
+          </div>}
+        </fieldset>
       </div>
-      <div className="modal-foot">
+      {tab === 'script' ? <div className="modal-foot justify-end">
+        <button type="button" className="btn primary" onClick={() => showTab('basic')}>返回基本配置</button>
+      </div> : <div className="modal-foot">
         <div className="feedback" aria-live="polite">
           {error && <p className="status-note error">{error}</p>}
           {result && 'access' in result && <>
@@ -463,7 +489,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
           <button className="btn" type="button" onClick={close} disabled={!!pending}>取消</button>
           <button className="btn primary" disabled={!!pending}>{pending === 'save' ? '正在保存…' : '保存服务'}</button>
         </div>
-      </div>
+      </div>}
     </form>
   </Modal>;
 }

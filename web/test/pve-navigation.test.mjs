@@ -767,7 +767,7 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   assert.equal(document.querySelectorAll('dialog[open]').length, 1);
   button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'notifications close');
-  const adapter = () => document.querySelector('dialog[open] select[aria-label="适配器类型"]');
+  const adapter = () => document.querySelector('dialog[open] .service-type-grid [aria-pressed=true]');
   for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['添加普通服务', 'none']]) {
     button(welcome, name).click();
     await until(() => adapter()?.value === type, name + ' selects the adapter');
@@ -815,7 +815,7 @@ test('device routes distinguish an unconfigured adapter from an unknown instance
     assert.equal(window.location.hash, route);
     assert.match(document.querySelector('.empty p').textContent, detail);
     button(document.querySelector('.empty'), action).click();
-    await until(() => document.querySelector('.service-modal[open] select[aria-label="适配器类型"]')?.value === service.adapter_type,
+    await until(() => document.querySelector('.service-modal[open] .service-type-grid [aria-pressed=true]')?.value === service.adapter_type,
       'guide opens correct form');
     const invalid = fixture(t, route + '/missing', { initialServices: [service] });
     await until(() => invalid.document.querySelector('.empty')?.textContent.includes('服务不存在'), 'invalid ID warning');
@@ -908,39 +908,119 @@ test('mobile dock switches instances, collapses on downward scroll and expands o
   await until(() => !dock.matches('.collapsed'), 'back at top');
 });
 
+test('service types share one TLS switch and PVE renders only the active credentials', async t => {
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [] });
+  await until(() => document.querySelector('.nav-actions'), 'header ready');
+  button(document, '添加服务').click();
+  await until(() => document.querySelector('.service-type-grid'), 'type choices ready');
+  const form = document.querySelector('.service-modal form');
+  const grid = form.querySelector('.service-type-grid');
+  assert.deepEqual([...grid.children].map(b => b.textContent), ['普通服务', 'Proxmox VE', '飞牛 NAS', 'RouterOS']);
+  assert.equal(grid.querySelector('[aria-pressed=true]').value, 'none');
+  assert.equal(form.querySelector('select, #auth-heading, [role=tablist]'), null);
+  const tls = form.querySelector('.service-switch-row input');
+  const name = form.querySelector('input[required]');
+  const url = form.querySelector('input[inputmode=url]');
+  setField(window, name, '虚拟化');
+  setField(window, url, 'http://pve.invalid:8006');
+  button(grid, 'Proxmox VE').click();
+  await until(() => form.querySelector('#pve-https-hint'), 'PVE upgrades port 8006');
+  assert.equal(url.getAttribute('aria-describedby'), 'pve-https-hint');
+  assert.equal(name.value, '虚拟化');
+  assert.equal(name.maxLength, 80);
+  assert.equal(tls, form.querySelector('.service-switch-row input'));
+  const auth = form.querySelector('[aria-labelledby=auth-heading]');
+  assert.equal(button(auth, 'API Token（推荐）').getAttribute('aria-pressed'), 'true');
+  assert.equal(auth.querySelectorAll('input[required]').length, 2);
+  assert.match(auth.textContent, /Token ID.*Token Secret/);
+  assert.doesNotMatch(auth.textContent, /Realm/);
+  setField(window, auth.querySelector('input'), 'user@pam!test');
+  button(auth, '账号密码').click();
+  await until(() => auth.querySelector('#pve-realm-hint'), 'password fields replace token fields');
+  assert.equal(auth.querySelectorAll('input').length, 2);
+  assert.doesNotMatch(auth.textContent, /Token ID|Token Secret/);
+  assert.equal(auth.querySelector('input').value, '');
+  setField(window, auth.querySelector('input'), 'user@pve');
+  button(auth, 'API Token（推荐）').click();
+  await until(() => auth.querySelector('input').value === 'user@pam!test', 'token draft retained');
+  setField(window, auth.querySelector('input[type=password]'), 'test-secret');
+  button(form, '保存服务').click();
+  await until(() => calls.some(call => call.url === '/api/services' && call.method === 'POST'), 'service submitted');
+  const payload = JSON.parse(calls.find(call => call.url === '/api/services' && call.method === 'POST').body);
+  assert.equal(payload.auth_mode, 'token');
+  assert.equal(payload.token_id, 'user@pam!test');
+  assert.ok(!('username' in payload || 'password' in payload));
+});
+
+test('advanced settings follow the initial service and reflect probe and external URL edits', async t => {
+  for (const fields of [{}, { external_url: 'https://example.invalid' }, { description: '备注' }, { group: '旧分组' }, { probe_type: 'tcp' }, { probe_type: 'none' }]) {
+    const service = { ...testServices[0], group: '', ...fields };
+    const { document, window } = fixture(t, '#/', { initialServices: [service], initialGroups: ['机房'] });
+    button(await openSorting(document), '编辑 第一台').click();
+    await until(() => document.querySelector('.service-advanced'), 'edit service');
+    const advanced = document.querySelector('.service-advanced');
+    assert.equal(advanced.open, Object.keys(fields).length > 0, JSON.stringify(fields));
+    if (fields.group) {
+      await until(() => advanced.querySelector('.group-chips').textContent.includes('机房'), 'group options loaded');
+      assert.equal(button(advanced, '旧分组').getAttribute('aria-pressed'), 'true');
+    }
+    if (advanced.open) continue;
+    const summary = advanced.querySelector('summary');
+    summary.click();
+    const probes = advanced.querySelector('[role=group][aria-label="探活方式"]');
+    for (const [label, status] of [['TCP 端口', '探活 TCP'], ['关闭探活', '关闭探活'], ['HTTP / HTTPS', '探活 HTTP/S']]) {
+      button(probes, label).click();
+      await until(() => summary.textContent.includes(status), 'probe summary updated');
+      assert.equal(button(probes, label).getAttribute('aria-pressed'), 'true');
+    }
+    const external = advanced.querySelector('input[type=url]');
+    setField(window, external, 'invalid');
+    await until(() => summary.textContent.includes('已设外网地址'), 'external URL summary updated');
+    summary.click();
+    assert.equal(advanced.open, false);
+    button(document.querySelector('.service-modal'), '测试连接').click();
+    assert.ok(advanced.open, 'native validation reveals a collapsed invalid field');
+  }
+});
+
 test('saved groups can only be seen and reused in add and edit service forms', async t => {
   const { document, window, calls } = fixture(t, '#/', { initialServices: [], initialGroups: ['既有分组'] });
   await until(() => document.querySelector('.nav-actions'), 'header ready');
   button(document, '添加服务').click();
-  const select = () => document.querySelector('.group-field select');
-  await until(() => select()?.options.length === 2, 'existing group loaded');
-  assert.equal(select().value, '');
-  assert.deepEqual([...select().options].map(option => option.value), ['', '既有分组']);
-  button(document.querySelector('form'), '＋ 新建分组').click();
+  const advanced = () => document.querySelector('details.service-advanced');
+  const chips = () => document.querySelector('.group-chips');
+  const selected = () => chips()?.querySelector('[aria-pressed=true]')?.textContent;
+  await until(() => chips()?.textContent.includes('既有分组'), 'existing group loaded');
+  assert.equal(advanced().open, false);
+  assert.match(advanced().querySelector('summary').textContent, /高级与分组 · 探活 HTTP\/S · 未分组/);
+  advanced().querySelector('summary').click();
+  assert.equal(selected(), '未分组');
+  assert.deepEqual([...chips().children].map(node => node.textContent), ['未分组', '既有分组', '＋ 新建分组']);
+  button(chips(), '＋ 新建分组').click();
   await until(() => document.querySelector('.group-create input'), 'inline group form opens');
-  function type(input, value) {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value);
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-  }
-  type(document.querySelector('.group-create input'), '机房 / 光纤');
-  await until(() => !button(document.querySelector('.group-create'), '保存分组').disabled, 'group name entered');
-  button(document.querySelector('.group-create'), '保存分组').click();
-  await until(() => select().value === '机房 / 光纤', 'group saved and selected');
+  button(advanced(), '取消新建').click();
+  await until(() => !document.querySelector('.group-create'), 'cancel closes inline editor');
+  button(chips(), '＋ 新建分组').click();
+  await until(() => document.querySelector('.group-create input'), 'inline group form reopens');
+  const groupName = document.querySelector('.group-create input');
+  setField(window, groupName, '机房 / 光纤');
+  await until(() => !button(advanced(), '保存分组').disabled, 'group name entered');
+  groupName.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await until(() => selected() === '机房 / 光纤', 'group saved and selected');
+  assert.match(advanced().querySelector('summary').textContent, /机房 \/ 光纤/);
+  assert.equal(document.querySelector('.group-create'), null);
+  assert.ok(!calls.some(call => call.method === 'POST' && call.url === '/api/services'));
   button(document.querySelector('.service-modal'), '关闭').click();
   await until(() => !document.querySelector('.service-modal'), 'first service form closed');
   button(document, '添加服务').click();
-  await until(() => select()?.options.length === 3, 'reopened form fetches saved groups');
-  assert.equal(select().value, '');
-  assert.deepEqual([...select().options].map(option => option.value), ['', '既有分组', '机房 / 光纤']);
-  const template = document.querySelector('.service-modal label.col-span-full select');
-  template.value = '无线接入点';
-  template.dispatchEvent(new window.Event('change', { bubbles: true }));
-  await until(() => document.querySelector('.service-modal input[required]').value === '无线接入点', 'template populates service form');
-  assert.equal(select().value, '');
-  select().value = '机房 / 光纤';
-  select().dispatchEvent(new window.Event('change', { bubbles: true }));
-  type(document.querySelector('.service-modal input[required]'), '家庭 Wiki');
-  type(document.querySelector('.service-modal input[inputmode=url]'), 'http://wiki.invalid');
+  await until(() => chips()?.children.length === 4, 'reopened form fetches saved groups');
+  assert.equal(advanced().open, false);
+  advanced().querySelector('summary').click();
+  assert.equal(selected(), '未分组');
+  button(chips(), '机房 / 光纤').click();
+  await until(() => selected() === '机房 / 光纤', 'existing group selected');
+  setField(window, document.querySelector('.service-modal input[required]'), '家庭 Wiki');
+  setField(window, document.querySelector('.service-modal input[inputmode=url]'), 'http://wiki.invalid');
   button(document.querySelector('.service-modal'), '保存服务').click();
   await until(() => !document.querySelector('.service-modal') && document.querySelector('.toast.success')?.textContent.includes('服务已保存') && document.querySelector('.home-empty'), 'new service saved');
   assert.ok(!document.querySelector('.service-card'));
@@ -951,8 +1031,9 @@ test('saved groups can only be seen and reused in add and edit service forms', a
   assert.equal(calls.filter(call => call.method === 'POST' && call.url === '/api/groups').length, 1);
   assert.equal(JSON.parse(calls.find(call => call.method === 'POST' && call.url === '/api/services').body).group, '机房 / 光纤');
   button(await openSorting(document), '编辑 家庭 Wiki').click();
-  await until(() => select()?.options.length === 3, 'edit form fetches all groups');
-  assert.equal(select().value, '机房 / 光纤');
+  await until(() => chips()?.children.length === 4, 'edit form fetches all groups');
+  assert.ok(advanced().open);
+  assert.equal(selected(), '机房 / 光纤');
   assert.doesNotMatch(document.querySelector('.service-modal').textContent, /首页|固定/);
   button(document.querySelector('.service-modal'), '关闭').click();
   await until(() => !document.querySelector('.service-modal'), 'configuration closed');
@@ -1996,33 +2077,44 @@ const setField = (window, input, value) => {
   input.dispatchEvent(new window.Event('input', { bubbles: true }));
 };
 
-test('fnOS template preserves custom URL and sends credentials only to the connection test', async t => {
-  const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraFNOS: ({ url }) => {
+test('fnOS type selection preserves custom URL and sends credentials only to the connection test', async t => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraFNOS: async ({ url }) => {
     assert.equal(url, '/api/fnos/test');
+    await pending;
     return { data: nasHost };
   } });
   await until(() => document.querySelector('.nav-actions'), 'header ready');
   button(document, '添加服务').click();
   const dialog = () => document.querySelector('dialog[open]');
-  await until(() => dialog()?.querySelector('select'), 'service form open');
+  await until(() => dialog()?.querySelector('.service-type-grid'), 'service form open');
   assert.ok(!dialog().querySelector('.danger-zone'), 'new service form has no delete entry');
-  const template = dialog().querySelector('select');
-  const adapter = dialog().querySelector('select[aria-label="适配器类型"]');
-  assert.equal(adapter.querySelector('[value=fnos]').textContent, '类型：飞牛 NAS (fnOS)');
-  template.value = '飞牛 NAS';
-  template.dispatchEvent(new window.Event('change', { bubbles: true }));
-  await until(() => adapter.value === 'fnos', 'template selects fnOS');
-  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.trim() === name).querySelector('input');
-  assert.equal(input('服务名称').value, '飞牛 NAS');
-  assert.equal(input('服务描述').value, '飞牛私有云 NAS');
+  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.startsWith(name)).querySelector('input');
+  setField(window, input('服务名称'), '客厅 NAS');
+  setField(window, input('内网访问地址'), 'http://10.0.0.22:7777');
+  button(dialog(), '飞牛 NAS').click();
+  await until(() => dialog().querySelector('#fnos-url-hint'), 'fnOS selected');
+  assert.equal(input('服务名称').value, '客厅 NAS');
+  assert.equal(input('内网访问地址').value, 'http://10.0.0.22:7777');
+  assert.equal(dialog().querySelector('[role=tablist]'), null);
+  assert.equal(input('二次验证码').pattern, '[0-9]{6}');
+  assert.equal(input('二次验证码').maxLength, 6);
   assert.match(dialog().textContent, /推荐 https:\/\/IP:5667/);
   input('跳过自签 TLS 证书校验').click();
-  setField(window, input('内网访问地址'), 'http://10.0.0.22:7777');
+  assert.equal(input('内网访问地址').getAttribute('aria-describedby'), 'adapter-tls-warning fnos-url-hint');
   await until(() => dialog().querySelector('#adapter-tls-warning')?.textContent.includes('RSA 登录加密不能防中间人'), 'fnOS MITM warning');
   setField(window, input('管理员账号'), 'admin');
   setField(window, input('登录密码'), 'test-pass');
-  setField(window, input('二次验证码（可选）'), '012345');
+  setField(window, input('二次验证码'), '123');
   button(dialog(), '测试连接').click();
+  assert.ok(!calls.some(call => call.url === '/api/fnos/test'));
+  setField(window, input('二次验证码'), '012345');
+  button(dialog(), '测试连接').click();
+  await until(() => dialog().querySelector('fieldset').disabled, 'test locks the form');
+  assert.ok(button(dialog(), '关闭').disabled && button(dialog(), '取消').disabled);
+  dialog().dispatchEvent(new window.Event('cancel', { cancelable: true }));
+  release();
   await until(() => dialog().textContent.includes('测试连接成功 · nas.local · 1.2.1000'), 'connection test rendered');
   assert.deepEqual(auditURLs(calls), []);
   const payload = JSON.parse(calls.find(call => call.url === '/api/fnos/test').body);
@@ -2236,7 +2328,7 @@ test('fnOS deep link renders NAS details and guards Docker actions in the mobile
   button(panel, '配置').click();
   await until(() => document.querySelector('dialog input[type=password]'), 'configuration open');
   assert.equal(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
-  [...document.querySelectorAll('dialog label')].find(label => label.textContent.trim() === '跳过自签 TLS 证书校验')
+  [...document.querySelectorAll('dialog label')].find(label => label.textContent.startsWith('跳过自签 TLS 证书校验'))
     .querySelector('input').click();
   await until(() => document.querySelector('dialog')?.textContent.includes('已保存凭证不会沿用'), 're-entry note');
   assert.notEqual(document.querySelector('dialog input[autocomplete="new-password"]').placeholder, '已保存，留空沿用');
@@ -2827,35 +2919,44 @@ const rosDashboard = {
 };
 const rosAudit = { id: 'ros-audit-1', time: '2026-12-09T10:00:00Z', service_id: 'edge', service_name: '主路由', action: 'lock', result: '已开启核心锁定' };
 
-test('RouterOS template shows TLS warning, security guide, generated credentials and test access', async t => {
+test('RouterOS tabs show TLS warning, security guide, generated credentials and test access', async t => {
   const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraROS: ({ url }) => {
     assert.equal(url, '/api/ros/test');
     return { data: { ...rosSystem, transport: 'http', access: { known: true, writable: true }, warnings: ['硬件传感器不可用'] } };
   } });
   const dialog = () => document.querySelector('dialog[open]');
-  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.trim() === name)?.querySelector('input');
+  const input = name => [...dialog().querySelectorAll('label')].find(label => label.textContent.startsWith(name))?.querySelector('input');
   let clipboard = '';
   Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async text => { clipboard = text; } } });
   await until(() => document.querySelector('.nav-actions'), 'header ready');
   button(document, '添加服务').click();
-  await until(() => dialog()?.querySelector('select'), 'add service form');
-  const template = dialog().querySelector('select');
-  template.value = 'RouterOS 路由';
-  template.dispatchEvent(new window.Event('change', { bubbles: true }));
-  await until(() => dialog().querySelector('.ros-guide[open]'), 'ROS security guide expanded');
-  assert.equal(dialog().querySelector('option[value="ros"]').textContent, '类型：RouterOS (REST API)');
+  await until(() => dialog()?.querySelector('.service-type-grid'), 'add service form');
+  button(dialog(), 'RouterOS').click();
+  await until(() => dialog().querySelector('[role=tablist]'), 'RouterOS tabs visible');
+  const basic = dialog().querySelector('#service-basic');
+  const script = dialog().querySelector('#service-script');
+  assert.ok(script.hidden && !basic.hidden);
+  assert.equal(button(dialog(), '基本配置').getAttribute('aria-selected'), 'true');
+  setField(window, input('服务名称'), '主路由');
   assert.equal(input('跳过自签 TLS 证书校验').checked, false);
   input('跳过自签 TLS 证书校验').click();
-  template.value = 'RouterOS 路由';
-  template.dispatchEvent(new window.Event('change', { bubbles: true }));
-  assert.equal(input('跳过自签 TLS 证书校验').checked, true);
+  button(dialog(), '需要初始化 RouterOS？前往配置脚本 →').click();
+  await until(() => basic.hidden && !script.hidden, 'guide opened directly');
+  assert.equal(dialog().querySelector('details.ros-guide'), null);
+  assert.equal(button(dialog(), 'RouterOS 配置脚本').getAttribute('aria-selected'), 'true');
   assert.match(dialog().querySelector('.ros-guide > label textarea').value, /landeck-ro policy=read,api,rest-api,test/);
   button(dialog(), '可控运维 (含写权限)').click();
   await until(() => dialog().querySelector('.ros-guide > label textarea').value.includes('landeck-rw policy=read,write,api,rest-api,test'), 'write policy selected');
   button(dialog(), '生成随机强密码').click();
-  await until(() => input('登录密码')?.value.length === 24, 'strong password filled');
+  await until(() => script.querySelector('.ros-guide > [role=status]').textContent.includes('已填入'), 'password fill confirmed');
+  assert.match(script.querySelector('.ros-guide > label textarea').value, /密码已隐藏/);
+  button(dialog(), '返回基本配置').click();
+  await until(() => !basic.hidden && script.hidden, 'back to credentials');
+  assert.equal(input('登录密码').value.length, 24);
   assert.equal(input('RouterOS 用户名').value, 'landeck-rw');
   const password = input('登录密码').value;
+  button(dialog(), 'RouterOS 配置脚本').click();
+  await until(() => !script.hidden, 'reopen guide with write policy preserved');
   button(dialog(), '复制 .rsc 脚本').click();
   await until(() => clipboard.includes('/ip service disable www'), 'script copied');
   assert.match(clipboard, /www-ssl.*address=REPLACE_WITH_LANDECK_IP/);
@@ -2867,6 +2968,8 @@ test('RouterOS template shows TLS warning, security guide, generated credentials
   assert.match(userLine, /:if \(\[:len \[\/user find name=landeck-rw\]\] = 0\) do=\{ \/user add/);
   assert.match(userLine, /else=\{ \/user set \[\/user find name=landeck-rw\] group=landeck-rw/);
   assert.equal(userLine.split('password="' + password + '"').length, 3);
+  button(dialog(), '基本配置').click();
+  await until(() => !basic.hidden, 'return via tab');
   setField(window, input('内网访问地址'), 'https://router.invalid');
   await until(() => input('内网访问地址').value.startsWith('https:'), 'HTTPS entered');
   await until(() => dialog().querySelector('#adapter-tls-warning')?.textContent.includes('跳过 TLS 校验'), 'insecure warning');
@@ -2882,6 +2985,12 @@ test('RouterOS template shows TLS warning, security guide, generated credentials
   assert.deepEqual([payload.adapter_type, payload.auth_mode, payload.username, payload.password, payload.insecure_skip_verify],
     ['ros', 'password', 'landeck-rw', password, true]);
   assert.ok(!('otp' in payload));
+  button(dialog(), 'RouterOS 配置脚本').click();
+  await until(() => !script.hidden, 'open script before switching type');
+  button(dialog(), '普通服务').click();
+  await until(() => !dialog().querySelector('[role=tablist]') && !basic.hidden, 'other types reset to basic');
+  assert.equal(dialog().querySelector('.ros-guide'), null);
+  assert.equal(input('跳过自签 TLS 证书校验').checked, true);
 });
 
 test('RouterOS script preview and clipboard use the validated source and optional certificate', async t => {
@@ -2894,7 +3003,8 @@ test('RouterOS script preview and clipboard use the validated source and optiona
   button(document.querySelector('.ros-panel'), '配置').click();
   await until(() => document.querySelector('.ros-guide'), 'editable security guide loaded');
   const guide = document.querySelector('.ros-guide');
-  guide.open = true;
+  button(document.querySelector('.service-modal'), 'RouterOS 配置脚本').click();
+  await until(() => !guide.closest('[role=tabpanel]').hidden, 'script tab active');
   const [source, certificate] = guide.querySelectorAll('.ros-guide-fields input');
   const preview = () => guide.querySelector(':scope > label textarea').value;
   const copy = button(guide, '复制 .rsc 脚本');
@@ -2947,7 +3057,8 @@ test('RouterOS certificate helper prefills the IP and copies each signing step s
   const guide = document.querySelector('.ros-guide');
   const helper = guide.querySelector('.ros-cert-guide');
   assert.equal(helper.open, false);
-  guide.open = true;
+  button(document.querySelector('.service-modal'), 'RouterOS 配置脚本').click();
+  await until(() => !guide.closest('[role=tabpanel]').hidden, 'script tab active');
   helper.open = true;
   assert.match(helper.textContent, /progress: done/);
   const ip = helper.querySelector('input');
@@ -3040,7 +3151,7 @@ test('RouterOS mobile deep link shows dashboard tabs, lock controls, DHCP, ping 
   assert.deepEqual(auditURLs(calls), []);
   button(panel(), '配置').click();
   await until(() => dialog()?.querySelector('.ros-guide'), 'edit form opens');
-  assert.equal(dialog().querySelector('.ros-guide').open, false);
+  assert.ok(dialog().querySelector('#service-script').hidden);
 });
 
 test('RouterOS cards mirror searchable tables, preserve lock safety, and confirm card actions', async t => {
