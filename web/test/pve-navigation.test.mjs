@@ -299,7 +299,8 @@ test('overview lists services in order, keeps system polling and opens audit fro
   assert.ok(document.documentElement.classList.contains('dark'), 'default is dark even on light systems');
   assert.equal(window.localStorage.getItem('landeck-theme'), null);
   const settings = await openSettings(document);
-  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'settings show the server version');
+  await until(() => button(settings, '版本与更新').querySelector('small').textContent === '当前 v1.2.3', 'settings show the server version');
+  assert.equal(settings.querySelector('footer.settings-version'), null);
   assert.deepEqual(calls.filter(c => c.url === '/api/health').map(c => c.method), ['GET']);
   assert.equal(settings.querySelector('h2').textContent, '设置');
   assert.deepEqual([...settings.querySelectorAll('.settings-ios-row')].map(row => row.getAttribute('aria-label')),
@@ -363,7 +364,6 @@ test('desktop settings use one accessible dialog and fetch audit only on its tab
   const { document, window, calls } = fixture(t);
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
   const settings = await openSettings(document);
-  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
   const nav = settings.querySelector('[role=tablist]');
   assert.equal(nav.getAttribute('aria-label'), '设置分类');
   assert.equal(nav.getAttribute('aria-orientation'), 'vertical');
@@ -374,13 +374,14 @@ test('desktop settings use one accessible dialog and fetch audit only on its tab
     await until(() => tab.getAttribute('aria-selected') === 'true', label + ' selected');
     assert.equal(document.querySelector('dialog[open]'), settings, 'dialog is not remounted');
     assert.equal(document.querySelectorAll('dialog').length, 1);
-    assert.equal(settings.querySelector('footer').textContent, 'LanDeck v1.2.3');
+    assert.equal(settings.querySelector('footer.settings-version'), null);
     assert.equal(settings.querySelectorAll('[role=tab][aria-selected=true]').length, 1);
     assert.equal(settings.querySelectorAll('[role=tab][tabindex="0"]').length, 1);
     const panel = document.getElementById(tab.getAttribute('aria-controls'));
     assert.equal(panel.getAttribute('role'), 'tabpanel');
     assert.equal(panel.getAttribute('aria-labelledby'), tab.id);
     assert.equal(panel.hidden, false);
+    if (label === '版本与更新') await until(() => panel.textContent.includes('当前版本 v1.2.3'), 'current version loaded');
     assert.equal(settings.querySelectorAll('[role=tabpanel]:not([hidden])').length, 1);
     visitedAudit ||= label === '操作日志';
     assert.deepEqual(auditURLs(calls), visitedAudit ? ['/api/audit'] : []);
@@ -417,7 +418,7 @@ test('mobile settings drill into groups, refresh audit on entry and show update 
     health: { status: 'ok', version: '1.2.3', hot_updated: true },
     extraUpdate: () => ({ data: { ...availableUpdate, hot_updated: true } }) });
   const settings = await openSettings(document);
-  await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'version loaded');
+  await until(() => button(settings, '版本与更新').querySelector('small').textContent === '当前 v1.2.3 · 热更新', 'version loaded');
   assert.equal(settings.querySelector('.settings-nav, [role=tablist], .settings-pane, .settings-back'), null);
   assert.deepEqual([...settings.querySelectorAll('.settings-ios-group')].map(group =>
     [...group.querySelectorAll('button')].map(row => row.getAttribute('aria-label'))),
@@ -444,8 +445,8 @@ test('mobile settings drill into groups, refresh audit on entry and show update 
   const update = button(settings, '版本与更新');
   assert.ok(update.querySelector('.dot'));
   assert.equal(update.querySelector('small').textContent, '发现新版本 v1.2.4 · 热更新');
-  button(settings, 'LanDeck v1.2.3').click();
-  await until(() => settings.querySelector('.settings-update'), 'version footer reopens update');
+  update.click();
+  await until(() => settings.querySelector('.settings-update'), 'update row reopens update');
   await backToSettings(settings);
   window.innerWidth = 768;
   window.dispatchEvent(new window.Event('resize'));
@@ -514,7 +515,7 @@ for (const auditFailure of ['', '审计暂不可用']) {
   });
 }
 
-test('Ctrl/Cmd+K opens unified settings directly on audit with the version footer', async t => {
+test('Ctrl/Cmd+K opens unified settings directly on audit', async t => {
   const { document, window, calls } = fixture(t);
   await until(() => document.querySelectorAll('.service-card').length === 2, 'services loaded');
   for (const [index, modifier] of ['ctrlKey', 'metaKey'].entries()) {
@@ -530,7 +531,7 @@ test('Ctrl/Cmd+K opens unified settings directly on audit with the version foote
     assert.equal(document.querySelectorAll('dialog').length, 1);
     assert.equal(document.querySelector('.palette'), null);
     assert.equal(calls.filter(call => call.url === '/api/audit').length, index + 1);
-    await until(() => settings.querySelector('footer')?.textContent === 'LanDeck v1.2.3', 'direct entry version loaded');
+    assert.equal(settings.querySelector('footer.settings-version'), null);
     button(settings, '关闭').click();
     await until(() => !document.querySelector('dialog'), 'settings closed');
   }
@@ -1012,16 +1013,10 @@ async function fireUpdateTimer(deadlines, ms) {
   await delay(10);
 }
 
-async function openUpdate(document, entry = 'tab') {
+async function openUpdate(document) {
   const settings = await openSettings(document);
   const tab = button(settings, '版本与更新');
-  if (entry === 'footer') {
-    await until(() => settings.querySelector('.settings-version button'), 'version button loaded');
-    settings.querySelector('.settings-version button').click();
-    assert.equal(document.activeElement, tab);
-  } else {
-    tab.click();
-  }
+  tab.click();
   await until(() => settings.querySelector('[role=tabpanel]:not([hidden]) .settings-update'), 'update panel shown');
   assert.equal(tab.getAttribute('aria-selected'), 'true');
   assert.equal(settings.querySelector('.theme-switch, .service-order'), null);
@@ -1035,7 +1030,7 @@ test('settings check updates on demand and show the up-to-date state', async t =
     return { data: { ...availableUpdate, latest_version: '1.2.3', has_update: false } };
   } });
   t.after(resolve);
-  const settings = await openUpdate(document, 'footer');
+  const settings = await openUpdate(document);
   await until(() => settings.textContent.includes('当前版本 v1.2.3'), 'current version loaded');
   assert.equal(calls.filter(call => call.url.startsWith('/api/update/')).length, 0);
   button(settings, '检查更新').click();
@@ -1044,7 +1039,7 @@ test('settings check updates on demand and show the up-to-date state', async t =
   resolve();
   await until(() => settings.textContent.includes('当前已是最新版本'), 'up-to-date feedback');
   assert.equal(button(settings, '检查更新').disabled, false);
-  assert.equal(settings.querySelector('.settings-version').textContent, 'LanDeck v1.2.3');
+  assert.equal(settings.querySelector('.settings-update p').textContent, '当前版本 v1.2.3');
   assert.ok(![...settings.querySelectorAll('button')].some(btn => /立即更新|恢复镜像版本/.test(btn.textContent)));
   assert.deepEqual(calls.filter(call => call.url.startsWith('/api/update/')).map(call => call.method), ['GET']);
 });
@@ -1110,7 +1105,6 @@ test('settings confirm updates, block dismissal and poll through old version and
     for (const tab of settings.querySelectorAll('[role=tab]')) { assert.ok(tab.disabled); tab.click(); }
     button(settings, '操作日志').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     assert.equal(button(settings, '版本与更新').getAttribute('aria-selected'), 'true');
-    assert.ok(button(settings, 'LanDeck v1.2.3').disabled);
     assert.equal(settings.querySelector('.service-order'), null);
     const event = new window.Event('cancel', { cancelable: true });
     settings.dispatchEvent(event);
@@ -1158,9 +1152,9 @@ test('settings show hot-update image identity and confirm rollback until the ima
     },
   });
   const settings = await openSettings(document);
-  await until(() => settings.querySelector('.settings-version button'), 'mobile version loaded');
-  assert.equal(button(settings, '版本与更新').querySelector('small').textContent, '当前 v1.2.4 · 热更新');
-  button(settings, 'LanDeck v1.2.4').click();
+  const update = button(settings, '版本与更新');
+  await until(() => update.querySelector('small').textContent === '当前 v1.2.4 · 热更新', 'mobile version loaded');
+  update.click();
   await until(() => settings.textContent.includes('热更新（镜像 v1.2.3）'), 'image version displayed');
   button(settings, '恢复镜像版本').click();
   await until(() => settings.querySelector('[aria-label="确认恢复镜像版本"]'), 'rollback confirmation');
@@ -3995,7 +3989,6 @@ for (const importFailure of ['', '导入暂不可用']) {
     await until(() => settings.querySelector('.backup-preview'), 'backup preview loaded');
     const assertProtected = () => {
       assert.ok(button(settings, '关闭').disabled);
-      assert.ok(button(settings, 'LanDeck v1.2.3').disabled);
       assert.ok(button(settings, settings.querySelector('.success') ? '完成' : '取消').disabled);
       for (const tab of settings.querySelectorAll('[role=tab]')) {
         assert.ok(tab.disabled);

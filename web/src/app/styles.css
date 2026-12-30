@@ -832,7 +832,7 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 }
 
 .settings-modal { width: min(860px, 94vw); max-height: min(720px, 88dvh); }
-.settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto;
+.settings-shell { display: grid; grid-template-columns: 184px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
   flex: 1 1 auto; min-height: 460px; overflow: hidden; }
 .settings-nav { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 14px 12px;
   overflow-y: auto; background: var(--surface-2); border-right: 1px solid var(--border); }
@@ -842,7 +842,7 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 .settings-nav button[aria-selected=true] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
 .settings-nav button:focus-visible, .settings-pane:focus-visible { outline-offset: -2px; }
 .settings-nav svg { flex: none; }
-.settings-pane { grid-column: 2; grid-row: 1 / span 2; min-width: 0; min-height: 0; overflow-y: auto;
+.settings-pane { grid-column: 2; min-width: 0; min-height: 0; overflow-y: auto;
   overscroll-behavior-y: contain; overflow-wrap: anywhere; }
 .settings-pane .modal-body { overflow: visible; }
 .settings-update { display: grid; gap: 10px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 12px; }
@@ -852,10 +852,6 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 .settings-update-actions .btn { min-height: 44px; }
 .settings-update-notes { max-height: 260px; overflow-y: auto; white-space: pre-wrap; color: var(--text-2); }
 .settings-update .status-note p { margin-bottom: 8px; }
-.settings-version { grid-area: 2 / 1; padding: 16px 12px; background: var(--surface-2); border-right: 1px solid var(--border);
-  color: var(--text-3); font-size: 11px; text-align: center; }
-.settings-version button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; }
-.settings-version button:hover:not(:disabled) { color: var(--text-2); }
 @media (min-width: 768px) and (max-height: 600px) {
   .settings-shell { min-height: 0; }
 }
@@ -876,12 +872,10 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   .settings-ios-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 9px;
     color: var(--accent-ink); background: var(--accent-soft); }
   .settings-ios-icon.audit { color: var(--amber-ink); background: var(--amber-soft); }
-  .settings-ios-icon.backup, .settings-ios-icon.update { color: var(--green-ink); background: var(--green-soft); }
+  .settings-ios-icon.update { color: var(--green-ink); background: var(--green-soft); }
   .settings-ios-label { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
   .settings-ios-label small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-weight: 400; color: var(--text-2); }
   .settings-pane { flex: 1 1 auto; padding-bottom: env(safe-area-inset-bottom); }
-  .settings-version { flex: none; padding: 6px 0 0; border-right: 0; font-size: 12px; }
-  .settings-version button { min-height: 44px; }
   .settings-modal .theme-switch button, .settings-modal .service-order button { min-height: 44px; }
   .settings-modal .service-order button { width: 44px; height: 44px; }
 }

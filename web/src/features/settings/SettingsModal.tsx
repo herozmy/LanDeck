@@ -249,12 +249,6 @@ export function SettingsModal({ version, imageVersion, hotUpdated = false, dark,
         </div> : tab.id === 'notify' ? <TelegramNotifyPanel />
           : <ConfigBackupPanel close={dismiss} onImported={onImported} blocked={blocked} onBusyChange={setBackupBusy} />)}
       </section>)}
-      {version && (!mobile || showList) && <footer className="settings-version">
-        <button type="button" disabled={busy} onClick={() => {
-          changeTab('update');
-          document.getElementById(id + '-tab-update')?.focus();
-        }}>LanDeck v{version.replace(/^v/, '')}{!mobile && isHotUpdated && ' · 热更新'}</button>
-      </footer>}
     </div>
   </Modal>;
 }
