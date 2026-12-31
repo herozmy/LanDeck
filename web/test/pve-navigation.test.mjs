@@ -905,6 +905,123 @@ test('ordinary services keep the module picker without adding a mobile dock', as
   assert.ok(button(document, '从 PC 端复制一份'));
 });
 
+test('service sorting updates desktop tabs, mobile dock and more groups by first adapter occurrence', async t => {
+  const { document, window } = fixture(t, '#/', {
+    initialServices: [nasService, { ...testServices[1], adapter_type: 'none' }, routerService, testServices[0],
+      { ...routerService, id: 'edge-2', name: '备用路由' }, linuxService],
+    initialPins: [],
+  });
+  const labels = selector => [...document.querySelectorAll(selector)].map(node => node.textContent);
+  await until(() => document.querySelector('.app-header .nav-group'), 'desktop navigation ready');
+  const settings = await openSorting(document);
+  button(settings, '移动 机房主机').click();
+  await until(() => button(settings, '移动 机房主机').getAttribute('aria-pressed') === 'true', 'Linux selected');
+  button(settings, '移动 机柜飞牛').click();
+  await until(() => settings.querySelector('.service-order li')?.dataset.serviceId === linuxService.id, 'Linux moved first');
+  button(settings, '关闭').click();
+  await until(() => !settings.isConnected, 'settings closed');
+  assert.deepEqual(labels('.app-header .nav-group > button'), ['Linux', '飞牛 NAS', 'RouterOS', 'PVE']);
+
+  window.innerWidth = 390;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => document.querySelector('.mobile-dock'), 'mobile dock ready');
+  assert.deepEqual(labels('.mobile-dock .nav-group > button'), ['Linux', '飞牛 NAS']);
+  button(document.querySelector('.mobile-dock'), '更多').click();
+  await until(() => document.querySelector('.dock-sheet-group'), 'more devices sheet opens');
+  assert.deepEqual(labels('.dock-sheet-group h2'), ['RouterOS 2 台', 'PVE 1 台']);
+  assert.deepEqual(labels('.dock-sheet-name'), ['主路由', '备用路由', '第一台']);
+});
+
+test('mobile dock shows all three device types directly even with multiple instances', async t => {
+  const { document } = fixture(t, '#/', {
+    viewportWidth: 390, initialServices: [...testServices, nasService, routerService],
+  });
+  await until(() => document.querySelector('.mobile-dock'), 'dock ready');
+  const dock = document.querySelector('.mobile-dock');
+  assert.deepEqual([...dock.children].map(slot => slot.textContent), ['总览', 'PVE', '飞牛 NAS', 'RouterOS']);
+  assert.equal(dock.querySelector('[aria-haspopup=dialog], .dock-badge'), null);
+});
+
+test('mobile dock groups extra types in a sheet and opens a Linux instance in one step', async t => {
+  const { document, window } = fixture(t, '#/', {
+    viewportWidth: 390, extraLinux: () => ({ data: linuxDashboard() }), extraROS: () => ({ data: rosDashboard }),
+    initialServices: [...testServices, nasService, routerService, { ...linuxService, probe_type: 'none' },
+      { ...linuxService, id: 'linux-2', name: '备份主机', probe: { status: 'online' } },
+      { ...linuxService, id: 'linux-3', name: '开发主机', probe: { status: 'offline' } }],
+  });
+  await until(() => document.querySelector('.mobile-dock'), 'dock ready');
+  const dock = document.querySelector('.mobile-dock');
+  const more = button(dock, '更多');
+  assert.equal(dock.children.length, 4);
+  assert.deepEqual([...dock.children].slice(0, 3).map(slot => slot.textContent), ['总览', 'PVE', '飞牛 NAS']);
+  assert.equal(dock.lastElementChild, more);
+  assert.ok(more.matches('[aria-haspopup=dialog][aria-expanded=false]:not([aria-current])'));
+  assert.ok(more.querySelector('svg'));
+  assert.equal(more.querySelector('.dock-badge').textContent, '2');
+
+  await openNavigation(document, 'PVE');
+  more.click();
+  const sheet = () => document.querySelector('.action-sheet[role=dialog][aria-label="更多设备"]');
+  await until(sheet, 'more devices sheet opens');
+  assert.equal(dock.querySelector('.nav-popover'), null);
+  assert.equal(more.getAttribute('aria-expanded'), 'true');
+  const groups = [...sheet().querySelectorAll('.dock-sheet-group')];
+  assert.deepEqual(groups.map(group => group.querySelector('h2').textContent), ['RouterOS 1 台', 'Linux 3 台']);
+  assert.deepEqual(groups.map(group => [...group.querySelectorAll('button')].map(btn => btn.textContent)),
+    [['主路由待探活'], ['机房主机未探活', '备份主机', '开发主机离线']]);
+  assert.equal(sheet().querySelectorAll('button .dot').length, 4);
+  assert.ok(button(sheet(), '开发主机').querySelector('.offline .dot'));
+  assert.equal(document.activeElement, button(sheet(), '主路由'));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true }));
+  assert.equal(document.activeElement, button(sheet(), '取消'));
+  button(sheet(), '备份主机').click();
+  await until(() => window.location.hash === '#/linux/linux-2' && document.querySelector('.linux-panel') && !sheet(),
+    'selected Linux host opens directly');
+  assert.equal(dock.querySelector('[aria-current=page]'), more);
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  assert.match(more.textContent, /^Linux/);
+  more.click();
+  await until(sheet, 'reopen from active type');
+  assert.ok(button(sheet(), '备份主机').matches('[aria-current=page]'));
+  assert.equal(sheet().querySelectorAll('button svg').length, 1);
+  assert.ok(button(sheet(), '备份主机').querySelector('svg'));
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+  await until(() => !sheet(), 'Escape dismisses the dock sheet');
+  more.click();
+  await until(sheet, 'reopen to switch device types');
+  button(sheet(), '主路由').click();
+  await until(() => window.location.hash === '#/ros/edge' && !sheet() && more.textContent.startsWith('RouterOS'),
+    'a pending probe does not block RouterOS navigation');
+  assert.equal(dock.querySelector('[aria-current=page]'), more);
+});
+
+test('dock sheet closes on instance and breakpoint changes and desktop keeps every adapter', async t => {
+  const { document, window } = fixture(t, '#/linux/linux-1', {
+    viewportWidth: 390, extraLinux: () => ({ data: linuxDashboard() }),
+    initialServices: [testServices[0], nasService, routerService, linuxService, { ...linuxService, id: 'linux-2', name: '备份主机' }],
+  });
+  const sheet = () => document.querySelector('.action-sheet');
+  await until(() => document.querySelector('.linux-panel'), 'Linux ready');
+  button(document.querySelector('.mobile-dock'), 'Linux').click();
+  await until(sheet, 'open sheet before changing instance');
+  window.location.hash = '#/linux/linux-2';
+  await until(() => !sheet() && document.querySelector('.page-h')?.textContent.includes('备份主机'), 'instance change closes sheet');
+  button(document.querySelector('.mobile-dock'), 'Linux').click();
+  await until(sheet, 'open sheet before resizing');
+  window.innerWidth = 1440;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => document.querySelector('.app-header .nav-tabs') && !sheet(), 'desktop navigation restored');
+  const nav = document.querySelector('.app-header .nav-tabs');
+  assert.deepEqual([...nav.children].map(slot => slot.textContent), ['总览', 'PVE', '飞牛 NAS', 'RouterOS', 'Linux']);
+  assert.equal(document.querySelector('.mobile-dock, .dock-badge, .nav-tabs [aria-haspopup=dialog]'), null);
+  assert.equal(button(nav, 'Linux').getAttribute('aria-current'), 'page');
+  assert.ok(button(await openNavigation(document, 'Linux'), '备份主机').matches('[aria-current=page]'));
+  window.innerWidth = 390;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => document.querySelector('.mobile-dock [aria-haspopup=dialog][aria-expanded=false]'), 'mobile dock starts closed');
+  assert.equal(document.querySelector('.nav-popover, .action-sheet'), null);
+});
+
 test('mobile dock switches instances, collapses on downward scroll and expands on return or navigation', async t => {
   const { document, window } = fixture(t, '#/pve/pve-1', { viewportWidth: 320 });
   await until(() => document.querySelector('.mobile-dock') && document.querySelector('tbody tr'), 'dock ready');

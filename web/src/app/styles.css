@@ -967,7 +967,7 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
     backdrop-filter: blur(24px) saturate(135%); box-shadow: var(--modal-shadow); }
   .mobile-dock { width: max-content; transform-origin: bottom center; }
   .mobile-dock.collapsed { transform: translateX(-50%) scale(.72); opacity: 0; pointer-events: none; }
-  .mobile-dock > * { width: 80px; min-width: 0; }
+  .mobile-dock > * { width: 76px; min-width: 0; }
   .mobile-dock .nav-group { position: static; }
   .mobile-dock > button, .mobile-dock .nav-group > button { flex-direction: column; min-height: 52px; padding: 4px 0;
     gap: 3px; font-size: 11px; line-height: 1.25; }
@@ -977,6 +977,16 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   .mobile-dock .nav-popover { top: auto; bottom: calc(100% + 10px); width: min(320px, 100vw - 24px);
     max-height: calc(100dvh - 164px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   .nav-popover button { min-height: 44px; font-size: 14px; }
+  .dock-more { position: relative; }
+  .dock-badge { position: absolute; top: 3px; right: 9px; display: grid; place-items: center; min-width: 15px; height: 15px;
+    padding-inline: 3px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 700; }
+  .dock-sheet-group { display: grid; gap: 8px; min-width: 0; }
+  .dock-sheet-group h2 { display: flex; align-items: center; gap: 6px; margin: 6px 2px 0; color: var(--text-2); font-size: 13px; font-weight: 600; }
+  .dock-sheet-group h2 span, .dock-sheet-group small { color: var(--text-3); font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .dock-sheet-group .sheet-btn { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px;
+    text-align: left; font-size: 14px; font-weight: 600; }
+  .dock-sheet-group .sheet-btn:is([aria-current=page], :active) { background: var(--accent-soft); color: var(--accent-ink); }
+  .dock-sheet-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .dock-handle { display: grid; place-items: center; min-height: 44px; padding-inline: 6px; }
   .dock-handle span { min-width: 62px; border-radius: inherit; padding: 5px 14px; font-size: 12px; font-weight: 600; }
   body:has(.sheet-backdrop, .palette-backdrop, dialog[open]) :is(.mobile-dock, .dock-handle) { display: none; }

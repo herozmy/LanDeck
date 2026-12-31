@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { serviceStatus, type Service } from '../shared/api';
 import { Icon } from '../shared/Icon';
+import { ActionSheet } from '../shared/ui';
 
 const tabs = ['pve', 'fnos', 'ros', 'linux'] as const;
+const tabSet = new Set<string>(tabs);
 type Adapter = typeof tabs[number];
 const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
 
@@ -12,20 +14,36 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
   search: () => void; settings: () => void; settingsRef: Ref<HTMLButtonElement>;
 }) {
   const [menu, setMenu] = useState<Adapter>();
+  const [moreOpen, setMoreOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const groups = tabs.map(type => ({ type, items: services.filter(item => item.adapter_type === type) }))
-    .filter(group => group.items.length);
+  const groups: { type: Adapter; items: Service[] }[] = [];
+  for (const item of services) {
+    if (!tabSet.has(item.adapter_type)) continue;
+    const type = item.adapter_type as Adapter;
+    let group = groups.find(g => g.type === type);
+    if (!group) {
+      group = { type, items: [] };
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
   const dock = mobile && groups.length > 0;
-  const menuOpen = groups.some(group => group.type === menu && group.items.length > 1);
+  const hasMore = dock && groups.length > 3;
+  const primary = hasMore ? groups.slice(0, 2) : groups;
+  const overflow = hasMore ? groups.slice(2) : [];
+  const moreActive = overflow.some(group => group.type === view);
+  const moreLabel = moreActive ? names[view] : '更多';
+  const menuOpen = primary.some(group => group.type === menu && group.items.length > 1);
   const nav = useRef<HTMLElement>(null);
   const menuID = useId();
   const scrollStart = useRef(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMenu(undefined);
+    setMoreOpen(false);
     setCollapsed(false);
-  }, [mobile, view, activeID, dock]);
+  }, [mobile, view, activeID, dock, hasMore]);
   useEffect(() => {
-    if (!dock || menuOpen) return;
+    if (!dock || menuOpen || moreOpen) return;
     let previous = Math.max(0, window.scrollY);
     scrollStart.current = previous;
     function scroll() {
@@ -37,7 +55,7 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
     }
     window.addEventListener('scroll', scroll, { passive: true });
     return () => window.removeEventListener('scroll', scroll);
-  }, [dock, menuOpen, view, activeID]);
+  }, [dock, menuOpen, moreOpen, view, activeID]);
   useEffect(() => {
     if (!menuOpen) { setMenu(undefined); return; }
     setCollapsed(false);
@@ -69,7 +87,7 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
     <button aria-current={view === 'services' ? 'page' : undefined} onClick={() => select(browse)}>
       {mobile && <Icon name="layout" size={20} />}总览
     </button>
-    {groups.map(({ type, items }) => {
+    {primary.map(({ type, items }) => {
       const multiple = items.length > 1;
       const expanded = multiple && menu === type;
       return <div key={type} className="nav-group">
@@ -90,6 +108,13 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
         </div>}
       </div>;
     })}
+    {hasMore && <button type="button" className="dock-more" disabled={!loaded} aria-label={moreLabel}
+      aria-description={`更多设备，共 ${overflow.length} 类`}
+      aria-current={moreActive ? 'page' : undefined} aria-haspopup="dialog" aria-expanded={moreOpen}
+      onClick={() => { setMenu(undefined); setMoreOpen(true); }}>
+      <Icon name="menu" size={20} />{moreLabel}
+      <span className="dock-badge" aria-hidden="true">{overflow.length}</span>
+    </button>}
   </nav>;
   const connection = error ? '服务列表刷新失败' : loaded ? '已连接' : '正在连接';
   return <>
@@ -110,6 +135,23 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
       </div>
     </header>
     {dock && navigation}
+    {hasMore && moreOpen && <ActionSheet title="更多设备" close={() => setMoreOpen(false)}>
+      {overflow.map(({ type, items }) => <section key={type} className="dock-sheet-group">
+        <h2><Icon name={type} size={16} />{names[type]} <span>{items.length} 台</span></h2>
+        {items.map(service => {
+          const status = serviceStatus(service);
+          const active = service.id === activeID;
+          return <button key={service.id} type="button" className={'sheet-btn ' + status.className}
+            aria-label={service.name} aria-description={status.label} aria-current={active ? 'page' : undefined}
+            onClick={() => { setMoreOpen(false); open(service); }}>
+            <span className="dot" />
+            <span className="dock-sheet-name">{service.name}</span>
+            {status.label !== '在线' && <small>{service.probe_type === 'none' ? '未探活' : status.label}</small>}
+            {active && <Icon name="check" size={16} />}
+          </button>;
+        })}
+      </section>)}
+    </ActionSheet>}
     {dock && collapsed && <button type="button" className="dock-handle" aria-label="展开导航栏"
       onClick={() => { scrollStart.current = window.scrollY; setCollapsed(false); }}>
       <span>{names[view]}</span>
