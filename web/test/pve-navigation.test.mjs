@@ -5420,11 +5420,11 @@ const dnsBackup = { ...dnsService, id: 'dns-2', name: '备用解析', url: 'http
 function dnsMock() {
   const aliases = { '10.10.10.10': 'ROS' };
   const log = { query_time: 1798712840593, client_ip: '10.10.10.10', query_name: 'av1.xdrig.com', query_type: 'A', query_class: 'IN',
-    domain_set: 'cache_main', response_code: 'NOERROR', duration_ms: 0.49, cache: true, answers: [{ data: '28.0.3.119' }] };
+    domain_set: 'cache_main', response_code: 'NOERROR', duration_ms: 0.4876, cache: true, answers: [{ data: '28.0.3.119' }] };
   const data = {
     status: { version: 'FJMOS', dns_listen: '[::]:53', api_listen: '0.0.0.0:9099', stats: { total: 2872533, cache_hits: 2855285, domestic: 1651674 },
       upstream_stats: [{ group: 'domestic', tag: '阿里UDP', protocol: 'udp', addr: '223.5.5.5', state: 'suspended', unhealthy: true,
-        recent_errors: [{ time: 1798234810, error: '等待回应超时' }], latency_p50_ms: 50, latency_p90_ms: 75, latency_p99_ms: 300 }] },
+        recent_errors: [{ time: 1798234810, error: '等待回应超时' }], latency_p50_ms: 50.004, latency_p90_ms: 75.103, latency_p99_ms: 300.456 }] },
     overview: { total_queries: 2872533, average_duration_ms: 0.49, client_count: 1, cache_entries: 24991, cache_bytes: 7938772,
       budget_bytes: 80530636, healthy_upstreams: 0, unhealthy_upstreams: 1, capturing: true },
     querylog_stats: { live_domain_count: 3399, capacity: 100000 }, querylog_status: { dropped_blocks: 0, capturing: true },
@@ -5459,6 +5459,13 @@ function dnsMock() {
 function dnsSelect(window, field, value) {
   field.value = value;
   field.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+
+function loadDNSStyles(document) {
+  const href = document.querySelector('link[rel=stylesheet]').getAttribute('href');
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('.' + href, dist), 'utf8');
+  document.head.append(style);
 }
 
 test('LocalDNS setup submits only the base URL and TLS setting for a test and saves without credentials', async t => {
@@ -5502,34 +5509,67 @@ test('LocalDNS navigation, filters, pages, refresh and ranks use the selected se
   assert.match(document.querySelector('.page-sub').textContent, /FJMOS.*53.*9099/);
   assert.match(document.querySelector('.dns-health').textContent, /1,651,674.*阿里UDP.*等待回应超时/);
   assert.match(document.querySelector('.dns-table').textContent, /ROS.*10.10.10.10.*av1.xdrig.com.*28.0.3.119.*cache_main.*NOERROR.*0.49 ms/);
+  loadDNSStyles(document);
+  const style = selector => window.getComputedStyle(document.querySelector(selector));
+  assert.equal(style('.dns-table').overflow, 'auto');
+  assert.equal(style('.dns-table').overscrollBehavior, 'contain');
+  assert.equal(style('.dns-table thead th').position, 'sticky');
+  assert.equal(style('.dns-table thead th').top, '0px');
+  assert.equal(style('.dns-table td.mono').whiteSpace, 'normal');
+  assert.equal(style('.dns-table td.mono').overflowWrap, 'anywhere');
+  assert.equal(style('.dns-table td.dns-nowrap').whiteSpace, 'nowrap');
+  assert.equal(document.querySelector('.dns-table td:nth-child(4).mono').textContent, '28.0.3.119');
+  assert.deepEqual([...document.querySelectorAll('.dns-table td.dns-nowrap')].map(td => td.cellIndex), [0, 5, 6]);
+  assert.match(document.querySelector('.dns-upstream').textContent, /50 \/ 75\.1 \/ 300\.46 ms/);
   const form = document.querySelector('.dns-filters');
-  setField(window, form.querySelector('[aria-label=关键词]'), 'av1.xdrig.com');
-  form.querySelector('[type=checkbox]').click();
-  dnsSelect(window, form.querySelector('[aria-label=记录类型]'), 'A');
-  dnsSelect(window, form.querySelector('[aria-label=分流集]'), 'cache_main');
-  dnsSelect(window, form.querySelector('[aria-label=响应码]'), 'NOERROR');
-  setField(window, form.querySelector('[aria-label=客户端过滤]'), '10.10.10.');
+  assert.equal(form.querySelector('.dns-filter-toggle'), null);
+  const entries = () => reads('querylog/entries');
+  const query = () => Object.fromEntries(new URL(entries().at(-1).url, window.location.href).searchParams);
+  const filters = { page: '1', limit: '50', q: 'av1.xdrig.com' };
+  setField(window, form.querySelector('[aria-label=关键词]'), filters.q);
+  assert.equal(entries().length, 1);
+  for (const [key, label, value] of [['exact', '精确匹配', 'true'], ['query_type', '记录类型', 'A'],
+    ['domain_set', '分流集', 'cache_main'], ['response_code', '响应码', 'NOERROR']]) {
+    const before = entries().length;
+    const table = document.querySelector('.dns-table');
+    table.scrollTop = 100;
+    if (key === 'exact') form.querySelector('[type=checkbox]').click();
+    else dnsSelect(window, form.querySelector('[aria-label=' + label + ']'), value);
+    await until(() => entries().length === before + 1 && document.querySelector('.dns-table tbody tr'), 'immediate ' + key);
+    assert.equal(table.scrollTop, 0);
+    filters[key] = value;
+    assert.deepEqual(query(), filters);
+  }
+  filters.client_contains = '10.10.10.';
+  setField(window, form.querySelector('[aria-label=客户端过滤]'), filters.client_contains);
+  assert.equal(entries().length, 5);
   button(form, '筛选').click();
-  await until(() => reads('querylog/entries').length === 2 && document.querySelector('.dns-table tbody tr'), 'filtered records');
-  const query = () => Object.fromEntries(new URL(reads('querylog/entries').at(-1).url, window.location.href).searchParams);
-  const filters = { page: '1', limit: '50', q: 'av1.xdrig.com', exact: 'true', query_type: 'A', domain_set: 'cache_main', response_code: 'NOERROR', client_contains: '10.10.10.' };
+  await until(() => entries().length === 6 && document.querySelector('.dns-table tbody tr'), 'filtered records');
   assert.deepEqual(query(), filters);
+  const table = document.querySelector('.dns-table');
+  table.scrollTop = 180;
   button(document, '下一页').click();
   await until(() => document.querySelector('.dns-table')?.textContent.includes('second.example'), 'second page');
+  assert.equal(table.scrollTop, 0);
   assert.deepEqual(query(), { ...filters, page: '2' });
   button(document.querySelector('.topbar'), '刷新').click();
-  await until(() => reads('querylog/entries').length === 4, 'manual refresh');
+  await until(() => entries().length === 8, 'manual refresh');
   button(document, '重置').click();
-  await until(() => reads('querylog/entries').length === 5, 'reset filters');
+  await until(() => entries().length === 9, 'reset filters');
   assert.deepEqual(query(), { page: '1', limit: '50' });
   button(document, '排行统计').click();
   await until(() => document.querySelector('.dns-rank'), 'client rank');
+  assert.equal(style('.dns-rank-scroll').overflow, 'auto');
   assert.match(document.querySelector('.dns-rank').textContent, /ROS.*10.10.10.10.*100,000/);
   for (const [key, label, expected] of [['domain', '高频域名', 'av1.xdrig.com'], ['domain_set', '分流集', 'cache_main'], ['slowest', '最慢查询', '28.0.3.119']]) {
+    const rank = document.querySelector('.dns-rank-scroll');
+    rank.scrollTop = 80;
     button(document, label).click();
+    assert.equal(rank.scrollTop, 0);
     await until(() => document.querySelector('section[aria-label=排行统计]')?.textContent.includes(expected), 'rank ' + key);
     assert.equal(reads('querylog/rank/' + key + '?limit=50').length, 1);
   }
+  const rankReads = reads('querylog/rank/').length;
   const dashboardReads = reads('dashboard').length;
   Object.defineProperty(document, 'hidden', { configurable: true, value: true });
   for (const { ms, callback } of intervals.values()) if (ms === 15000) await callback();
@@ -5538,11 +5578,110 @@ test('LocalDNS navigation, filters, pages, refresh and ranks use the selected se
   hold = new Promise(resolve => { release = resolve; });
   document.dispatchEvent(new window.Event('visibilitychange'));
   await until(() => reads('dashboard').length > dashboardReads, 'resume dashboard');
+  assert.equal(reads('querylog/rank/').length, rankReads);
   button(await openNavigation(document, 'LocalDNS'), '备用解析').click();
   await until(() => window.location.hash === '#/localdns/dns-2' && document.querySelector('.dns-table')?.textContent.includes('backup.example'), 'switch server');
   assert.ok(reads('dashboard').at(-1).signal.aborted);
   release();
   assert.ok(!calls.some(c => c.url.startsWith('/api/services/dns-1/pve/')));
+});
+
+test('LocalDNS mobile filters count applied options and reset scrolling on submit, paging and rank changes', async t => {
+  const { document, window, calls } = fixture(t, '#/localdns/dns-1', { viewportWidth: 390, initialServices: [dnsService], extraLocalDNS: dnsMock() });
+  const scroll = () => document.querySelector('.dns-mobile-scroll');
+  const entries = () => calls.filter(c => c.url.includes('/querylog/entries?'));
+  const query = () => new URL(entries().at(-1).url, window.location.href).searchParams;
+  await until(() => scroll()?.querySelector('.vm-card'), 'mobile records');
+  loadDNSStyles(document);
+  const box = window.getComputedStyle(scroll());
+  assert.equal(box.borderTopWidth, '1px');
+  assert.equal(box.padding, '10px');
+  assert.equal(box.overflowY, 'auto');
+  assert.equal(box.overscrollBehavior, 'contain');
+  assert.notEqual(box.maxHeight, 'none');
+  const form = document.querySelector('.dns-filters');
+  const toggle = button(form, '高级筛选');
+  const badge = () => toggle.querySelector('.dns-filter-count')?.textContent;
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(form.querySelector('select, [type=checkbox], [aria-label=客户端过滤], [type=submit]'), null);
+  assert.equal(badge(), undefined);
+  assert.equal(scroll().nextElementSibling, document.querySelector('.dns-pager'));
+  assert.equal(scroll().querySelector('.vm-card-right').textContent, '0.49 ms');
+  setField(window, form.querySelector('[aria-label=关键词]'), 'av1');
+  form.requestSubmit();
+  await until(() => entries().length === 2 && scroll(), 'collapsed keyword submission');
+  assert.equal(query().get('q'), 'av1');
+  assert.equal(badge(), undefined);
+  toggle.click();
+  await until(() => toggle.getAttribute('aria-expanded') === 'true', 'expand advanced filters');
+  assert.equal(form.querySelectorAll('select').length, 3);
+  form.querySelector('[type=checkbox]').click();
+  await until(() => badge() === '1' && entries().length === 3 && scroll(), 'exact match applied');
+  dnsSelect(window, form.querySelector('[aria-label=记录类型]'), 'AAAA');
+  await until(() => badge() === '2' && entries().length === 4 && scroll(), 'type applied');
+  setField(window, form.querySelector('[aria-label=客户端过滤]'), '10.10.10.');
+  assert.equal(badge(), '2');
+  button(form, '筛选').click();
+  await until(() => badge() === '3' && entries().length === 5 && scroll(), 'client applied');
+  assert.equal(query().get('client_contains'), '10.10.10.');
+  const records = scroll();
+  records.scrollTop = 100;
+  button(form, '筛选').click();
+  await until(() => entries().length === 6 && !button(document, '下一页').disabled, 'repeat same filters');
+  assert.equal(records.scrollTop, 0);
+  toggle.click();
+  await until(() => !form.querySelector('select'), 'collapse advanced filters');
+  assert.equal(badge(), '3');
+  records.scrollTop = 130;
+  button(document, '下一页').click();
+  await until(() => scroll()?.textContent.includes('second.example'), 'mobile page two');
+  assert.equal(records.scrollTop, 0);
+  assert.equal(scroll().scrollTop, 0);
+  assert.equal(query().get('page'), '2');
+  const pageTwo = scroll();
+  pageTwo.scrollTop = 60;
+  button(form, '重置').click();
+  await until(() => entries().length === 8 && scroll(), 'mobile reset');
+  assert.equal(pageTwo.scrollTop, 0);
+  assert.equal(badge(), undefined);
+  assert.deepEqual(Object.fromEntries(query()), { page: '1', limit: '50' });
+  button(document, '排行统计').click();
+  await until(() => scroll()?.querySelector('.dns-rank'), 'mobile ranking');
+  for (const [label, expected] of [['高频域名', '.dns-rank[aria-label=高频域名排行]'], ['最慢查询', '.vm-card-right'], ['分流集', '.dns-rank[aria-label=分流集排行]']]) {
+    const previous = scroll();
+    previous.scrollTop = 90;
+    button(document, label).click();
+    await until(() => scroll()?.querySelector(expected), 'mobile rank ' + label);
+    assert.equal(previous.scrollTop, 0);
+    assert.equal(scroll().scrollTop, 0);
+  }
+});
+
+test('LocalDNS resumes only dashboard polling and shows active routes or the four core counters', async t => {
+  const mock = dnsMock();
+  let counters = { domestic: 0, foreign: 0, foreign_ecs: 0, fakeip: 0, blocked: 0, overload_rejected: 0, errors: 0 };
+  const { document, window, calls } = fixture(t, '#/localdns/dns-1', { initialServices: [dnsService], extraLocalDNS: req => {
+    const result = mock(req);
+    if (req.url.endsWith('/dashboard')) Object.assign(result.data.status.stats, counters);
+    return result;
+  } });
+  const labels = selector => [...document.querySelectorAll('.dns-routes ' + selector)].map(el => el.textContent);
+  await until(() => document.querySelector('.dns-table') && document.querySelector('.dns-routes'), 'zero counters');
+  assert.deepEqual(labels('span'), ['国内 0', '国外 0', '国外 ECS 0', 'FakeIP 0']);
+  assert.deepEqual(labels('.dns-warn'), []);
+  const table = document.querySelector('.dns-table');
+  table.scrollTop = 120;
+  counters = { blocked: 8, overload_rejected: 2, errors: 1 };
+  for (const hidden of [true, false]) {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  }
+  await until(() => labels('.dns-warn').length === 2, 'route warnings after resume');
+  assert.deepEqual(labels('span'), ['拦截 8', '过载拒绝 2', '错误 1']);
+  assert.deepEqual(labels('.dns-warn'), ['过载拒绝 2', '错误 1']);
+  assert.equal(calls.filter(c => c.url.endsWith('/dns-1/dashboard')).length, 2);
+  assert.equal(calls.filter(c => c.url.includes('/querylog/entries?')).length, 1);
+  assert.equal(document.querySelector('.dns-table').scrollTop, 120);
 });
 
 test('LocalDNS switches, policy, capture and destructive actions submit only the selected change', async t => {
