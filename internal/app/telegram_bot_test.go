@@ -249,11 +249,10 @@ func (f *botFixture) lastAudit() Audit {
 func TestTelegramBotAuthorizationAndProbe(t *testing.T) {
 	f := newBotFixture(t, false)
 	a := f.bot.a
-	f.add(sample("主页<&>\n</b>", "https://up.invalid"))
-	f.add(sample("离线设备", "https://down.invalid"))
 	disabled := sample("手动服务", "https://ignored.invalid")
 	disabled.ProbeType = "none"
-	f.add(disabled)
+	seedUnprobedServices(t, a, sample("主页<&>\n</b>", "https://up.invalid").Service,
+		sample("离线设备", "https://down.invalid").Service, disabled.Service)
 	var probes atomic.Int32
 	a.secure = mockHTTP(func(w http.ResponseWriter, r *http.Request) {
 		probes.Add(1)

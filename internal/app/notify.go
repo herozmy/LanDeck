@@ -61,18 +61,21 @@ func (a *app) observeProbe(service Service, result *ProbeResult) {
 	}
 }
 
-// observeProbeIfCurrent keeps the revision check and alert-state transition
-// atomic with respect to service edits. Lock order is store.mu then notifyMu.
+// Only the current revision's latest result can advance the alert state.
+// Lock order: store.mu, store.probeMu, notifyMu.
 func (a *app) observeProbeIfCurrent(service Service, revision string, result *ProbeResult) {
 	a.store.mu.RLock()
+	a.store.probeMu.RLock()
 	current, ok := a.store.state.Services[service.ID]
-	if !ok || current.Revision != revision {
+	if !ok || current.Revision != revision || a.store.probes[service.ID] != result {
+		a.store.probeMu.RUnlock()
 		a.store.mu.RUnlock()
 		return
 	}
 	config := normalizeTelegramConfig(a.store.state.Telegram)
 	token, snapshotErr := a.store.decryptTelegramToken(config.BotToken, config.APIBase)
 	notification := a.updateNotifyState(service, result, config, token, snapshotErr)
+	a.store.probeMu.RUnlock()
 	a.store.mu.RUnlock()
 	if notification != nil {
 		a.trackTask(func() { a.deliverTelegramNotification(notification) })

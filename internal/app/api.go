@@ -27,6 +27,7 @@ type app struct {
 	probeMu          sync.Mutex
 	changeMu         sync.Mutex
 	cacheMu          sync.Mutex
+	probing          map[string]chan struct{} // Save-time probes by service revision.
 	pve              map[string]cachedPVE
 	fnos             map[string]cachedFNOS
 	testedFNOS       *fnosClient
@@ -53,6 +54,7 @@ func newApp(s *store) *app {
 	a := &app{
 		store: s, ctx: context.Background(), secure: upstreamClient(false), insecure: upstreamClient(true),
 		dialTCP:      (&net.Dialer{Timeout: 4 * time.Second}).DialContext,
+		probing:      make(map[string]chan struct{}),
 		pve:          map[string]cachedPVE{},
 		fnos:         map[string]cachedFNOS{},
 		linuxSamples: map[string]linuxSample{},
@@ -102,6 +104,7 @@ func (a *app) routes(static http.Handler) http.Handler {
 	api.HandleFunc("GET /api/services/{id}", a.getService)
 	api.HandleFunc("PUT /api/services/{id}", a.saveService)
 	api.HandleFunc("DELETE /api/services/{id}", a.deleteService)
+	api.HandleFunc("POST /api/services/{id}/probe", a.runProbe)
 	api.HandleFunc("GET /api/groups", a.listGroups)
 	api.HandleFunc("POST /api/groups", a.saveGroup)
 	api.HandleFunc("DELETE /api/groups", a.deleteGroup)

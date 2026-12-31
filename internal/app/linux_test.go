@@ -37,6 +37,14 @@ type linuxMock struct {
 func linuxFixture(t *testing.T) (*app, *linuxMock, serviceInput) {
 	t.Helper()
 	a, _ := testApp(t)
+	a.dialTCP = func(_ context.Context, _, address string) (net.Conn, error) {
+		if address != "server.invalid:22" {
+			t.Errorf("unexpected Linux probe address: %s", address)
+		}
+		c, s := net.Pipe()
+		_ = s.Close()
+		return c, nil
+	}
 	m := &linuxMock{resized: make(chan [2]uint32, 1), closed: make(chan struct{}, 1)}
 	_, host, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -268,15 +276,8 @@ func TestLinuxAuthAndConfiguration(t *testing.T) {
 			t.Error("无效的 Linux 配置")
 		}
 	}
-	a.dialTCP = func(_ context.Context, _, address string) (net.Conn, error) {
-		if address != "server.invalid:22" {
-			t.Fatal(address)
-		}
-		c, s := net.Pipe()
-		_ = s.Close()
-		return c, nil
-	}
-	if a.probe(t.Context(), saved).Status != "online" {
+	a.tasks.Wait()
+	if rec, _ := a.store.get(saved.ID); rec.Probe == nil || rec.Probe.Status != "online" {
 		t.Fatal("SSH 默认端口")
 	}
 }

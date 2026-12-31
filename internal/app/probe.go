@@ -84,6 +84,36 @@ func (a *app) probe(ctx context.Context, s Service) *ProbeResult {
 	return out
 }
 
+func (a *app) probeOne(ctx context.Context, id string) (Service, bool) {
+	rec, ok := a.store.get(id)
+	if !ok || rec.ProbeType == "none" {
+		return rec.Service, ok
+	}
+	result := a.probe(ctx, rec.Service)
+	if ctx.Err() == nil {
+		a.store.saveProbeResults([]record{rec}, []*ProbeResult{result})
+		a.observeProbeIfCurrent(rec.Service, rec.Revision, result)
+	}
+	current, ok := a.store.get(id)
+	return current.Service, ok
+}
+
+// Saving and opening the menu must not count as two consecutive failures.
+// Register the check before returning the save response, even on fast LANs.
+func (a *app) probeAfterSave(rec record) {
+	done := make(chan struct{})
+	a.cacheMu.Lock()
+	a.probing[rec.Revision] = done
+	a.cacheMu.Unlock()
+	a.trackTask(func() {
+		a.probeOne(a.ctx, rec.ID)
+		a.cacheMu.Lock()
+		delete(a.probing, rec.Revision)
+		close(done)
+		a.cacheMu.Unlock()
+	})
+}
+
 func (a *app) probeAll(ctx context.Context) error {
 	a.probeMu.Lock()
 	defer a.probeMu.Unlock()

@@ -16,6 +16,10 @@ import './styles.css';
 
 const refreshInterval = 15_000;
 
+function sameProbeTarget(a: ServiceDraft, b: ServiceDraft) {
+  return a.url === b.url && a.probe_type === b.probe_type && a.insecure_skip_verify === b.insecure_skip_verify;
+}
+
 function pveHash(id?: string) {
   return id ? '#/pve/' + encodeURIComponent(id) : '#/pve';
 }
@@ -366,6 +370,23 @@ function App() {
     } catch (e) { setError(message(e)); }
     finally { setProbing(false); }
   }
+  async function probeService(service: Service) {
+    try {
+      const result = await api<Service>(servicePath(service.id) + '/probe', 'POST', service.probe ? undefined : { if_pending: true });
+      const { probe, probe_history } = result;
+      if (!probe || result.id !== service.id || !sameProbeTarget(service, result)) return;
+      // A list request started while probing can still contain the pending dot.
+      if (loaded && !error) ++servicesRequest.current;
+      setServices(items => items.map(item => {
+        if (item.id !== service.id || !sameProbeTarget(item, service)) return item;
+        if (item.probe && Date.parse(item.probe.checked_at) > Date.parse(probe.checked_at)) return item;
+        return { ...item, probe, probe_history };
+      }));
+    } catch {
+      // The save succeeded. The server may already have finished its own check.
+      void load();
+    }
+  }
   async function remove() {
     if (!deleting || removing || widgetsPending.current) return;
     setRemoving(true); setError('');
@@ -445,7 +466,14 @@ function App() {
     {paletteOpen && <CommandPalette items={paletteItems} loading={paletteLoading} close={() => setPaletteOpen(false)} />}
     {form && <ServiceForm initial={form} close={() => setForm(undefined)}
       remove={service => { setError(''); setDeleting(service); }} saved={service => {
-      setForm(undefined); toast('服务已保存'); void load();
+      setForm(undefined); toast('服务已保存');
+      ++servicesRequest.current;
+      setServices(items => items.some(item => item.id === service.id)
+        ? items.map(item => item.id === service.id ? service : item) : [...items, service]);
+      if (!loaded || error) void load();
+      if (service.probe_type !== 'none' && (!service.probe || (form.id && !sameProbeTarget(form, service)))) {
+        void probeService(service);
+      }
       setOverviewRefresh(version => version + 1);
       if (form.id && form.id !== current?.id) return;
       if (view === 'pve' && service.adapter_type === 'pve') {
@@ -454,7 +482,6 @@ function App() {
       if (!form.id && !devices.length && view !== 'pve' && service.adapter_type === view) openService(service);
       if (form.id && (view === 'fnos' || view === 'ros' || view === 'linux')) {
         if (service.adapter_type === view) {
-          setServices(items => items.map(item => item.id === service.id ? service : item));
           setPanelVersion(version => version + 1);
         } else browse();
       }

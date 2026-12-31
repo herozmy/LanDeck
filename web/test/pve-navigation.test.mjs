@@ -42,7 +42,7 @@ const testServices = [
 ].map((service, sort_order) => ({ ...service, sort_order, adapter_type: 'pve', url: 'https://pve.invalid:8006',
   probe_type: 'http', auth_mode: 'token', has_credential: true, external_url: '', description: '' }));
 
-function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
+function fixture(t, hash = '#/', { holdCatalog, holdProbe, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
   widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   health = { status: 'ok', version: '1.2.3' }, extraUpdate, captureNavigation = false,
   extraPVE, extraFNOS, extraROS, extraLinux, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
@@ -160,7 +160,10 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
       data = services;
     } else if (method === 'PUT' && /^\/api\/services\/[^/]+$/.test(url)) {
       const service = services.find(item => item.id === decodeURIComponent(url.split('/').at(-1)));
+      service.name = payload.name;
       service.url = payload.url;
+      service.probe_type = payload.probe_type;
+      service.insecure_skip_verify = payload.insecure_skip_verify;
       data = service;
     } else if (url === '/api/overview/widgets') {
       if (widgetFailure) throw new window.Error(widgetFailure);
@@ -170,6 +173,11 @@ function fixture(t, hash = '#/', { holdCatalog, holdSystem, holdAudit, auditFail
         if (payload.mobile_widgets) widgetLayout.mobile_customized = true;
       }
       data = widgetLayout;
+    } else if (method === 'POST' && url.startsWith('/api/services/') && url.endsWith('/probe')) {
+      const service = { ...services.find(item => item.id === decodeURIComponent(url.split('/').at(-2))) };
+      if (holdProbe) await holdProbe;
+      const probe = { status: 'online', latency_ms: 4, checked_at: '2026-12-31T03:00:00Z' };
+      data = { ...service, probe, probe_history: [probe] };
     } else if (url === '/api/probes') {
       data = services;
     } else if (url === '/api/groups') {
@@ -1493,7 +1501,7 @@ test('settings support independent native and touch service sorting', async t =>
   button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'closed settings');
   const choices = await openNavigation(document, 'PVE');
-  assert.deepEqual([...choices.querySelectorAll('button')].map(btn => btn.textContent), ['第二台', '第一台']);
+  assert.deepEqual([...choices.querySelectorAll('button')].map(btn => btn.getAttribute('aria-label')), ['第二台', '第一台']);
   window.innerWidth = 390;
   window.dispatchEvent(new window.Event('resize'));
   await until(() => document.querySelector('.mobile-dock') && !document.querySelector('.nav-popover'), 'mobile menu starts closed');
@@ -3201,7 +3209,9 @@ test('overview with only an audit widget can refresh without any services', asyn
 });
 
 test('overview refreshes the same device immediately after editing its address', async t => {
-  const { document, window, calls, guests } = fixture(t, '#/', { initialServices: [testServices[0]] });
+  const { document, window, calls, guests } = fixture(t, '#/', {
+    initialServices: [{ ...testServices[0], probe: { status: 'offline', checked_at: '2026-12-30T00:00:00Z' } }],
+  });
   const card = () => document.querySelector('#service-card-pve-1');
   await until(() => card()?.textContent.includes('1 / 2'), 'initial PVE card');
   button(card(), '编辑').click();
@@ -3214,7 +3224,22 @@ test('overview refreshes the same device immediately after editing its address',
   button(form, '保存服务').click();
   await until(() => card().textContent.includes('new.invalid:8006'), 'saved address loaded');
   await until(() => card().textContent.includes('2 / 2'), 'PVE metrics refreshed without a timer tick');
+  await until(() => card().querySelector('.probe-state')?.textContent === '在线 · 4 ms', 'edited connection probed again');
+  assert.equal(calls.filter(call => call.url === '/api/services/pve-1/probe' && call.method === 'POST').length, 1);
   assert.equal(calls.filter(call => call.url === '/api/services/pve-1/pve/nodes').length, 2);
+});
+
+test('renaming a checked service and saving a disabled service do not trigger a probe', async t => {
+  for (const fields of [{ probe: { status: 'online', latency_ms: 5, checked_at: '2026-12-30T00:00:00Z' } }, { probe_type: 'none' }]) {
+    const { document, window, calls } = fixture(t, '#/', { initialServices: [{ ...testServices[0], ...fields }] });
+    button(await openSorting(document), '编辑 第一台').click();
+    await until(() => document.querySelector('.service-modal[open]'), 'service form open');
+    const form = document.querySelector('.service-modal');
+    setField(window, form.querySelector('input[required]'), '更名主机');
+    button(form, '保存服务').click();
+    await until(() => document.querySelector('.toast.success')?.textContent.includes('服务已保存'), 'saved');
+    assert.ok(!calls.some(call => call.url.endsWith('/probe') || call.url === '/api/probes'));
+  }
 });
 
 test('overview probe success disappears with its toast', async t => {
@@ -4894,6 +4919,65 @@ function linuxDashboard() {
     ports: [{ proto: 'tcp', local: '0.0.0.0:22', process: 'sshd', pid: 42 }], warnings: [],
   };
 }
+
+test('navigation labels pending, disabled and offline probes on desktop and mobile', async t => {
+  for (const viewportWidth of [1024, 375]) {
+    const { document } = fixture(t, '#/linux/linux-1', { viewportWidth, extraLinux: () => ({ data: linuxDashboard() }),
+      initialServices: [linuxService, { ...linuxService, id: 'disabled', name: '备机', probe_type: 'none' },
+        { ...linuxService, id: 'down', name: '开发机', probe: { status: 'offline' } },
+        { ...linuxService, id: 'up', name: '在线主机', probe: { status: 'online' } }],
+    });
+    await until(() => document.querySelector('.linux-panel'), 'Linux ready');
+    const choices = await openNavigation(document, 'Linux');
+    assert.deepEqual([...choices.querySelectorAll('button')].map(b => b.textContent),
+      ['机房主机待探活', '备机未探活', '开发机离线', '在线主机']);
+    assert.ok(button(choices, '机房主机').querySelector('.stopped .dot'));
+    assert.ok(button(choices, '机房主机').querySelector('small + svg'));
+    assert.ok(button(choices, '备机').querySelector('.stopped .dot'));
+    assert.ok(button(choices, '开发机').querySelector('.offline .dot'));
+    assert.ok(button(choices, '在线主机').querySelector('[title=在线] .dot'));
+  }
+});
+
+test('saving another Linux host probes just that host and updates its open navigation menu immediately', async t => {
+  const { promise: holdProbe, resolve } = Promise.withResolvers();
+  const { document, window, calls, intervals } = fixture(t, '#/', { initialServices: [linuxService], holdProbe, viewportWidth: 390 });
+  await until(() => document.querySelector('.mobile-dock'), 'first Linux host loaded');
+  button(document, '添加服务').click();
+  await until(() => document.querySelector('.service-type-grid'), 'new service form');
+  const form = document.querySelector('dialog form');
+  button(form, 'Linux').click();
+  await until(() => form.querySelector('.ssh-private-key'), 'Linux fields');
+  const auth = form.querySelector('[aria-labelledby=auth-heading]');
+  setField(window, form.querySelector('input[required]'), '第二台主机');
+  setField(window, form.querySelector('input[inputmode=url]'), 'second.invalid');
+  setField(window, form.querySelector('input[placeholder^="SHA256"]'), linuxService.ssh_host_fingerprint);
+  setField(window, auth.querySelector('input'), 'admin');
+  setField(window, auth.querySelector('textarea'), 'test-PEM');
+  button(form, '保存服务').click();
+  await until(() => document.querySelector('.mobile-dock [aria-expanded=false]'), 'both hosts available before probe finishes');
+  const choices = await openNavigation(document, 'Linux');
+  const added = button(choices, '第二台主机');
+  assert.ok(added.querySelector('.stopped .dot'));
+  assert.deepEqual(calls.filter(c => c.url.endsWith('/probe') || c.url === '/api/probes').map(c => [c.method, c.url]),
+    [['POST', '/api/services/new-1/probe']]);
+  assert.deepEqual(JSON.parse(calls.find(c => c.url.endsWith('/probe')).body), { if_pending: true });
+  const catalog = Promise.withResolvers();
+  const fetch = window.fetch;
+  window.fetch = async (url, options) => {
+    const response = await fetch(url, options);
+    if (url === '/api/services') await catalog.promise;
+    return response;
+  };
+  for (const timer of intervals.values()) if (timer.ms === 15_000) timer.callback();
+  resolve();
+  await until(() => added.querySelector('[title=在线] .dot'), 'single probe updates the dot without a poll');
+  catalog.resolve();
+  await delay(10);
+  assert.equal(added.textContent, '第二台主机');
+  assert.equal(added.querySelector('.stopped, .offline, small'), null);
+  assert.ok(button(choices, '机房主机').querySelector('.stopped .dot'));
+});
 
 test('Linux form verifies a new host before pinning it, defaults to TCP and never mixes auth modes', async t => {
   const pin = linuxService.ssh_host_fingerprint;

@@ -45,7 +45,10 @@ func testApp(t *testing.T) (*app, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.close)
-	return newApp(store), dir
+	a := newApp(store)
+	a.ctx = t.Context()
+	t.Cleanup(a.tasks.Wait)
+	return a, dir
 }
 
 func request(t *testing.T, h http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
@@ -83,6 +86,7 @@ func sample(name, address string) serviceInput {
 
 func pveSample(mode string) serviceInput {
 	in := sample("PVE", "https://pve.invalid:8006")
+	in.ProbeType = "none" // Adapter fixtures only expect authenticated API requests.
 	in.Adapter, in.AuthMode = "pve", mode
 	if mode == "token" {
 		in.TokenID, in.TokenSecret = "root@pam!landeck", "test-token-secret"
@@ -339,10 +343,13 @@ func TestPVETokenDashboardPowerAndAudit(t *testing.T) {
 func TestPVETicketRefreshAndCSRF(t *testing.T) {
 	a, _ := testApp(t)
 	in := pveSample("ticket")
+	in.ProbeType = "http"
+	a.secure = mockHTTP(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	in.Username = "root"
 	in.URL = "http://pve.invalid:8006"
 	h := a.routes(nil)
 	s := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	a.tasks.Wait()
 	if s.URL != "https://pve.invalid:8006" || s.ProbeType != "http" {
 		t.Fatalf("unexpected service address or probe type: %s, %s", s.URL, s.ProbeType)
 	}
@@ -678,6 +685,7 @@ func TestProbeTCPAndAll(t *testing.T) {
 	} {
 		request(t, h, "POST", "/api/services", in, 201)
 	}
+	a.tasks.Wait()
 	out := readJSON[[]Service](t, request(t, h, "POST", "/api/probes", nil, 200))
 	if len(out) != 4 {
 		t.Fatalf("%+v", out)
@@ -696,7 +704,7 @@ func TestProbeTCPAndAll(t *testing.T) {
 		if s.Probe == nil || s.Probe.Status != want || s.Probe.HTTPStatus != 0 || s.Probe.CheckedAt.IsZero() {
 			t.Fatalf("%+v probe: %+v", s, s.Probe)
 		}
-		if len(s.ProbeHistory) != 1 || s.ProbeHistory[0] != *s.Probe {
+		if len(s.ProbeHistory) != 2 || s.ProbeHistory[0].Status != want || s.ProbeHistory[1] != *s.Probe {
 			t.Fatalf("probe history for %s: %+v", s.Name, s.ProbeHistory)
 		}
 		if rec, _ := a.store.get(s.ID); rec.Probe == nil || rec.Probe.CheckedAt != s.Probe.CheckedAt {
@@ -775,6 +783,7 @@ func TestLocalOriginProtection(t *testing.T) {
 		{"http://127.0.0.1:8080/api/health", "GET", "", 200},
 		{"http://localhost:8080/api/probes", "POST", "http://localhost:8080", 200},
 		{"http://localhost:8080/api/probes", "POST", "http://another.invalid", 403},
+		{"http://localhost:8080/api/services/web/probe", "POST", "http://another.invalid", 403},
 		{"http://another.invalid/api/health", "GET", "", 403},
 	} {
 		req := httptest.NewRequest(tc.method, tc.url, nil)
@@ -879,7 +888,7 @@ func TestAllowedHostsEnv(t *testing.T) {
 func TestProbeHistoryLimitAndSnapshots(t *testing.T) {
 	a, _ := testApp(t)
 	s := a.store
-	request(t, a.routes(nil), "POST", "/api/services", sample("web", "https://web.invalid"), 201)
+	seedUnprobedServices(t, a, sample("web", "https://web.invalid").Service)
 	previous := s.list()
 	for i := range 63 {
 		s.saveProbeResults(previous, []*ProbeResult{{Status: "online", LatencyMS: int64(i)}})
@@ -916,6 +925,8 @@ func TestProbeHistoryLimitAndSnapshots(t *testing.T) {
 
 func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	a, dir := testApp(t)
+	a.secure = mockHTTP(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	a.insecure = a.secure
 	a.dialTCP = func(context.Context, string, string) (net.Conn, error) {
 		conn, peer := net.Pipe()
 		peer.Close()
@@ -934,9 +945,7 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.probeAll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	a.tasks.Wait()
 	res := request(t, h, "GET", "/api/services", nil, 200)
 	updated := readJSON[[]Service](t, res)[0]
 	if !bytes.Contains(res.Body.Bytes(), []byte(`"probe_history":`)) || updated.Probe == nil || updated.Probe.Status != "online" ||
@@ -957,7 +966,7 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(before, after) || !os.SameFile(info, afterInfo) || !info.ModTime().Equal(afterInfo.ModTime()) {
-		t.Fatal("probeAll rewrote state.json")
+		t.Fatal("save-time probe rewrote state.json")
 	}
 
 	stale, _ := a.store.get(created.ID)
@@ -971,7 +980,7 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 	}
 	for _, field := range []string{"url", "probe_type", "insecure_skip_verify"} {
 		rec, _ := a.store.get(created.ID)
-		a.store.saveProbeResults([]record{rec}, []*ProbeResult{{Status: "online"}})
+		a.store.saveProbeResults([]record{rec}, []*ProbeResult{{Status: "online", CheckedAt: time.Now().UTC()}})
 		switch field {
 		case "url":
 			in.URL = "https://other.invalid:81"
@@ -981,6 +990,7 @@ func TestProbeResultsStayInMemoryAndInvalidateSafely(t *testing.T) {
 			in.Insecure = true
 		}
 		current := readJSON[Service](t, request(t, h, "PUT", endpoint, in, 200))
+		a.tasks.Wait()
 		if current.Probe != nil || current.ProbeHistory != nil {
 			t.Fatalf("probe or history remained after %s change", field)
 		}

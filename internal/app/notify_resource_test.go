@@ -213,7 +213,9 @@ func TestWatchResourcesGatingConcurrencyAndCancellation(t *testing.T) {
 		for range 6 {
 			request(t, h, "POST", "/api/services", pveSample("token"), 201)
 		}
-		request(t, h, "POST", "/api/services", sample("普通服务", "http://unmonitored.invalid"), 201)
+		unmonitored := sample("普通服务", "http://unmonitored.invalid")
+		unmonitored.ProbeType = "none"
+		request(t, h, "POST", "/api/services", unmonitored, 201)
 		request(t, h, "PUT", botConfigPath, map[string]any{"resource_alert_enabled": true, "bot_token": botTestToken, "chat_id": "-100123"}, 200)
 		a.checkResourcesOnce(t.Context())
 		configureTelegramForTest(t, a, "https://bot.invalid", botTestToken, 2)

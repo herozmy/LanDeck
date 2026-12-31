@@ -8,6 +8,10 @@ const tabSet = new Set<string>(tabs);
 type Adapter = typeof tabs[number];
 const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
 
+function statusHint(service: Service, label: string) {
+  return label !== '在线' && <small>{service.probe_type === 'none' ? '未探活' : label}</small>;
+}
+
 export function TopNav({ services, view, activeID, loaded, error, mobile, browse, open, add, search, settings, settingsRef }: {
   services: Service[]; view: keyof typeof names; activeID?: string; loaded: boolean; error: boolean; mobile: boolean;
   browse: () => void; open: (service: Service) => void; add: (adapter?: Adapter) => void;
@@ -99,10 +103,13 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
         {expanded && <div className="nav-popover" id={menuID}>
           {items.map(service => {
             const status = serviceStatus(service);
-            return <button key={service.id} aria-current={service.id === activeID ? 'page' : undefined}
+            return <button key={service.id} aria-label={service.name} aria-description={status.label}
+              aria-current={service.id === activeID ? 'page' : undefined}
               onClick={() => select(() => open(service))}>
               <span className={status.className} title={status.label}><span className="dot" /></span>
-              {service.name}{service.id === activeID && <Icon name="check" size={16} />}
+              <span className="nav-service-name">{service.name}</span>
+              {statusHint(service, status.label)}
+              {service.id === activeID && <Icon name="check" size={16} />}
             </button>;
           })}
         </div>}
@@ -146,7 +153,7 @@ export function TopNav({ services, view, activeID, loaded, error, mobile, browse
             onClick={() => { setMoreOpen(false); open(service); }}>
             <span className="dot" />
             <span className="dock-sheet-name">{service.name}</span>
-            {status.label !== '在线' && <small>{service.probe_type === 'none' ? '未探活' : status.label}</small>}
+            {statusHint(service, status.label)}
             {active && <Icon name="check" size={16} />}
           </button>;
         })}

@@ -207,13 +207,16 @@ func TestTelegramNotifyStateMachineDebouncesAndRecovers(t *testing.T) {
 
 func TestTelegramNotifyStateResetsWhenServiceChangesOrDeletes(t *testing.T) {
 	a, _ := testApp(t)
+	a.secure = mockHTTP(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) })
 	h := a.routes(nil)
 	created := readJSON[Service](t, request(t, h, http.MethodPost, "/api/services", sample("服务", "http://service.invalid"), http.StatusCreated))
+	a.tasks.Wait()
 	a.notifyStates[created.ID] = telegramNotificationState{consecutiveFailures: 2, alerting: true}
 	changed := sample("服务", "http://other.invalid")
 	request(t, h, http.MethodPut, "/api/services/"+created.ID, changed, http.StatusOK)
-	if _, ok := a.notifyStates[created.ID]; ok {
-		t.Fatal("URL change left notification state")
+	a.tasks.Wait()
+	if state := a.notifyStates[created.ID]; state.alerting || state.consecutiveFailures != 1 {
+		t.Fatal("new address inherited the previous failure streak")
 	}
 	a.notifyStates[created.ID] = telegramNotificationState{consecutiveFailures: 2, alerting: true}
 	changed.ProbeType = "none"
@@ -477,6 +480,7 @@ func TestLegacyTelegramTokenMigratesToAPIBaseBoundAAD(t *testing.T) {
 
 func TestObserveProbeIfCurrentIgnoresStaleRevisionConcurrently(t *testing.T) {
 	a, _ := testApp(t)
+	a.secure = mockHTTP(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	var notifications atomic.Int32
 	a.telegramHTTP = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		notifications.Add(1)
@@ -485,6 +489,7 @@ func TestObserveProbeIfCurrentIgnoresStaleRevisionConcurrently(t *testing.T) {
 	configureTelegramForTest(t, a, "https://telegram.example", "12345:stale-secret", 1)
 	h := a.routes(nil)
 	created := readJSON[Service](t, request(t, h, http.MethodPost, "/api/services", sample("旧服务", "http://service.invalid"), http.StatusCreated))
+	a.tasks.Wait()
 	old, ok := a.store.get(created.ID)
 	if !ok {
 		t.Fatal("created service not found")
@@ -518,6 +523,7 @@ func TestNormalProbeDoesNotWriteStateForDisabledNotifications(t *testing.T) {
 	defer closeServer()
 	a.secure = clientHTTP
 	created := readJSON[Service](t, request(t, h, http.MethodPost, "/api/services", sample("探活", base), http.StatusCreated))
+	a.tasks.Wait()
 	path := filepath.Join(dir, "state.json")
 	before, err := os.ReadFile(path)
 	if err != nil {

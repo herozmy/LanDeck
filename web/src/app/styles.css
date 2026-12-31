@@ -67,7 +67,8 @@ button, a { transition: background-color 140ms, border-color 140ms, color 140ms;
   max-height: calc(100dvh - 100px); overflow-y: auto; overscroll-behavior: contain; background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); box-shadow: var(--modal-shadow); }
 .nav-popover button { width: 100%; border-radius: 10px; text-align: left; white-space: normal; overflow-wrap: anywhere; justify-content: flex-start; padding: 8px 12px; gap: 10px; }
-.nav-popover svg { margin-inline-start: auto; }
+.nav-service-name { flex: 1; min-width: 0; }
+.nav-popover small { flex: none; color: var(--text-3); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .nav-actions { justify-self: end; gap: 4px; }
 .nav-actions button { min-height: 36px; padding: 0 10px; border-radius: 10px; }
 .nav-actions kbd { color: var(--text-3); font: inherit; font-size: 11px; padding: 1px 4px; border-radius: 5px; border: 1px solid var(--border); }

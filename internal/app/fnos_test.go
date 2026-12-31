@@ -35,6 +35,7 @@ var mockDockerID = strings.Repeat("a", 64)
 
 func fnosSample(address string) serviceInput {
 	in := sample("飞牛 NAS", address)
+	in.ProbeType = "none"
 	in.Adapter, in.Username, in.Password = "fnos", "nas-admin", "nas-password +&="
 	return in
 }

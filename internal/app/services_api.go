@@ -374,12 +374,16 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		a.forgetFNOS(id)
 		a.forgetROSCounters(id)
 	}
-	if old.ID != "" && (old.URL != next.URL || old.ProbeType != next.ProbeType || old.Insecure != next.Insecure || next.ProbeType == "none") {
+	probeChanged := old.ID == "" || old.URL != next.URL || old.ProbeType != next.ProbeType || old.Insecure != next.Insecure
+	if old.ID != "" && (probeChanged || next.ProbeType == "none") {
 		a.resetNotifyState(id)
 	}
 	if old.ID != "" {
 		a.forgetLinux(id)
 		a.resetResourceState(id)
+	}
+	if probeChanged && next.ProbeType != "none" {
+		a.probeAfterSave(next)
 	}
 	send(w, status, next.Service)
 }
@@ -421,6 +425,38 @@ func (a *app) deleteService(w http.ResponseWriter, r *http.Request) {
 	a.forgetLinux(id)
 	a.resetResourceState(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *app) runProbe(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IfPending bool `json:"if_pending"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	id := r.PathValue("id")
+	a.cacheMu.Lock()
+	rec, ok := a.store.get(id)
+	done := a.probing[rec.Revision]
+	a.cacheMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+			a.getService(w, r)
+		case <-r.Context().Done():
+		}
+		return
+	}
+	if ok && in.IfPending && rec.Probe != nil {
+		send(w, 200, rec.Service)
+		return
+	}
+	service, ok := a.probeOne(r.Context(), id)
+	if !ok {
+		fail(w, 404, "服务不存在")
+		return
+	}
+	send(w, 200, service)
 }
 
 func (a *app) runProbes(w http.ResponseWriter, r *http.Request) {

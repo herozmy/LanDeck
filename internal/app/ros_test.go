@@ -25,6 +25,7 @@ import (
 
 func rosSample(address string) serviceInput {
 	in := sample("Edge router", address)
+	in.ProbeType = "none"
 	in.Adapter, in.AuthMode = "ros", "password"
 	in.Username, in.Password = "router-secret-account", "Router-Secret /+PASS"
 	return in

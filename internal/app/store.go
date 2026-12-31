@@ -553,6 +553,10 @@ func (s *store) saveProbeResults(previous []record, results []*ProbeResult) {
 		if !ok || current.Revision != rec.Revision || results[i] == nil {
 			continue
 		}
+		// A batch can finish after a newer single-service check.
+		if latest := s.probes[rec.ID]; latest != nil && latest.CheckedAt.After(results[i].CheckedAt) {
+			continue
+		}
 		s.probes[rec.ID] = results[i]
 		history := append(s.probeHistory[rec.ID], *results[i])
 		if len(history) > maxProbeHistory {
