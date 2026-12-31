@@ -424,7 +424,7 @@ function App() {
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
         {(!overviewReady || !overviewLayout) && <SystemOverview system={system} error={systemError} />}
       </> : view === 'linux' && current ?
-        <Linux key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
+        <Linux key={current.id + '/' + panelVersion} mobile={mobile} service={current} edit={() => setForm(current)} />
       : view === 'ros' && current ?
         <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
       : view === 'fnos' && current ?

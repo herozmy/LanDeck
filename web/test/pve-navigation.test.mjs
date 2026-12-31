@@ -4854,26 +4854,43 @@ test('Linux console renders metrics, filters services, confirms control, enforce
     await until(() => !dialog() && !button(panel(), '刷新').disabled, 'action done');
     assert.equal(JSON.parse(writes().at(-1).body).confirmed, true);
   }
+  async function more(name) {
+    const tr = row(document, name);
+    tr.querySelector('.overflow-menu > button').click();
+    await until(() => tr.querySelector('[role=menu]'), 'row actions');
+    return tr.querySelector('[role=menu]');
+  }
   async function logs(name, path) {
-    button(row(document, name), '日志').click();
+    button(await more(name), '查看日志').click();
     await until(() => dialog()?.querySelector('pre')?.textContent.includes('启动成功'), 'logs');
     assert.ok(dialog().textContent.includes(path));
     button(dialog(), '关闭').click();
     await until(() => !dialog(), 'logs closed');
   }
   await until(() => panel()?.querySelector('.stats'), 'stats');
-  assert.equal(panel().querySelectorAll('.stat').length, 4);
+  assert.ok(button(panel().querySelector('.topbar .actions'), '电源').matches('.btn:not(.op-btn)'));
+  assert.deepEqual([...panel().querySelectorAll('.pve-view-tabs .tab')].map(b => b.textContent),
+    ['存储与网络', 'Systemd', 'Docker', '进程与端口', 'Web 终端']);
+  assert.deepEqual([...panel().querySelectorAll('.stat')].map(card => card.querySelectorAll('.stat-sub').length), [1, 1, 1, 1]);
+  assert.deepEqual([...panel().querySelectorAll('.stat-sub')].map(p => p.textContent), [
+    '内核 6.1.0 · 运行 1 天 0 小时', '负载 1.00 / 2.00 / 3.00', '1 GiB / 4 GiB · Swap 0%', '1 GiB / 8 GiB · 1 个挂载点',
+  ]);
+  assert.ok(panel().querySelector('.stat:nth-child(2) .bar-fill.green'));
+  assert.ok(panel().querySelector('.stat:nth-child(3) .bar-fill.amber'));
   assert.match(panel().textContent, /Debian 12.*23.5%.*Swap.*根分区/);
   assert.match(panel().textContent, /vda1.*eth0.*2 KiB\/s/);
-  await tab('Systemd 服务');
-  const select = panel().querySelector('select');
-  select.value = '失败'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await tab('Systemd');
+  const filters = () => [...panel().querySelectorAll('.toolbar > .tabs .tab')].map(b => b.textContent);
+  assert.deepEqual(filters(), ['全部 (2)', '运行中 (1)', '失败 (1)']);
+  assert.ok(panel().querySelector('.toolbar > input.search'));
+  assert.equal(panel().querySelector('.toolbar select'), null);
+  button(panel(), '失败 (1)').click();
   await until(() => panel().querySelectorAll('tbody tr').length === 1, 'failed filter');
   assert.ok(row(document, 'web.service'));
   button(row(document, 'web.service'), '启动').click();
   await until(() => writes().length && !button(panel(), '刷新').disabled, 'start without confirmation');
   assert.equal(JSON.parse(writes()[0].body).action, 'start');
-  select.value = '全部'; select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  button(panel(), '全部 (2)').click();
   await until(() => panel().querySelectorAll('tbody tr').length === 2, 'clear filter');
   setField(window, panel().querySelector('input[type=search]'), 'sshd');
   await until(() => panel().querySelectorAll('tbody tr').length === 1, 'search');
@@ -4882,20 +4899,28 @@ test('Linux console renders metrics, filters services, confirms control, enforce
   assert.equal(writes().length, 1);
   await confirm('重启');
   assert.ok(writes().at(-1).url.endsWith('/systemd/sshd.service/action'));
-  button(row(document, 'sshd'), '锁定').click();
-  await until(() => button(row(document, 'sshd'), '重启').disabled && row(document, 'sshd').textContent.includes('解锁'), 'locked');
-  await until(() => !button(panel(), '刷新').disabled, 'refreshed');
-  button(row(document, 'sshd'), '解锁').click(); await confirm('解除核心锁定');
-  await tab('Docker 容器');
+  button(await more('sshd'), '核心锁定').click();
+  await until(() => button(row(document, 'sshd'), '重启').disabled && !button(panel(), '刷新').disabled, 'locked');
+  const locked = await more('sshd');
+  assert.ok(button(locked, '停止').disabled);
+  button(locked, '解除核心锁定').click(); await confirm('解除核心锁定');
+  await tab('Docker');
+  assert.deepEqual(filters(), ['全部 (1)', '运行中 (1)', '已停止 (0)']);
+  assert.equal(panel().querySelector('.toolbar .search').value, '');
+  button(panel(), '已停止 (0)').click();
+  await until(() => panel().querySelector('.empty')?.textContent === '没有匹配的记录', 'stopped filter');
+  button(panel(), '运行中 (1)').click();
+  await until(() => panel().querySelector('tbody tr'), 'running filter');
   await logs('wiki', '/docker/abc123/logs?lines=200');
-  button(row(document, 'wiki'), '停止').click(); await confirm('停止');
+  button(await more('wiki'), '停止').click(); await confirm('停止');
   assert.ok(writes().at(-1).url.endsWith('/docker/abc123/action'));
-  button(row(document, 'wiki'), '锁定').click();
-  await until(() => row(document, 'wiki').textContent.includes('解锁') && !button(panel(), '刷新').disabled, 'container locked');
-  assert.equal(button(row(document, 'wiki'), '停止').disabled, true);
+  button(await more('wiki'), '核心锁定').click();
+  await until(() => row(document, 'wiki').querySelector('.lock-tag') && !button(panel(), '刷新').disabled, 'container locked');
+  assert.equal(button(await more('wiki'), '停止').disabled, true);
   await tab('进程与端口');
   assert.match(panel().textContent, /0.0.0.0:22/);
-  assert.ok(button(row(document, 'init'), 'KILL').disabled);
+  assert.ok(button(row(document, 'init'), 'TERM').disabled);
+  assert.ok(button(await more('init'), 'KILL').disabled);
   button(row(document, 'worker'), 'TERM').click(); await confirm('发送 TERM');
   assert.ok(writes().at(-1).url.endsWith('/processes/47/signal'));
   await tab('Web 终端');
@@ -4919,11 +4944,111 @@ test('Linux console renders metrics, filters services, confirms control, enforce
   await until(() => !panel(), 'left Linux console');
 });
 
-test('Linux Web SSH loads xterm, fits the PTY, exchanges bytes and closes on disconnect and unmount', async t => {
+test('Linux at 390px uses card sheets for services, containers and processes and switches to tables at 768px', async t => {
+  const data = linuxDashboard();
+  const writes = [];
+  const { window, document } = fixture(t, '#/linux/linux-1', { viewportWidth: 390, initialServices: [linuxService],
+    extraLinux({ url, method, payload }) {
+      if (url.endsWith('/dashboard')) return { data };
+      if (url.includes('/logs?')) return { data: { logs: '容器日志 ' + url } };
+      writes.push({ url, method, payload });
+      if (url.endsWith('/lock')) data.docker.containers[0].locked = payload.locked;
+      return { data: { ok: true } };
+    } });
+  await until(() => document.querySelector('.linux-panel .vm-card'), 'storage cards');
+  const panel = document.querySelector('.linux-panel');
+  const sheet = () => panel.querySelector('.action-sheet[role=dialog]');
+  const dialog = () => panel.querySelector('dialog[open]');
+  const card = name => button(panel, '操作 ' + name).closest('.vm-card.clickable');
+  async function open(name) {
+    card(name).querySelector('.vm-card-meta').click();
+    await until(sheet, 'card opens ' + name);
+    assert.equal(sheet().querySelector('.sheet-title').textContent, name);
+    return sheet();
+  }
+  async function tab(name) {
+    button(panel.querySelector('.pve-view-tabs'), name).click();
+    await until(() => panel.querySelector('.pve-view-tabs .active').textContent === name, name);
+    assert.equal(panel.querySelector('.table-wrap'), null);
+  }
+  async function confirm(label, count) {
+    await until(dialog, 'confirmation for ' + label);
+    assert.equal(sheet(), null);
+    assert.equal(writes.length, count - 1);
+    button(dialog(), '确认' + label).click();
+    await until(() => writes.length === count && !dialog() && !button(panel, '刷新').disabled, 'confirmed ' + label);
+  }
+  assert.equal(panel.querySelector('.table-wrap'), null);
+  assert.ok(button(panel.querySelector('.topbar .actions'), '电源').classList.contains('btn'));
+  const [disk, network] = panel.querySelectorAll('.vm-cards .vm-card');
+  assert.ok(disk.querySelector('[role=meter]'));
+  assert.match(disk.textContent, /12.5%.*vda1.*ext4/);
+  assert.match(network.textContent, /eth0.*2 KiB\/s.*1 KiB\/s.*累计接收/);
+  await tab('Systemd');
+  const selection = window.getSelection();
+  selection.selectAllChildren(card('web.service').querySelector('.vm-name'));
+  card('web.service').click();
+  await delay(0);
+  assert.equal(sheet(), null);
+  selection.removeAllRanges();
+  button(await open('web.service'), '启动').click();
+  await until(() => !sheet() && writes.length === 1 && !button(panel, '刷新').disabled, 'start service');
+  assert.deepEqual(writes[0], { url: '/api/services/linux-1/linux/systemd/web.service/action', method: 'POST',
+    payload: { action: 'start', confirmed: false } });
+  button(await openGuestSheet(card('sshd.service')), '重启').click();
+  await confirm('重启', 2);
+  assert.deepEqual(writes[1].payload, { action: 'restart', confirmed: true });
+  await tab('Docker');
+  button(await open('wiki'), '核心锁定').click();
+  await until(() => card('wiki').querySelector('.lock-tag') && !button(panel, '刷新').disabled, 'locked card');
+  assert.deepEqual(writes[2], { url: '/api/services/linux-1/linux/lock', method: 'PUT',
+    payload: { scope: 'docker', target: 'abc123', locked: true, confirmed: false } });
+  const locked = await openGuestSheet(card('wiki'));
+  assert.ok(button(locked, '重启').disabled && button(locked, '停止').disabled);
+  button(locked, '查看日志').click();
+  await until(() => !sheet() && dialog()?.querySelector('pre')?.textContent.includes('/docker/abc123/logs?lines=200'), 'logs from sheet');
+  button(dialog(), '关闭').click();
+  await until(() => !dialog(), 'logs closed');
+  button(await open('wiki'), '解除核心锁定').click();
+  await confirm('解除核心锁定', 4);
+  assert.equal(card('wiki').querySelector('.lock-tag'), null);
+  button(await open('wiki'), '停止').click();
+  await confirm('停止', 5);
+  assert.ok(writes[4].url.endsWith('/docker/abc123/action'));
+  assert.deepEqual(writes[4].payload, { action: 'stop', confirmed: true });
+  await tab('进程与端口');
+  const port = panel.querySelector('[aria-label="监听端口 卡片"] .vm-card');
+  assert.match(port.textContent, /0.0.0.0:22.*TCP.*sshd.*42/);
+  assert.equal(port.querySelector('button'), null);
+  const init = await openGuestSheet(card('init'));
+  assert.ok(button(init, 'TERM').disabled && button(init, 'KILL').disabled);
+  button(init, '取消').click();
+  await until(() => !sheet(), 'init closed');
+  button(await open('worker'), 'KILL').click();
+  await confirm('发送 KILL', 6);
+  assert.ok(writes[5].url.endsWith('/processes/47/signal'));
+  assert.deepEqual(writes[5].payload, { signal: 'KILL', confirmed: true });
+  await open('worker');
+  window.innerWidth = 768;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => !sheet() && panel.querySelectorAll('.table-wrap').length === 2, 'tablet tables');
+  assert.equal(panel.querySelector('.vm-cards'), null);
+  assert.ok(button(row(document, 'worker'), 'TERM'));
+  window.innerWidth = 767;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => !panel.querySelector('.table-wrap') && panel.querySelector('.vm-cards'), 'phone breakpoint');
+  assert.equal(sheet(), null);
+});
+
+test('Linux Web SSH at 390px focuses xterm, resizes the PTY, sends binary shortcuts and IME commands and cleans up', async t => {
   const { window, document } = fixture(t, '#/linux/linux-1', {
-    initialServices: [linuxService], extraLinux: () => ({ data: linuxDashboard() }),
+    viewportWidth: 390, initialServices: [linuxService], extraLinux: () => ({ data: linuxDashboard() }),
   });
   // Supply jsdom's missing layout and transport, leaving both built xterm modules intact.
+  const viewport = Object.assign(new window.EventTarget(), { height: 844, offsetTop: 0, scale: 1 });
+  Object.defineProperty(window, 'visualViewport', { value: viewport });
+  const clipboard = { readText: async () => '粘贴内容' };
+  Object.defineProperty(window.navigator, 'clipboard', { value: clipboard });
   window.HTMLCanvasElement.prototype.getContext = () => null;
   window.requestAnimationFrame = callback => window.setTimeout(() => callback(window.performance.now()), 0);
   window.cancelAnimationFrame = window.clearTimeout;
@@ -4952,6 +5077,7 @@ test('Linux Web SSH loads xterm, fits the PTY, exchanges bytes and closes on dis
     const index = sockets.length;
     button(document, '连接终端').click();
     await until(() => sockets[index], 'xterm opened');
+    assert.equal(document.querySelector('.linux-keys, .linux-command'), null);
     const ws = sockets[index];
     ws.readyState = window.WebSocket.OPEN;
     ws.onopen();
@@ -4968,17 +5094,91 @@ test('Linux Web SSH loads xterm, fits the PTY, exchanges bytes and closes on dis
   host.style.cssText = 'width: 975px; height: 576px';
   observer.callback();
   assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: 'resize', cols: 120, rows: 36 });
-  host.querySelector('textarea').dispatchEvent(new window.InputEvent('input', { inputType: 'insertText', data: '测试' }));
-  assert.equal(new TextDecoder().decode(ws.sent.at(-1)), '测试');
+  host.style.height = '320px';
+  viewport.height = 530;
+  viewport.dispatchEvent(new window.Event('resize'));
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: 'resize', cols: 120, rows: 20 });
+  assert.equal(host.style.getPropertyValue('--terminal-viewport'), '530px');
+  host.style.height = '576px';
+  viewport.height = 844;
+  viewport.dispatchEvent(new window.Event('resize'));
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: 'resize', cols: 120, rows: 36 });
+  assert.equal(host.style.getPropertyValue('--terminal-viewport'), '844px');
+  const term = document.querySelector('.linux-terminal');
+  const textarea = host.querySelector('.xterm-helper-textarea');
+  const input = term.querySelector('.linux-command input[type=text]');
+  assert.equal(input.getAttribute('enterkeyhint'), 'send');
+  for (const name of ['autocomplete', 'autocapitalize', 'autocorrect']) assert.equal(input.getAttribute(name), 'off');
+  assert.equal(input.getAttribute('spellcheck'), 'false');
+  input.focus();
+  term.querySelector('.linux-console').click();
+  assert.equal(document.activeElement, textarea);
+  function typed(data) {
+    textarea.dispatchEvent(new window.InputEvent('input', { inputType: 'insertText', data }));
+  }
+  function sent(text) {
+    assert.ok(ArrayBuffer.isView(ws.sent.at(-1)), 'binary WebSocket frame');
+    assert.deepEqual([...ws.sent.at(-1)], [...new TextEncoder().encode(text)]);
+  }
+  typed('测试'); sent('测试');
+  for (const [key, bytes] of [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl+C', '\x03'], ['↑', '\x1b[A'],
+    ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['回车', '\r']]) {
+    const count = ws.sent.length;
+    button(term, key).click();
+    assert.equal(ws.sent.length, count + 1);
+    sent(bytes);
+  }
+  const ctrl = button(term, 'Ctrl');
+  ctrl.click();
+  await until(() => ctrl.getAttribute('aria-pressed') === 'true', 'Ctrl enabled');
+  typed('c'); sent('\x03');
+  await until(() => ctrl.getAttribute('aria-pressed') === 'false', 'Ctrl consumed');
+  typed('c'); sent('c');
+  input.focus(); ctrl.click();
+  await until(() => ctrl.getAttribute('aria-pressed') === 'true', 'Ctrl for fallback');
+  setField(window, input, 'D'); sent('\x04');
+  await until(() => input.value === '' && ctrl.getAttribute('aria-pressed') === 'false', 'fallback Ctrl consumed');
+  ctrl.click();
+  await until(() => ctrl.getAttribute('aria-pressed') === 'true', 'Ctrl before IME text');
+  const before = ws.sent.length;
+  setField(window, input, 'echo 你好  ');
+  await until(() => ctrl.getAttribute('aria-pressed') === 'false', 'no stale Ctrl after text input');
+  const enter = isComposing => input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing }));
+  enter(true);
+  assert.equal(ws.sent.length, before, 'IME confirmation leaves the command untouched');
+  button(term, '发送').click();
+  assert.equal(ws.sent.length, before + 1);
+  sent('echo 你好  \r');
+  await until(() => input.value === '', 'command cleared');
+  setField(window, input, 'pwd');
+  enter(false); sent('pwd\r');
+  await until(() => input.value === '', 'Enter sends and clears');
+  const count = ws.sent.length;
+  button(term, '粘贴').click();
+  await until(() => ws.sent.length === count + 1, 'clipboard data');
+  sent('粘贴内容');
+  clipboard.readText = async () => { throw new Error('denied'); };
+  button(term, '粘贴').click();
+  await until(() => term.textContent.includes('无法读取剪贴板'), 'non-blocking clipboard hint');
+  assert.equal(ws.sent.length, count + 1);
   const rows = () => host.querySelector('.xterm-rows').textContent;
   ws.onmessage({ data: new TextEncoder().encode('welcome\r\n$').buffer });
   await until(() => rows().includes('welcome'), 'PTY output rendered');
   button(document, '清屏').click();
   await until(() => !rows().includes('welcome') && rows().includes('$'), 'only prompt remains');
+  let finishPaste;
+  clipboard.readText = () => new Promise(resolve => { finishPaste = resolve; });
+  button(term, '粘贴').click();
+  setField(window, input, '未发送');
   button(document, '断开连接').click();
   await until(() => ws.closeCode === 1000 && !observer && !document.querySelector('.xterm'), 'disconnected');
   assert.ok(button(document, '清屏').disabled);
+  assert.equal(term.querySelector('.linux-keys, .linux-command'), null);
   const next = await connect();
+  assert.equal(term.querySelector('.linux-command input').value, '');
+  finishPaste('过期剪贴板');
+  await delay(0);
+  assert.equal(next.sent.length, 1, 'old paste never reaches the new session');
   window.location.hash = '#/';
   await until(() => next.closeCode === 1000 && !observer && !document.querySelector('.linux-terminal'), 'unmounted');
 });

@@ -415,17 +415,57 @@ type linuxHijack struct {
 func (w linuxHijack) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
-func TestLinuxTerminal(t *testing.T) {
-	a, m, in := linuxFixture(t)
-	h := a.routes(nil)
-	s := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
-	path := "http://localhost:8080/api/services/" + s.ID + "/linux/terminal"
+
+func linuxTerminalRequest(path string) *http.Request {
 	req := httptest.NewRequest("GET", path, nil)
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	req.Header.Set("Sec-WebSocket-Version", "13")
-	for _, origin := range []string{"", "https://localhost:8080", "http://evil.invalid", "http://localhost"} {
+	return req
+}
+
+func TestTerminalHandshake(t *testing.T) {
+	const httpOrigin, httpsOrigin = "http://localhost:8080", "https://localhost:8080"
+	for _, tc := range []struct {
+		name, base string
+		origins    []string
+		allowed    bool
+	}{
+		{"direct HTTP", httpOrigin, []string{httpOrigin}, true},
+		{"direct HTTPS", httpsOrigin, []string{httpsOrigin}, true},
+		{"HTTPS proxy", httpOrigin, []string{"https://LOCALHOST:8080"}, true},
+		{"HTTP origin over TLS", httpsOrigin, []string{httpOrigin}, false},
+		{"other host", httpOrigin, []string{"https://other.invalid:8080"}, false},
+		{"other port", httpOrigin, []string{"https://localhost"}, false},
+		{"invalid scheme", httpOrigin, []string{"ftp://localhost:8080"}, false},
+		{"malformed", httpOrigin, []string{"https://["}, false},
+		{"missing", httpOrigin, nil, false},
+		{"duplicate", httpOrigin, []string{httpOrigin, httpOrigin}, false},
+		{"userinfo", httpOrigin, []string{"http://user@localhost:8080"}, false},
+		{"path", httpOrigin, []string{httpOrigin + "/path"}, false},
+		{"query", httpOrigin, []string{httpOrigin + "?x"}, false},
+		{"fragment", httpOrigin, []string{httpOrigin + "#x"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := linuxTerminalRequest(tc.base + "/terminal")
+			for _, origin := range tc.origins {
+				req.Header.Add("Origin", origin)
+			}
+			res := httptest.NewRecorder()
+			if ok := terminalHandshake(res, req); ok != tc.allowed || (!ok && res.Code != http.StatusForbidden) {
+				t.Fatalf("handshake allowed=%v, status=%d", ok, res.Code)
+			}
+		})
+	}
+}
+
+func TestLinuxTerminal(t *testing.T) {
+	a, m, in := linuxFixture(t)
+	h := a.routes(nil)
+	s := readJSON[Service](t, request(t, h, "POST", "/api/services", in, 201))
+	req := linuxTerminalRequest("http://localhost:8080/api/services/" + s.ID + "/linux/terminal")
+	for _, origin := range []string{"", "ftp://localhost:8080", "http://evil.invalid", "http://localhost"} {
 		req.Header.Set("Origin", origin)
 		res := httptest.NewRecorder()
 		h.ServeHTTP(res, req)
@@ -433,7 +473,7 @@ func TestLinuxTerminal(t *testing.T) {
 			t.Fatal(origin, res.Code)
 		}
 	}
-	req.Header.Set("Origin", "http://localhost:8080")
+	req.Header.Set("Origin", "https://localhost:8080")
 	client, server := net.Pipe()
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(6 * time.Second))

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,11 +21,12 @@ import (
 )
 
 func terminalHandshake(w http.ResponseWriter, r *http.Request) bool {
-	scheme := "http://"
-	if r.TLS != nil {
-		scheme = "https://"
-	}
-	if len(r.Header.Values("Origin")) != 1 || r.Host == "" || !strings.EqualFold(r.Header.Get("Origin"), scheme+r.Host) {
+	// A proxy can terminate HTTPS before the HTTP hop. Still require a bare origin with the exact Host and port.
+	origin := r.Header.Get("Origin")
+	originURL, err := url.Parse(origin)
+	if len(r.Header.Values("Origin")) != 1 || err != nil || r.Host == "" || !strings.EqualFold(originURL.Host, r.Host) ||
+		(originURL.Scheme != "http" && originURL.Scheme != "https") || (r.TLS != nil && originURL.Scheme != "https") ||
+		!strings.EqualFold(origin, originURL.Scheme+"://"+originURL.Host) {
 		fail(w, 403, "仅允许同源终端连接")
 		return false
 	}

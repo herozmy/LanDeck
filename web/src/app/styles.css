@@ -423,7 +423,7 @@ input::placeholder { color: var(--text-3); }
   .actions > .btn { flex: 1 1 auto; }
   .topbar:not(.overview-summary) .actions { flex-wrap: nowrap; gap: 6px; }
   .btn, .tab, .op-btn, .close-btn { min-height: 44px; }
-  .topbar:not(.overview-summary) .actions > .btn { min-height: 36px; padding: 6px 10px; font-size: 12px; }
+  .topbar:not(.overview-summary) .actions .btn { min-height: 36px; padding: 6px 10px; font-size: 12px; }
   .close-btn { width: 44px; }
   input:not([type=checkbox]), select { min-height: 44px; font-size: 16px; }
   select { height: 44px; line-height: 42px; }
@@ -1034,17 +1034,19 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
 
 /* Linux monitoring and SSH */
 .service-probes:has(> :last-child:nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.linux-panel :is(.stat-sub, .page-sub, .badge) { overflow-wrap: anywhere; white-space: normal; }
 .linux-panel .topbar { position: relative; z-index: 2; }
-.linux-section { margin-top: 20px; }
+.linux-panel :is(.stat-v, .stat-sub) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .linux-section h2 { font-size: 15px; font-weight: 650; }
 .linux-section h2 span { margin-left: 5px; font-weight: 500; }
-.linux-filters { flex-wrap: nowrap; }
-.linux-filters input { width: min(230px, 48vw); min-width: 0; }
-.linux-filters select { width: auto; }
-.linux-table { display: block; max-height: 62vh; overflow: auto; }
+.linux-section .vm-card, .linux-section .badge { overflow-wrap: anywhere; white-space: normal; }
+.linux-section .vm-card-right { max-width: 60%; font-size: 12px; }
+.linux-section .vm-card .bar-bg { margin-top: 2px; }
+@media (min-width: 768px) {
+  .linux-table { display: block; }
+}
+.linux-table:has(.overflow-items) { position: relative; z-index: 1; }
 .linux-table table { table-layout: auto; }
-.linux-table th { width: auto; position: sticky; top: 0; z-index: 1; white-space: nowrap; }
+.linux-table th { width: auto; position: sticky; top: 72px; z-index: 1; white-space: nowrap; }
 .linux-table td { font-variant-numeric: tabular-nums; }
 .linux-table td:first-child { color: var(--text); }
 .linux-table td:first-child .mono { font-size: 12.5px; }
@@ -1057,25 +1059,20 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   padding: 14px; border-radius: 10px; line-height: 1.7; margin-top: 12px; max-height: 58vh; overflow: auto; }
 .linux-terminal { background: var(--glass); box-shadow: var(--shadow); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
 .linux-console { background: #0c1017; padding: 10px; border-radius: 10px; margin-bottom: 10px; }
-.linux-console > div { height: clamp(280px, 53dvh, 760px); }
-.linux-console .xterm { height: 100%; }
-@media (max-width: 900px) {
-  .linux-table { max-height: none; background: none; box-shadow: none; border: 0; border-radius: 0; overflow: visible; }
-  .linux-table table { display: block; }
-  .linux-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .linux-table tbody { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 10px; }
-  .linux-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 10px 14px;
-    border: 1px solid var(--border); padding: 13px; border-radius: var(--radius); background: var(--glass); box-shadow: var(--shadow); }
-  .linux-table td { padding: 0; border: none; min-width: 0; }
-  .linux-table td:first-child, .linux-table td:has(.op-group) { grid-column: 1 / -1; width: auto; }
-  .linux-table td:not(:first-child, :has(.op-group))::before { content: attr(data-label); display: block; color: var(--text-3); font-size: 11px; margin-bottom: 2px; }
-  .linux-table .op-group { border-top: 1px solid var(--border); padding-top: 10px; flex-wrap: wrap; }
-  .linux-table .op-btn { min-height: 44px; padding-inline: 8px; flex: 1; }
-  .linux-panel .overflow-item { min-height: 44px; }
-}
+/* The visual viewport can shrink independently of dvh when a keyboard opens, including in landscape. */
+.linux-console > div { height: clamp(280px, 53dvh, 760px); max-height: max(96px, calc(var(--terminal-viewport, 100dvh) - 210px)); }
+.linux-console .xterm { height: 100%; touch-action: manipulation; }
+.linux-console .xterm-helper-textarea { font-size: 16px !important; }
+.linux-keys, .linux-command { display: flex; gap: 6px; margin-bottom: 10px; }
+.linux-keys { overflow-x: auto; overscroll-behavior-x: contain; }
+.linux-keys .btn { flex: none; min-width: 40px; padding-inline: 10px; touch-action: manipulation; }
+.linux-keys .btn:focus-visible { outline-offset: -3px; }
+.linux-keys [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.linux-command input[type=text] { min-width: 0; flex: 1; font-size: 16px; }
 @media (max-width: 767px) {
-  .linux-panel .topbar .actions .btn, .linux-panel .topbar ~ .tabs .tab { min-height: 44px; }
-  .linux-filters input { width: auto; max-width: none; flex: 1; }
-  .linux-panel .overflow-items { right: 50%; transform: translateX(50%); }
+  .linux-panel .topbar .overflow-menu { flex: 1 1 auto; }
+  .linux-panel .topbar .overflow-menu .btn { width: 100%; }
   .linux-terminal { padding: 10px; }
+  .linux-terminal .toolbar { flex-direction: row; align-items: center; }
+  .linux-keys .btn { min-width: 44px; }
 }
