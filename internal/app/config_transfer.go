@@ -310,13 +310,13 @@ func (a *app) importConfig(w http.ResponseWriter, r *http.Request) {
 			if exists {
 				result.Replaced++
 				// Normalization (notably http :8006) must not mask an edit.
-				if c.Services[i].URL == old.URL && c.Services[i].AuthMode == old.AuthMode {
+				if rec.needsCredential() && c.Services[i].URL == old.URL && c.Services[i].AuthMode == old.AuthMode {
 					a.store.retainCredential(old, &rec)
 				}
 			} else {
 				result.Added++
 			}
-			if rec.Adapter != "none" && !rec.HasCredential {
+			if rec.needsCredential() && !rec.HasCredential {
 				result.NeedCredentials++
 			}
 			st.Services[rec.ID] = rec

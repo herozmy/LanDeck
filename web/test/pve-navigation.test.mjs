@@ -45,7 +45,7 @@ const testServices = [
 function fixture(t, hash = '#/', { holdCatalog, holdProbe, holdSystem, holdAudit, auditFailure, holdImport, holdImportedConfig, importFailure,
   widgetFailure, auditEntries = [], viewportWidth = 1024, initialStorage = {}, backup,
   health = { status: 'ok', version: '1.2.3' }, extraUpdate, captureNavigation = false,
-  extraPVE, extraFNOS, extraROS, extraLinux, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
+  extraPVE, extraFNOS, extraROS, extraLinux, extraLocalDNS, mirrorDesktopToMobile = false, initialWidgets = { trigger: 'sparse', customized: true, widgets: [] },
   pveNodes = [{ node: 'pve', status: 'online' }], initialServices = testServices, initialPins = initialServices.map(s => s.id), initialGroups = [...new Set(initialServices.map(s => s.group).filter(Boolean))] } = {}) {
   const jsdomErrors = [];
   const virtualConsole = new VirtualConsole();
@@ -107,6 +107,10 @@ function fixture(t, hash = '#/', { holdCatalog, holdProbe, holdSystem, holdAudit
   let imported = false;
   let notifyConfig = { enabled: false, commands_enabled: false, allow_control: false, chat_id: '', api_base: '', failure_threshold: 2, notify_recovery: true, has_token: true };
   window.fetch = async (url, options) => {
+    // JSDOM runs Vite's modulepreload fallback. Resolve the same built assets as startApp.
+    if (url.startsWith(window.location.origin + '/assets/') && !options?.method) {
+      return new Response(readFileSync(new URL('.' + new URL(url).pathname, dist)));
+    }
     const { method, body } = options;
     calls.push({ url, method, signal: options.signal, body });
     const payload = body && JSON.parse(body);
@@ -206,6 +210,8 @@ function fixture(t, hash = '#/', { holdCatalog, holdProbe, holdSystem, holdAudit
       data = { host, guests };
     } else if (extraFNOS && (url.includes('/fnos/') || url === '/api/fnos/test')) {
       ({ data, status = 200 } = await extraFNOS({ url, method, payload }));
+    } else if (extraLocalDNS && url.startsWith('/api/localdns/')) {
+      ({ data, status = 200 } = await extraLocalDNS({ url, method, payload }));
     } else if (extraLinux && url.includes('/linux/')) {
       ({ data, status = 200 } = await extraLinux({ url, method, payload }));
     } else if (extraROS && url.includes('/ros/')) {
@@ -817,7 +823,7 @@ test('fresh installs show setup and backup actions, with only the desktop overvi
   button(settings, '关闭').click();
   await until(() => !document.querySelector('dialog'), 'notifications close');
   const adapter = () => document.querySelector('dialog[open] .service-type-grid [aria-pressed=true]');
-  for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['接入 Linux', 'linux'], ['添加普通服务', 'none']]) {
+  for (const [name, type] of [['接入 Proxmox VE', 'pve'], ['接入飞牛 NAS', 'fnos'], ['接入 RouterOS', 'ros'], ['接入 Linux', 'linux'], ['接入 LocalDNS', 'localdns'], ['添加普通服务', 'none']]) {
     button(welcome, name).click();
     await until(() => adapter()?.value === type, name + ' selects the adapter');
     button(document.querySelector('dialog'), '关闭').click();
@@ -1081,7 +1087,7 @@ test('service types share one TLS switch and PVE renders only the active credent
   await until(() => document.querySelector('.service-type-grid'), 'type choices ready');
   const form = document.querySelector('.service-modal form');
   const grid = form.querySelector('.service-type-grid');
-  assert.deepEqual([...grid.children].map(b => b.textContent), ['普通服务', 'Proxmox VE', '飞牛 NAS', 'RouterOS', 'Linux']);
+  assert.deepEqual([...grid.children].map(b => b.textContent), ['普通服务', 'Proxmox VE', '飞牛 NAS', 'RouterOS', 'Linux', 'LocalDNS']);
   assert.equal(grid.querySelector('[aria-pressed=true]').value, 'none');
   assert.equal(form.querySelector('select, #auth-heading, [role=tablist]'), null);
   const tls = form.querySelector('.service-switch-row input');
@@ -2479,13 +2485,13 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   const nasOptions = ['飞牛主机资源', '飞牛存储概况', '飞牛 Docker 速览', '飞牛操作动态'];
   const rosOptions = ['RouterOS 主机资源', 'RouterOS 接口流量', 'RouterOS DHCP 租约', 'RouterOS 操作动态'];
   const serviceOptions = ['添加 第一台', '编辑：第二台', '移出首页：第二台', '添加 Wiki'];
-  const allHeadings = ['服务卡片', 'PVE 模块（独立服务分组）', '飞牛 NAS 模块', 'ROS 路由模块', 'Linux 模块', '通用与主机模块', '自由定制卡片'];
+  const allHeadings = ['服务卡片', 'PVE 模块（独立服务分组）', '飞牛 NAS 模块', 'ROS 路由模块', 'Linux 模块', 'LocalDNS 模块', '通用与主机模块', '自由定制卡片'];
   assert.deepEqual(headings(), allHeadings);
-  assert.deepEqual(sections().map(options), [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], generalOptions, customOptions]);
+  assert.deepEqual(sections().map(options), [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], ['LocalDNS 概览'], generalOptions, customOptions]);
   assert.equal(sections()[1], dialog().querySelector('.widget-group-card'));
   assert.equal(button(nav(), '全部').getAttribute('aria-pressed'), 'true');
   assert.deepEqual([...nav().querySelectorAll('button')].slice(1).map(item => item.textContent.trim()),
-    ['服务卡片 · 3', 'PVE 模块 · 3', '飞牛 NAS 模块 · 4', 'ROS 路由模块 · 4', 'Linux 模块 · 2', '通用与主机 · 2', '自由定制 · 2']);
+    ['服务卡片 · 3', 'PVE 模块 · 3', '飞牛 NAS 模块 · 4', 'ROS 路由模块 · 4', 'Linux 模块 · 2', 'LocalDNS 模块 · 1', '通用与主机 · 2', '自由定制 · 2']);
   assert.equal(binding().value, 'pve-2', 'defaults to the pinned PVE');
   assert.deepEqual([...binding().options].map(option => option.value), ['pve-1', 'pve-2']);
   binding().value = 'pve-1';
@@ -2502,10 +2508,12 @@ test('widget picker isolates adapter groups and saves the selected PVE binding',
   assert.equal(binding().value, 'pve-1');
   await filter('飞牛 NAS 模块', [nasOptions]);
   assert.ok([...sections()[0].querySelectorAll('.widget-options button')].every(item => item.disabled));
+  await filter('LocalDNS 模块', [['LocalDNS 概览']]);
+  assert.ok(button(sections()[0], 'LocalDNS 概览').disabled);
   await filter('通用与主机', [generalOptions]);
   assert.equal(binding(), null);
   await filter('自由定制', [customOptions]);
-  await filter('全部', [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], generalOptions, customOptions]);
+  await filter('全部', [serviceOptions, pveOptions, nasOptions, rosOptions, ['Linux 主机资源', 'Linux 操作动态'], ['LocalDNS 概览'], generalOptions, customOptions]);
   assert.deepEqual(headings(), allHeadings);
   await filter('PVE 模块', [pveOptions]);
   button(sections()[0], 'PVE 实例速览').click();
@@ -5404,4 +5412,228 @@ test('Linux overview shares the dashboard, renders audit and routes to hosts wit
   assert.equal(window.location.hash, '#/linux/linux-1');
   assert.doesNotMatch(document.querySelector('.linux-panel .tabs').textContent, /Docker/);
   assert.ok(!calls.some(c => c.url.includes('/pve/nodes')));
+});
+
+const dnsService = { ...testServices[0], id: 'dns-1', name: '家庭解析', adapter_type: 'localdns', auth_mode: undefined,
+  url: 'http://dns.invalid:9099', has_credential: false };
+const dnsBackup = { ...dnsService, id: 'dns-2', name: '备用解析', url: 'https://second.invalid' };
+function dnsMock() {
+  const aliases = { '10.10.10.10': 'ROS' };
+  const log = { query_time: 1798712840593, client_ip: '10.10.10.10', query_name: 'av1.xdrig.com', query_type: 'A', query_class: 'IN',
+    domain_set: 'cache_main', response_code: 'NOERROR', duration_ms: 0.49, cache: true, answers: [{ data: '28.0.3.119' }] };
+  const data = {
+    status: { version: 'FJMOS', dns_listen: '[::]:53', api_listen: '0.0.0.0:9099', stats: { total: 2872533, cache_hits: 2855285, domestic: 1651674 },
+      upstream_stats: [{ group: 'domestic', tag: '阿里UDP', protocol: 'udp', addr: '223.5.5.5', state: 'suspended', unhealthy: true,
+        recent_errors: [{ time: 1798234810, error: '等待回应超时' }], latency_p50_ms: 50, latency_p90_ms: 75, latency_p99_ms: 300 }] },
+    overview: { total_queries: 2872533, average_duration_ms: 0.49, client_count: 1, cache_entries: 24991, cache_bytes: 7938772,
+      budget_bytes: 80530636, healthy_upstreams: 0, unhealthy_upstreams: 1, capturing: true },
+    querylog_stats: { live_domain_count: 3399, capacity: 100000 }, querylog_status: { dropped_blocks: 0, capturing: true },
+    client_aliases: aliases, features: { adguard: false, block_aaaa: false, block_special_qtypes: true, client_policy: 'normal',
+      full_cache: true, request_blocking: true, route_cache: true, prefer_family: 'none' },
+    cache_settings: { cache_memory_mb: 128, caches: [{ key: 'main', tag: 'cache_main', entries: 24991, bytes: 7938772, budget_bytes: 80530636, max_entries: 300000 }] },
+    warnings: [],
+  };
+  return ({ url, method, payload }) => {
+    const { pathname, searchParams } = new URL(url, 'http://localhost');
+    const [, , adapter, id, ...parts] = pathname.split('/');
+    const path = parts.join('/');
+    assert.equal(adapter, 'localdns');
+    if (id === 'test' && method === 'POST') return { data: { ...data.status, latency_ms: 4, online: true } };
+    if (method === 'GET' && path === 'dashboard') return { data };
+    if (method === 'GET' && path === 'querylog/entries') {
+      const page = Number(searchParams.get('page'));
+      return { data: { logs: [{ ...log, query_name: page === 2 ? 'second.example' : id === 'dns-2' ? 'backup.example' : log.query_name }],
+        client_aliases: aliases, pagination: { current_page: page, total_pages: 2, total_items: 70, limit: 50 },
+        filters: { query_types: ['A', 'AAAA', '64'], domain_sets: ['cache_main', 'blocked'], response_codes: ['NOERROR', 'NXDOMAIN'] } } };
+    }
+    if (method === 'GET' && path.startsWith('querylog/rank/')) {
+      return { data: parts[2] === 'slowest' ? [log] : [{ key: { client: log.client_ip, domain: log.query_name, domain_set: log.domain_set }[parts[2]], count: 100000 }] };
+    }
+    if (method === 'PUT' && path === 'features') Object.assign(data.features, payload);
+    else if (method === 'POST' && ['querylog/start', 'querylog/stop'].includes(path)) data.overview.capturing = path === 'querylog/start';
+    else if (method !== 'POST' || !['querylog/clear', 'caches/main/flush'].includes(path)) assert.fail(method + ' ' + url);
+    return { status: 204 };
+  };
+}
+
+function dnsSelect(window, field, value) {
+  field.value = value;
+  field.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+
+test('LocalDNS setup submits only the base URL and TLS setting for a test and saves without credentials', async t => {
+  const { document, window, calls } = fixture(t, '#/', { initialServices: [], extraLocalDNS: dnsMock() });
+  await until(() => document.querySelector('.welcome'), 'welcome appears');
+  button(document, '接入 LocalDNS').click();
+  await until(() => document.querySelector('.service-modal form'), 'LocalDNS form');
+  const form = document.querySelector('.service-modal form');
+  assert.equal(form.querySelector('[aria-pressed=true]').value, 'localdns');
+  assert.equal(form.querySelector('#auth-heading, input[type=password]'), null);
+  assert.equal(form.querySelector('input[inputmode=url]').placeholder, 'http://10.10.10.53:9099');
+  setField(window, form.querySelector('input[required]'), '主解析');
+  setField(window, form.querySelector('input[inputmode=url]'), 'https://dns.invalid/proxy/');
+  form.querySelector('.service-switch-row input').click();
+  button(form, '测试连接').click();
+  await until(() => form.textContent.includes('FJMOS'), 'health check and version displayed');
+  const check = calls.find(call => call.url === '/api/localdns/test');
+  assert.equal(check.method, 'POST');
+  assert.deepEqual(JSON.parse(check.body), { url: 'https://dns.invalid/proxy', insecure_skip_verify: true });
+  button(form, '保存服务').click();
+  await until(() => !document.querySelector('.service-modal') && calls.some(c => c.url === '/api/services/new-0/probe'), 'probe after save');
+  const saved = JSON.parse(calls.find(c => c.method === 'POST' && c.url === '/api/services').body);
+  assert.equal(saved.probe_type, 'http');
+  assert.equal(saved.adapter_type, 'localdns');
+  assert.equal(saved.url, 'https://dns.invalid/proxy');
+  assert.equal(saved.insecure_skip_verify, true);
+  for (const key of ['username', 'password', 'auth_mode', 'token_id', 'token_secret', 'otp']) assert.ok(!(key in saved));
+});
+
+test('LocalDNS navigation, filters, pages, refresh and ranks use the selected server', async t => {
+  const root = '/api/localdns/dns-1/';
+  const mock = dnsMock();
+  let hold, release;
+  const { document, window, calls, intervals } = fixture(t, '#/localdns', { initialServices: [dnsService, dnsBackup], extraLocalDNS: async req => {
+    if (hold && req.url === root + 'dashboard') await hold;
+    return mock(req);
+  } });
+  const reads = path => calls.filter(call => call.url.startsWith(root + path));
+  await until(() => document.querySelector('.dns-table tbody tr') && document.querySelector('.dns-health'), 'LocalDNS ready');
+  assert.equal(window.location.hash, '#/localdns/dns-1');
+  assert.match(document.querySelector('.page-sub').textContent, /FJMOS.*53.*9099/);
+  assert.match(document.querySelector('.dns-health').textContent, /1,651,674.*阿里UDP.*等待回应超时/);
+  assert.match(document.querySelector('.dns-table').textContent, /ROS.*10.10.10.10.*av1.xdrig.com.*28.0.3.119.*cache_main.*NOERROR.*0.49 ms/);
+  const form = document.querySelector('.dns-filters');
+  setField(window, form.querySelector('[aria-label=关键词]'), 'av1.xdrig.com');
+  form.querySelector('[type=checkbox]').click();
+  dnsSelect(window, form.querySelector('[aria-label=记录类型]'), 'A');
+  dnsSelect(window, form.querySelector('[aria-label=分流集]'), 'cache_main');
+  dnsSelect(window, form.querySelector('[aria-label=响应码]'), 'NOERROR');
+  setField(window, form.querySelector('[aria-label=客户端过滤]'), '10.10.10.');
+  button(form, '筛选').click();
+  await until(() => reads('querylog/entries').length === 2 && document.querySelector('.dns-table tbody tr'), 'filtered records');
+  const query = () => Object.fromEntries(new URL(reads('querylog/entries').at(-1).url, window.location.href).searchParams);
+  const filters = { page: '1', limit: '50', q: 'av1.xdrig.com', exact: 'true', query_type: 'A', domain_set: 'cache_main', response_code: 'NOERROR', client_contains: '10.10.10.' };
+  assert.deepEqual(query(), filters);
+  button(document, '下一页').click();
+  await until(() => document.querySelector('.dns-table')?.textContent.includes('second.example'), 'second page');
+  assert.deepEqual(query(), { ...filters, page: '2' });
+  button(document.querySelector('.topbar'), '刷新').click();
+  await until(() => reads('querylog/entries').length === 4, 'manual refresh');
+  button(document, '重置').click();
+  await until(() => reads('querylog/entries').length === 5, 'reset filters');
+  assert.deepEqual(query(), { page: '1', limit: '50' });
+  button(document, '排行统计').click();
+  await until(() => document.querySelector('.dns-rank'), 'client rank');
+  assert.match(document.querySelector('.dns-rank').textContent, /ROS.*10.10.10.10.*100,000/);
+  for (const [key, label, expected] of [['domain', '高频域名', 'av1.xdrig.com'], ['domain_set', '分流集', 'cache_main'], ['slowest', '最慢查询', '28.0.3.119']]) {
+    button(document, label).click();
+    await until(() => document.querySelector('section[aria-label=排行统计]')?.textContent.includes(expected), 'rank ' + key);
+    assert.equal(reads('querylog/rank/' + key + '?limit=50').length, 1);
+  }
+  const dashboardReads = reads('dashboard').length;
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  for (const { ms, callback } of intervals.values()) if (ms === 15000) await callback();
+  assert.equal(reads('dashboard').length, dashboardReads);
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+  hold = new Promise(resolve => { release = resolve; });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await until(() => reads('dashboard').length > dashboardReads, 'resume dashboard');
+  button(await openNavigation(document, 'LocalDNS'), '备用解析').click();
+  await until(() => window.location.hash === '#/localdns/dns-2' && document.querySelector('.dns-table')?.textContent.includes('backup.example'), 'switch server');
+  assert.ok(reads('dashboard').at(-1).signal.aborted);
+  release();
+  assert.ok(!calls.some(c => c.url.startsWith('/api/services/dns-1/pve/')));
+});
+
+test('LocalDNS switches, policy, capture and destructive actions submit only the selected change', async t => {
+  const mock = dnsMock();
+  let reject = false;
+  const { document, window, calls } = fixture(t, '#/localdns/dns-1', { initialServices: [dnsService], viewportWidth: 390,
+    extraLocalDNS: req => reject && req.method === 'PUT' ? { status: 502, data: { error: '上游操作失败' } } : mock(req) });
+  const scope = () => document.querySelector('.localdns-panel');
+  const writes = () => calls.filter(c => c.url.startsWith('/api/localdns/') && c.method !== 'GET');
+  await until(() => scope()?.querySelector('.vm-cards .vm-card'), 'mobile query records');
+  button(scope(), '开关与缓存').click();
+  const toggle = () => scope().querySelector('input[aria-label="AdGuard 过滤"]');
+  await until(() => toggle() && !toggle().disabled, 'feature controls ready');
+  assert.equal(scope().querySelectorAll('[role=switch]').length, 6);
+  assert.equal(toggle().checked, false);
+  toggle().click();
+  await until(() => toggle().checked && !toggle().disabled, 'updated switch after refresh');
+  assert.deepEqual(JSON.parse(writes()[0].body), { adguard: true });
+  const policy = scope().querySelector('.dns-policy select');
+  assert.deepEqual([...policy.options].map(o => o.value), ['normal', 'listed_proxy_only', 'listed_direct']);
+  dnsSelect(window, policy, 'listed_direct');
+  await until(() => policy.value === 'listed_direct' && !policy.disabled, 'updated policy');
+  assert.deepEqual(JSON.parse(writes()[1].body), { client_policy: 'listed_direct' });
+  reject = true;
+  toggle().click();
+  await until(() => scope().querySelector('[role=alert]')?.textContent.includes('上游操作失败') && !toggle().disabled, 'failed write is reported');
+  assert.equal(toggle().checked, true, 'failed change is not shown as applied');
+  reject = false;
+  for (const [label, expected] of [['停止捕获', '开始捕获'], ['开始捕获', '停止捕获']]) {
+    const capture = button(scope(), label);
+    capture.click();
+    await until(() => capture.textContent === expected && !capture.disabled, 'capture ' + label);
+  }
+  for (const name of ['清空日志', '清空缓存池 main']) {
+    const before = writes().length;
+    button(scope(), name).click();
+    await until(() => document.querySelector('dialog[open]'), 'confirmation required');
+    button(document.querySelector('dialog'), '取消').click();
+    await until(() => !document.querySelector('dialog'), 'cancelled');
+    assert.equal(writes().length, before);
+    button(scope(), name).click();
+    await until(() => document.querySelector('dialog[open]'), 'second confirmation');
+    button(document.querySelector('dialog'), '确认清空').click();
+    await until(() => writes().length === before + 1 && !toggle().disabled && !document.querySelector('dialog'), 'confirmed once');
+  }
+  assert.deepEqual(writes().map(c => [c.method, c.url]), [
+    ...Array(3).fill(['PUT', '/api/localdns/dns-1/features']),
+    ['POST', '/api/localdns/dns-1/querylog/stop'], ['POST', '/api/localdns/dns-1/querylog/start'],
+    ['POST', '/api/localdns/dns-1/querylog/clear'], ['POST', '/api/localdns/dns-1/caches/main/flush'],
+  ]);
+});
+
+for (const viewportWidth of [390, 1280]) test('LocalDNS overview shares a dashboard with the core device card at ' + viewportWidth, async t => {
+  const { document, calls, window } = fixture(t, '#/', { viewportWidth, initialServices: [dnsService], extraLocalDNS: dnsMock(), mirrorDesktopToMobile: true,
+    initialWidgets: { customized: true, trigger: 'always', widgets: [{ id: 'dns-summary', title: 'LocalDNS 概览', kind: 'localdns_overview', span: '1', service_id: 'dns-1' }] } });
+  const widget = () => document.querySelector('[data-kind=localdns_overview]');
+  await until(() => widget()?.textContent.includes('0.49 ms'), 'DNS widget metrics');
+  const card = document.querySelector('.core-card[data-adapter=localdns]');
+  assert.match(card.textContent, /总查询2,872,533.*平均延迟0.49 ms.*健康上游0 . 1/);
+  assert.doesNotMatch(document.body.textContent, /尚未配置凭证/);
+  assert.match(widget().textContent, /2,872,533.*0.49 ms.*24,991.*7.6 MiB.*上游健康.*日志捕获中/);
+  assert.deepEqual(calls.filter(c => c.url.startsWith('/api/localdns/')).map(c => c.url), ['/api/localdns/dns-1/dashboard']);
+  if (viewportWidth < 768) button(card, 'LocalDNS 控制').click();
+  else button(widget(), 'LocalDNS 控制 →').click();
+  await until(() => window.location.hash === '#/localdns/dns-1' && document.querySelector('.localdns-panel'), 'open from home');
+});
+
+test('LocalDNS joins the four-slot mobile dock and more sheet with all five native types', async t => {
+  const { document, window } = fixture(t, '#/', { viewportWidth: 390, initialServices: [testServices[0], nasService, routerService, linuxService, dnsService, dnsBackup],
+    extraLocalDNS: dnsMock(), extraROS: () => ({ data: rosDashboard }), extraFNOS: () => ({ data: nasDashboard }), extraLinux: () => ({ data: linuxDashboard() }) });
+  await until(() => document.querySelector('.mobile-dock .dock-more'), 'five adapters available');
+  const dock = document.querySelector('.mobile-dock');
+  const more = button(dock, '更多');
+  assert.equal(dock.children.length, 4);
+  assert.deepEqual([...dock.children].slice(0, 3).map(slot => slot.textContent), ['总览', 'PVE', '飞牛 NAS']);
+  assert.equal(more.querySelector('.dock-badge').textContent, '3');
+  const sheet = () => document.querySelector('.action-sheet[aria-label=更多设备]');
+  more.click();
+  await until(sheet, 'overflow sheet');
+  assert.deepEqual([...sheet().querySelectorAll('.dock-sheet-group h2')].map(el => el.textContent), ['RouterOS 1 台', 'Linux 1 台', 'LocalDNS 2 台']);
+  button(sheet(), dnsBackup.name).click();
+  await until(() => window.location.hash === '#/localdns/dns-2' && document.querySelector('.localdns-panel .vm-card') && !sheet(), 'active mobile DNS instance');
+  assert.ok(more.matches('[aria-current=page][aria-label=LocalDNS]'));
+  assert.match(document.querySelector('.localdns-panel .vm-card').textContent, /backup.example.*28.0.3.119.*ROS.*10.10.10.10/);
+  more.click();
+  await until(sheet, 'sheet reopened');
+  assert.ok(button(sheet(), dnsBackup.name).matches('[aria-current=page]'));
+  button(sheet(), dnsService.name).click();
+  await until(() => window.location.hash === '#/localdns/dns-1' && document.querySelector('.localdns-panel .vm-card')?.textContent.includes('av1.xdrig.com'), 'mobile DNS switch');
+  window.innerWidth = 1024;
+  window.dispatchEvent(new window.Event('resize'));
+  await until(() => !document.querySelector('.mobile-dock') && document.querySelector('.localdns-panel .dns-table'), 'desktop records after resize');
+  assert.ok(button(document.querySelector('.nav-tabs'), 'LocalDNS').matches('[aria-current=page]'));
 });

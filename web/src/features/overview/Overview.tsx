@@ -63,11 +63,12 @@ function shortcutIcon(name: string) {
   return 'host';
 }
 
-const devices = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
+const devices = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux', localdns: 'LocalDNS' };
 function deviceKPI(service: Service, feed?: Feed) {
-  if (!service.has_credential) return '尚未配置凭证';
+  if (service.adapter_type !== 'localdns' && !service.has_credential) return '尚未配置凭证';
   if (feed?.error) return '设备状态不可用';
   const { guests, nas, router, linux } = feed ?? {};
+  if (feed?.localdns) return feed.localdns.status?.version || 'LocalDNS';
   if (linux) return linux.host.os;
   if (guests) return `${guests.filter(guest => guest.status === 'running').length} / ${guests.length} 实例运行`;
   if (nas) return (nas.warnings?.storage ? '—' : nas.pools.length) + ' 存储池 · ' +
@@ -85,8 +86,17 @@ function runningMetric(label: string, running: number, total: number) {
 }
 
 function deviceMetrics(service: Service, feed?: Feed) {
-  if (!service.has_credential || !feed || feed.error) return <p role="status">{deviceKPI(service, feed)}</p>;
+  if ((service.adapter_type !== 'localdns' && !service.has_credential) || !feed || feed.error) return <p role="status">{deviceKPI(service, feed)}</p>;
   const { clusterHost, guests, nas, router, linux } = feed;
+  if (feed.localdns) {
+    const { total_queries, average_duration_ms, healthy_upstreams, unhealthy_upstreams } = feed.localdns.overview;
+    return <>
+      {metric('总查询', total_queries?.toLocaleString('zh-CN') ?? '—')}
+      {metric('平均延迟', average_duration_ms == null ? '—' : average_duration_ms.toFixed(2) + ' ms')}
+      {healthy_upstreams == null || unhealthy_upstreams == null ? metric('健康上游', '—')
+        : runningMetric('健康上游', healthy_upstreams, healthy_upstreams + unhealthy_upstreams)}
+    </>;
+  }
   if (linux) {
     const { cpu_percent, memory } = linux.host;
     const disk = linux.disks.find(d => d.mount === '/') ?? linux.disks[0];
@@ -200,7 +210,7 @@ const columnsKey = 'landeck-overview-columns';
 type HomeProps = {
   mobile: boolean; services: Service[]; layout: boolean; setLayout: (active: boolean) => void;
   probing: boolean; runProbes: () => void; overviewRefresh: number;
-  edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void; openLinux: (id: string) => void;
+  edit: (service: Service) => void; openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void; openLinux: (id: string) => void; openLocalDNS: (id: string) => void;
   saveWidgets: (value: OverviewWidgetUpdate) => Promise<boolean>;
   savingWidgets: boolean; widgetError: string; system?: SystemInfo; systemError: string; openAudit: () => void;
 };
@@ -216,6 +226,7 @@ export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomePr
       <button className="btn" onClick={() => add('fnos')}><Icon name="fnos" />接入飞牛 NAS</button>
       <button className="btn" onClick={() => add('ros')}><Icon name="ros" />接入 RouterOS</button>
       <button className="btn" onClick={() => add('linux')}><Icon name="linux" />接入 Linux</button>
+      <button className="btn" onClick={() => add('localdns')}><Icon name="localdns" />接入 LocalDNS</button>
       <button className="btn" onClick={() => add('none')}><Icon name="plus" />添加普通服务</button>
     </div>
     <button className="btn" onClick={openBackup}><Icon name="backup" />从备份导入配置</button>
@@ -224,7 +235,7 @@ export function HomeServices({ add, openBackup, widgetLayout, ...props }: HomePr
   return <HomeModules {...props} widgetLayout={widgetLayout} />;
 }
 
-function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, overviewRefresh, edit, openPVE, openFNOS, openROS, openLinux,
+function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, overviewRefresh, edit, openPVE, openFNOS, openROS, openLinux, openLocalDNS,
   widgetLayout, saveWidgets, savingWidgets, widgetError, system, systemError, openAudit }: HomeProps & { widgetLayout: OverviewWidgets }) {
   const [localDesktopColumns] = useState<DesktopColumns>(() => {
     const stored = localStorage.getItem(columnsKey) ?? localStorage.getItem('homelable-overview-columns');
@@ -294,6 +305,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
   function openDevice(service: Service) {
     if (service.adapter_type === 'pve') openPVE(service.id);
     else if (service.adapter_type === 'fnos') openFNOS(service.id);
+    else if (service.adapter_type === 'localdns') openLocalDNS(service.id);
     else if (service.adapter_type === 'linux') openLinux(service.id);
     else if (service.adapter_type === 'ros') openROS(service.id);
     else edit(service);
@@ -336,6 +348,11 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
         if (warning) addAttention('fnos-warn:' + service.id + ':' + key, service.name + ' · ' + warning, open);
       }
       for (const row of nas.containers) if (row.locked) lock(row.id, row.name);
+    }
+    if (feed.localdns) {
+      const count = feed.localdns.overview.unhealthy_upstreams;
+      if (count) addAttention('localdns:' + service.id, service.name + ' 有 ' + count + ' 个上游异常或近期有错误', open);
+      for (const warning of feed.localdns.warnings) addAttention('localdns:' + service.id + ':' + warning, service.name + ' · ' + warning, open);
     }
     if (feed.linux) {
       const { host, systemd, docker, warnings } = feed.linux;
@@ -392,7 +409,7 @@ function HomeModules({ mobile, services, layout, setLayout, probing, runProbes, 
         edit={() => edit(service)} open={() => openDevice(service)} sortProps={sortProps} controls={tools} />;
     }
     return <WidgetCard key={id} widget={widget} mobile={mobile} {...readWidget(widget)} services={services} system={system} systemError={systemError}
-      openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} openAudit={openAudit} sortProps={sortProps} tools={tools} />;
+      openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} openLocalDNS={openLocalDNS} openAudit={openAudit} sortProps={sortProps} tools={tools} />;
   }
 
   const layoutLabel = layout ? '完成布局' : '调整布局';

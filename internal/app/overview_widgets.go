@@ -198,7 +198,7 @@ func (a *app) saveWidgets(w http.ResponseWriter, r *http.Request) {
 		saved = *layout
 		return nil
 	}); err != nil {
-		if errors.Is(err, errFNOSWidgetBinding) || errors.Is(err, errROSWidgetBinding) || errors.Is(err, errLinuxWidgetBinding) || errors.Is(err, errServiceCardBinding) {
+		if errors.Is(err, errFNOSWidgetBinding) || errors.Is(err, errROSWidgetBinding) || errors.Is(err, errLinuxWidgetBinding) || errors.Is(err, errLocalDNSWidgetBinding) || errors.Is(err, errServiceCardBinding) {
 			fail(w, 400, err.Error())
 		} else {
 			internal(w, err)
@@ -257,6 +257,8 @@ func validateWidgetBindings(widgets, previous []OverviewWidget, services map[str
 		switch {
 		case isFNOSWidget(widget.Kind) && services[widget.ServiceID].Adapter != "fnos":
 			bindingErr = errFNOSWidgetBinding
+		case widget.Kind == "localdns_overview" && services[widget.ServiceID].Adapter != "localdns":
+			bindingErr = errLocalDNSWidgetBinding
 		case isLinuxWidget(widget.Kind) && services[widget.ServiceID].Adapter != "linux":
 			bindingErr = errLinuxWidgetBinding
 		case isROSWidget(widget.Kind) && services[widget.ServiceID].Adapter != "ros":
@@ -286,6 +288,8 @@ func isFNOSWidget(kind string) bool {
 	return slices.Contains([]string{"fnos_host", "fnos_storage", "fnos_docker", "fnos_audit"}, kind)
 }
 
+var errLocalDNSWidgetBinding = errors.New("LocalDNS 模块必须关联 LocalDNS 服务")
+
 var errLinuxWidgetBinding = errors.New("Linux 模块必须关联 Linux 服务")
 
 func isLinuxWidget(kind string) bool { return kind == "linux_host" || kind == "linux_audit" }
@@ -301,8 +305,9 @@ func (w *OverviewWidget) validate() error {
 	fnos := isFNOSWidget(w.Kind)
 	ros := isROSWidget(w.Kind)
 	linux := isLinuxWidget(w.Kind)
+	localDNS := w.Kind == "localdns_overview"
 	card := w.Kind == "service_card"
-	if !pve && !fnos && !ros && !linux && !card && !slices.Contains([]string{"host_summary", "recent_audit", "custom_links", "custom_notes"}, w.Kind) {
+	if !pve && !fnos && !ros && !linux && !localDNS && !card && !slices.Contains([]string{"host_summary", "recent_audit", "custom_links", "custom_notes"}, w.Kind) {
 		return fmt.Errorf("模块类型无效")
 	}
 	if w.Span != "1" && w.Span != "full" {
@@ -322,13 +327,16 @@ func (w *OverviewWidget) validate() error {
 	if fnos && w.ServiceID == "" {
 		return errFNOSWidgetBinding
 	}
+	if localDNS && w.ServiceID == "" {
+		return errLocalDNSWidgetBinding
+	}
 	if linux && w.ServiceID == "" {
 		return errLinuxWidgetBinding
 	}
 	if ros && w.ServiceID == "" {
 		return errROSWidgetBinding
 	}
-	if w.ServiceID != "" && ((!pve && !fnos && !ros && !linux && !card && w.Kind != "recent_audit") || !widgetLabel(w.ServiceID, 128) || strings.TrimSpace(w.ServiceID) != w.ServiceID) {
+	if w.ServiceID != "" && ((!pve && !fnos && !ros && !linux && !localDNS && !card && w.Kind != "recent_audit") || !widgetLabel(w.ServiceID, 128) || strings.TrimSpace(w.ServiceID) != w.ServiceID) {
 		return fmt.Errorf("模块关联服务无效")
 	}
 	if w.Node != "" && (!pve || !nodeName.MatchString(w.Node)) {
@@ -353,4 +361,51 @@ func (w *OverviewWidget) validate() error {
 		}
 	}
 	return nil
+}
+
+// A missing section must remain distinguishable from a measured zero on both home cards.
+type localDNSOverview struct {
+	TotalQueries      *int64   `json:"total_queries"`
+	AverageDurationMS *float64 `json:"average_duration_ms"`
+	ClientCount       *int64   `json:"client_count"`
+	CacheEntries      *int64   `json:"cache_entries"`
+	CacheBytes        *int64   `json:"cache_bytes"`
+	BudgetBytes       *int64   `json:"budget_bytes"`
+	Healthy           *int     `json:"healthy_upstreams"`
+	Unhealthy         *int     `json:"unhealthy_upstreams"`
+	Capturing         *bool    `json:"capturing"`
+}
+
+func (d *localDNSDashboard) overview() localDNSOverview {
+	var o localDNSOverview
+	if s := d.Status; s != nil {
+		o.TotalQueries, o.CacheEntries = &s.Stats.Total, &s.CacheEntries
+		unhealthy := 0
+		for _, u := range s.Upstreams {
+			if u.Unhealthy {
+				unhealthy++
+			}
+		}
+		healthy := len(s.Upstreams) - unhealthy
+		o.Healthy, o.Unhealthy = &healthy, &unhealthy
+	}
+	if q := d.QueryStats; q != nil {
+		o.TotalQueries, o.AverageDurationMS, o.ClientCount, o.Capturing = &q.TotalQueries, &q.AverageDurationMS, &q.ClientCount, q.Capturing
+	}
+	if q := d.QueryStatus; q != nil && q.Capturing != nil {
+		o.Capturing = q.Capturing
+	}
+	if c := d.Cache; c != nil {
+		var entries, used, budget int64
+		for _, pool := range c.Caches {
+			entries += pool.Entries
+			used += pool.Bytes
+			budget += pool.BudgetBytes
+		}
+		o.CacheBytes, o.BudgetBytes = &used, &budget
+		if o.CacheEntries == nil {
+			o.CacheEntries = &entries
+		}
+	}
+	return o
 }

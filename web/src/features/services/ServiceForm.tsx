@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, message, servicePath, type LinuxTest, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from '../../shared/api';
+import { api, localDNSPaths, message, servicePath, type LocalDNSTest, type LinuxTest, type FNOSHost, type ROSTest, type Service, type ServiceDraft, type TestResult } from '../../shared/api';
 import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 
@@ -14,6 +14,7 @@ const serviceTypes = [
   { type: 'fnos', label: '飞牛 NAS', placeholder: '例如 飞牛 NAS', hint: '推荐 https://IP:5667' },
   { type: 'ros', label: 'RouterOS', placeholder: '例如 RouterOS 主路由', hint: '推荐 www-ssl' },
   { type: 'linux', label: 'Linux', placeholder: '例如 家用服务器', hint: '默认端口 22' },
+  { type: 'localdns', label: 'LocalDNS', placeholder: '例如 家庭 DNS', hint: '无需填写 API 路径' },
 ] as const;
 
 const probes = [['http', 'HTTP / HTTPS'], ['tcp', 'TCP 端口'], ['none', '关闭探活']] as const;
@@ -231,10 +232,11 @@ export function ServiceForm({ initial, close, saved, remove }: {
   const [newGroup, setNewGroup] = useState<string>();
   const [groupError, setGroupError] = useState('');
   const groupsRequest = useRef<AbortController>(null);
-  const [result, setResult] = useState<TestResult | FNOSHost | ROSTest | LinuxTest>();
+  const [result, setResult] = useState<TestResult | FNOSHost | ROSTest | LinuxTest | LocalDNSTest>();
   const [error, setError] = useState('');
   const form = useRef<HTMLFormElement>(null);
   const [discovered, setDiscovered] = useState('');
+  const localdns = value.adapter_type === 'localdns';
   const linux = value.adapter_type === 'linux';
   const privateKey = linux && value.auth_mode !== 'password';
   const pve = value.adapter_type === 'pve';
@@ -284,6 +286,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
 
   function payload(): Omit<ServiceDraft, 'sort_order'> {
     const { token_id, token_secret, username, password, otp, passphrase, ssh_host_fingerprint, sort_order, ...service } = value;
+    if (localdns) return { ...service, url: currentURL.replace(/\/+$/, ''), auth_mode: undefined };
     if (linux) return { ...service, url: currentURL, username, password, auth_mode: privateKey ? 'ssh_key' : 'password',
       ssh_host_fingerprint: ssh_host_fingerprint?.trim(), passphrase: privateKey ? passphrase : undefined };
     if (fnos) return { ...service, auth_mode: 'password', username, password, otp };
@@ -308,11 +311,11 @@ export function ServiceForm({ initial, close, saved, remove }: {
   function selectAdapter(adapter_type: ServiceDraft['adapter_type']) {
     if (adapter_type !== 'ros') setTab('basic');
     setValue(current => {
-      if (adapter_type !== current.adapter_type && (adapter_type === 'linux' || current.adapter_type === 'linux')) {
+      if (adapter_type !== current.adapter_type && (adapter_type === 'linux' || current.adapter_type === 'linux' || adapter_type === 'localdns' || current.adapter_type === 'localdns')) {
         const ssh = adapter_type === 'linux';
         return { ...current, adapter_type, username: undefined, password: undefined, otp: undefined, passphrase: undefined,
           token_id: undefined, token_secret: undefined, ssh_host_fingerprint: undefined, insecure_skip_verify: false,
-          probe_type: ssh ? 'tcp' : 'http', auth_mode: ssh ? 'ssh_key' : adapter_type === 'pve' ? 'token' : 'password' };
+          probe_type: ssh ? 'tcp' : 'http', auth_mode: adapter_type === 'localdns' ? undefined : ssh ? 'ssh_key' : adapter_type === 'pve' ? 'token' : 'password' };
       }
       const account = adapter_type === 'fnos' || adapter_type === 'ros';
       if (adapter_type === current.adapter_type || (!account && current.adapter_type !== 'fnos' && current.adapter_type !== 'ros')) {
@@ -335,7 +338,9 @@ export function ServiceForm({ initial, close, saved, remove }: {
     setPending('test'); setError(''); setResult(undefined);
     setDiscovered('');
     try {
-      const response = await api<TestResult | FNOSHost | ROSTest | LinuxTest>('/api/' + value.adapter_type + '/test', 'POST', payload());
+      const response = localdns
+        ? await api<LocalDNSTest>(localDNSPaths.test, 'POST', { url: payload().url, insecure_skip_verify: value.insecure_skip_verify })
+        : await api<TestResult | FNOSHost | ROSTest | LinuxTest>('/api/' + value.adapter_type + '/test', 'POST', payload());
       setResult(response);
       if ('ssh_host_fingerprint' in response && !value.ssh_host_fingerprint?.trim()) setDiscovered(response.ssh_host_fingerprint);
     } catch (e) {
@@ -404,8 +409,8 @@ export function ServiceForm({ initial, close, saved, remove }: {
               <div className="grid-2">
                 <label>服务名称<input required maxLength={80} placeholder={selectedType.placeholder}
                   value={value.name} onChange={e => update('name', e.target.value)} /></label>
-                <label><span className="service-url-label">{linux ? 'SSH 地址' : '内网访问地址'}<small>{selectedType.hint}</small></span>
-                  <input required inputMode="url" className="mono" placeholder={linux ? 'ssh://192.168.1.20:22' : fnos ? 'https://IP:5667' : 'https://主机:端口'}
+                <label><span className="service-url-label">{localdns ? '基础地址（Base URL）' : linux ? 'SSH 地址' : '内网访问地址'}<small>{selectedType.hint}</small></span>
+                  <input required inputMode="url" className="mono" placeholder={localdns ? 'http://10.10.10.53:9099' : linux ? 'ssh://192.168.1.20:22' : fnos ? 'https://IP:5667' : 'https://主机:端口'}
                     aria-describedby={urlDescribedBy} value={value.url} onChange={e => update('url', e.target.value)} /></label>
               </div>
               {tlsWarning && <p className="status-note warning" id="adapter-tls-warning" role="alert">{tlsWarning}</p>}
@@ -488,7 +493,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
                 <div>
                   <h4>探活方式</h4>
                   <div className="seg service-probes" role="group" aria-label="探活方式">
-                    {probes.filter(([type]) => !linux || type !== 'http').map(([type, label]) => <button key={type} type="button" aria-pressed={value.probe_type === type}
+                    {probes.filter(([type]) => linux ? type !== 'http' : !localdns || type !== 'tcp').map(([type, label]) => <button key={type} type="button" aria-pressed={value.probe_type === type}
                       className={value.probe_type === type ? 'active' : ''} onClick={() => update('probe_type', type)}>{label}</button>)}
                   </div>
                 </div>
@@ -539,6 +544,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
       </div> : <div className="modal-foot">
         <div className="feedback" aria-live="polite">
           {error && <p className="status-note error">{error}</p>}
+          {result && 'dns_listen' in result && <p className="status-note success">测试连接成功 · {result.version} · DNS {result.dns_listen} · {result.latency_ms} ms</p>}
           {result && 'access' in result && <>
             <p className="status-note success">测试连接成功 · {result.model || '未知型号'} · {result.resource.version || '未知版本'} · {result.transport.toUpperCase()} · {result.access.known ? result.access.writable ? '读写可控' : '只读观测' : '权限未确认'}</p>
             {result.warnings.map(warning => <p key={warning} className="status-note warning">{warning}</p>)}
@@ -555,7 +561,7 @@ export function ServiceForm({ initial, close, saved, remove }: {
           {result && 'nodes' in result && <p className="status-note success">测试连接成功 · {result.nodes.map(n => n.node).join('、') || '无节点'} · {result.instance_count} 个实例{result.offline_nodes ? ' · ' + result.offline_nodes + ' 个离线节点未统计' : ''}</p>}
         </div>
         <div className="foot-btns">
-          {(pve || fnos || ros || linux) && <button className="btn" type="button" onClick={test} disabled={!!pending}>{pending === 'test' ? '正在测试…' : '测试连接'}</button>}
+          {(pve || fnos || ros || linux || localdns) && <button className="btn" type="button" onClick={test} disabled={!!pending}>{pending === 'test' ? '正在测试…' : '测试连接'}</button>}
           <button className="btn" type="button" onClick={close} disabled={!!pending}>取消</button>
           <button className="btn primary" disabled={!!pending}>{pending === 'save' ? '正在保存…' : '保存服务'}</button>
         </div>

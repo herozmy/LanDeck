@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,14 +47,18 @@ func (a *app) probe(ctx context.Context, s Service) *ProbeResult {
 	start := time.Now()
 	out := &ProbeResult{Status: "offline"}
 	if s.ProbeType == "http" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
+		target, upper := s.URL, 500
+		if s.Adapter == "localdns" {
+			target, upper = strings.TrimRight(s.URL, "/")+"/healthz", 300
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err == nil {
 			res, err := a.upstream(s.Insecure).Do(req)
 			if err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 				res.Body.Close()
 				out.HTTPStatus = res.StatusCode
-				if res.StatusCode >= 200 && res.StatusCode < 500 {
+				if res.StatusCode >= 200 && res.StatusCode < upper {
 					out.Status = "online"
 				}
 			}

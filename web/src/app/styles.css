@@ -350,11 +350,15 @@ input::placeholder { color: var(--text-3); }
 .service-tabs button[aria-selected=true] { border-color: var(--accent); color: var(--accent-ink); }
 .service-tabs button:focus-visible { outline-offset: -2px; }
 .service-type-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+@media (min-width: 768px) {
+  .service-type-grid:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .service-type-grid button, .group-chips button {
   --tint: var(--blue); display: flex; align-items: center; justify-content: center; gap: 7px;
   border: 1px solid var(--border); border-radius: 10px; color: var(--text-2); min-height: 42px; font-size: 13px; font-weight: 600;
 }
 .service-type-grid [value=pve] { --tint: var(--orange); }
+.service-type-grid [value=localdns] { --tint: var(--blue); }
 .service-type-grid [value=linux] { --tint: var(--green-ink); }
 .ssh-private-key { border: 1px solid var(--border); background: var(--surface); border-radius: 9px; padding: 8px 10px; resize: vertical; width: 100%; }
 .service-type-grid [value=ros] { --tint: var(--cyan); }
@@ -460,7 +464,7 @@ input::placeholder { color: var(--text-3); }
   .modal-head, .modal-body { padding: 14px 16px; }
   .modal-body { gap: 12px; }
   .service-tabs { padding-inline: 16px; }
-  .service-type-grid button:last-child { grid-column: 1 / -1; }
+  .service-type-grid button:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .service-type-grid, .group-create { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .group-create input { grid-column: 1 / -1; }
   .service-type-grid button, .group-chips button, .service-guide-link, .service-form-body summary { min-height: 44px; }
@@ -1086,4 +1090,72 @@ html:has(.palette-backdrop, .sheet-backdrop) { overflow: hidden; }
   .linux-terminal { padding: 10px; }
   .linux-terminal .toolbar { flex-direction: row; align-items: center; }
   .linux-keys .btn { min-width: 44px; }
+}
+
+/* LocalDNS */
+.localdns-panel :is(.stat-v, .stat-sub) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.localdns-panel .topbar .btn { min-height: 36px; }
+.localdns-panel h2 { font-weight: 650; font-size: 14px; color: var(--text); }
+.dns-warn { color: var(--amber-ink); font-weight: 600; }
+.dns-health { margin-bottom: 16px; font-size: 12px; color: var(--text-2); overflow-wrap: anywhere; }
+.dns-health summary, .dns-routes, .dns-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.dns-routes { padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.dns-routes strong { color: var(--text); }
+.dns-health summary { min-height: 38px; cursor: pointer; padding-top: 8px; }
+.dns-health summary::-webkit-details-marker { display: none; }
+.dns-health summary .bar-bg { flex: 1; margin: 0; height: 6px; }
+.dns-health details[open] svg { transform: rotate(180deg); }
+.dns-upstream, .dns-pool { padding-block: 10px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.dns-upstream p + p, .dns-pool p { margin-top: 4px; }
+.dns-filters { display: grid; grid-template-columns: minmax(150px, 2fr) auto repeat(4, minmax(110px, 1fr)) auto auto; gap: 8px; margin-bottom: 12px; }
+.dns-filters > * { min-width: 0; }
+.dns-filters label { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; padding-inline: 5px; }
+.dns-table { overflow-x: auto; }
+.dns-table table { min-width: 890px; }
+.dns-table th { width: auto; }
+.dns-table th:first-child { width: 112px; }
+.dns-table th:nth-child(2) { width: 14%; }
+.dns-table th:nth-child(3) { width: 23%; }
+.dns-table th:nth-child(5) { width: 13%; }
+.dns-table th:nth-child(6) { width: 117px; }
+.dns-table th:last-child { width: 90px; }
+.dns-table :is(td, th):last-child { text-align: right; }
+.dns-table tbody tr:hover { background: var(--hover); }
+.dns-alias { display: inline-flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.dns-alias small { color: var(--text-3); }
+.dns-hit { display: block; color: var(--green-ink); font-size: 11px; }
+.localdns-panel .vm-card { overflow-wrap: anywhere; }
+.localdns-panel .vm-card-right { font-size: 12px; color: var(--text-2); }
+.localdns-panel summary { cursor: pointer; }
+.dns-pager { justify-content: flex-end; color: var(--text-2); font-size: 12px; }
+.dns-pager > :first-child { margin-right: auto; }
+.dns-rank li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 10px; align-items: center; overflow-wrap: anywhere; font-size: 13px; }
+.dns-rank.audit-card li { padding: 12px 0; }
+.dns-rank.audit-card li + li { border-top: 1px solid var(--border); }
+.dns-rank li > span { color: var(--text-3); }
+.dns-controls, .dns-controls > div { display: grid; align-items: start; gap: 14px; min-width: 0; font-size: 13px; }
+.dns-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dns-controls h2 { margin-bottom: 6px; }
+.dns-controls label { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 48px; border-top: 1px solid var(--border); }
+.dns-policy select { width: auto; max-width: 65%; }
+.dns-pool:last-child { padding-bottom: 0; }
+@media (min-width: 768px) {
+  .dns-table { display: block; }
+}
+@media (max-width: 1060px) {
+  .dns-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 768px) and (max-width: 900px) {
+  .nav-tabs:has(> :nth-child(6)) :is(.nav-group > button), .nav-tabs:has(> :nth-child(6)) > button { padding-inline: 7px; gap: 3px; font-size: 12px; }
+}
+@media (max-width: 767px) {
+  .dns-health { padding: 10px 12px; margin-bottom: 10px; font-size: 11.5px; }
+  .dns-health summary, .dns-routes, .dns-pager { gap: 5px 9px; }
+  .localdns-panel h2 { font-size: 13px; }
+  .dns-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dns-controls { grid-template-columns: minmax(0, 1fr); }
+  .dns-controls, .dns-controls > div { gap: 10px; }
+  .dns-pager { justify-content: center; }
+  .dns-pager > :first-child { width: 100%; text-align: center; }
+  .dns-pager .btn { flex: 1; }
 }

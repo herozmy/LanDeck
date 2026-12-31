@@ -1,3 +1,5 @@
+export type AdapterType = 'none' | 'pve' | 'fnos' | 'ros' | 'linux' | 'localdns';
+
 export interface ServiceDraft {
   id?: string;
   name: string;
@@ -6,7 +8,7 @@ export interface ServiceDraft {
   external_url: string;
   probe_type: 'http' | 'tcp' | 'none';
   insecure_skip_verify: boolean;
-  adapter_type: 'none' | 'pve' | 'fnos' | 'ros' | 'linux';
+  adapter_type: AdapterType;
   description: string;
   sort_order: number;
   auth_mode?: 'token' | 'ticket' | 'password' | 'ssh_key';
@@ -156,7 +158,7 @@ export interface PVETask {
 export interface PVEAccepted { upid: string | null }
 
 export const overviewWidgetsPath = '/api/overview/widgets';
-export type WidgetKind = 'service_card' | 'pve_node' | 'pve_guests' | 'pve_audit' | 'fnos_host' | 'fnos_storage' | 'fnos_docker' | 'fnos_audit' | 'ros_host' | 'ros_ifaces' | 'ros_leases' | 'ros_audit' | 'linux_host' | 'linux_audit' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
+export type WidgetKind = 'service_card' | 'pve_node' | 'pve_guests' | 'pve_audit' | 'fnos_host' | 'fnos_storage' | 'fnos_docker' | 'fnos_audit' | 'ros_host' | 'ros_ifaces' | 'ros_leases' | 'ros_audit' | 'linux_host' | 'linux_audit' | 'localdns_overview' | 'host_summary' | 'recent_audit' | 'custom_links' | 'custom_notes';
 export interface OverviewWidget {
   id: string;
   kind: WidgetKind;
@@ -199,6 +201,58 @@ export interface ConfigImportSummary {
   groups_count: number;
   locks_count: number;
 }
+
+export type LocalDNSRankType = 'client' | 'domain' | 'domain_set' | 'slowest';
+export type LocalDNSLogAction = 'start' | 'stop' | 'clear';
+const localDNSBase = (id: string) => '/api/localdns/' + encodeURIComponent(id);
+export const localDNSPaths = {
+  test: '/api/localdns/test',
+  dashboard: (id: string) => localDNSBase(id) + '/dashboard',
+  entries: (id: string, query: URLSearchParams) => localDNSBase(id) + '/querylog/entries?' + query,
+  rank: (id: string, kind: LocalDNSRankType, limit: number) => localDNSBase(id) + '/querylog/rank/' + kind + '?limit=' + limit,
+  features: (id: string) => localDNSBase(id) + '/features',
+  querylog: (id: string, action: LocalDNSLogAction) => localDNSBase(id) + '/querylog/' + action,
+  flush: (id: string, key: string) => localDNSBase(id) + '/caches/' + encodeURIComponent(key) + '/flush',
+};
+export interface LocalDNSTest { version: string; online: boolean; dns_listen: string; api_listen: string; latency_ms: number }
+export interface LocalDNSFeatures {
+  request_blocking: boolean; block_special_qtypes: boolean; adguard: boolean; block_aaaa: boolean;
+  full_cache: boolean; route_cache: boolean; client_policy: 'normal' | 'listed_proxy_only' | 'listed_direct';
+}
+export interface LocalDNSDashboard {
+  status: {
+    version: string; allocator: string; dns_listen: string; api_listen: string; cache_entries: number;
+    stats: { total: number; cache_hits: number; errors: number; domestic: number; foreign: number; foreign_ecs: number;
+      fakeip: number; blocked: number; adguard_blocked: number; rewritten: number; overload_rejected: number; local: number };
+    upstream_stats: { tag: string; group: string; protocol: string; addr: string; requests: number; errors: number;
+      timeouts: number; state: string; suspended_for_s: number; suspend_reason: string; unhealthy: boolean;
+      srtt_ms: number; latency_p50_ms: number; latency_p90_ms: number; latency_p99_ms: number;
+      last_error: string; last_error_unix: number; recent_errors: { time: number; error: string }[] | null }[] | null;
+  } | null;
+  overview: {
+    total_queries: number | null; average_duration_ms: number | null; client_count: number | null;
+    cache_entries: number | null; cache_bytes: number | null; budget_bytes: number | null;
+    healthy_upstreams: number | null; unhealthy_upstreams: number | null; capturing: boolean | null;
+  };
+  querylog_status: { capturing: boolean | null; dropped_blocks: number } | null;
+  querylog_stats: { total_queries: number; average_duration_ms: number; live_domain_count: number; client_count: number;
+    domain_count: number; capacity: number; capturing: boolean | null } | null;
+  cache_settings: { cache_memory_mb: number; default_mb: number; restart_needed: boolean; caches: {
+    key: string; tag: string; entries: number; bytes: number; budget_bytes: number; max_entries: number; stale_ttl: number; save_interval: number;
+  }[] | null } | null;
+  features: Partial<LocalDNSFeatures> | null; client_aliases: Record<string, string> | null; warnings: string[];
+}
+export interface LocalDNSLog {
+  query_time: number; client_ip: string; query_name: string; query_type: string; query_class: string; domain_set: string;
+  response_code: string; duration_ms: number; trace_id: string; cache: boolean; answers: { data: string }[] | null;
+  learning: string; upstream_attempt: string;
+}
+export interface LocalDNSEntries {
+  logs: LocalDNSLog[] | null; client_aliases: Record<string, string> | null;
+  pagination: { current_page: number; total_pages: number; total_items: number; limit: number };
+  filters: { query_types: string[] | null; domain_sets: string[] | null; response_codes: string[] | null };
+}
+export interface LocalDNSRank { key: string; count: number }
 
 export const linuxPath = (id: string) => servicePath(id) + '/linux';
 interface LinuxInfo { hostname: string; os: string; arch: string; kernel: string }

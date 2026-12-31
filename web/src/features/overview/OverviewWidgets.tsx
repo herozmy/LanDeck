@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, linuxPath, type LinuxDashboard, fnosPath, rosPath, formatLoadavg, formatTime, message, servicePath, type Audit, type DashboardData, type FNOSDashboard, type Node, type OverviewWidget, type ROSDashboard, type ROSTraffic,
+import { api, localDNSPaths, type LocalDNSDashboard, linuxPath, type LinuxDashboard, fnosPath, rosPath, formatLoadavg, formatTime, message, servicePath, type Audit, type DashboardData, type FNOSDashboard, type Node, type OverviewWidget, type ROSDashboard, type ROSTraffic,
   type Service, type SystemInfo, type Usage, type WidgetKind } from '../../shared/api';
 import { auditActionLabel } from '../../shared/audit';
 import { Freshness, Meter, percent, uptime } from '../../shared/metrics';
@@ -13,6 +13,7 @@ export const widgetNames: Record<WidgetKind, string> = {
   service_card: '服务卡片',
   pve_node: 'PVE 节点资源', pve_guests: 'PVE 实例速览', pve_audit: 'PVE 操作动态',
   fnos_host: '飞牛主机资源', fnos_storage: '飞牛存储概况', fnos_docker: '飞牛 Docker 速览', fnos_audit: '飞牛操作动态',
+  localdns_overview: 'LocalDNS 概览',
   linux_host: 'Linux 主机资源', linux_audit: 'Linux 操作动态',
   ros_host: 'RouterOS 主机资源', ros_ifaces: 'RouterOS 接口流量', ros_leases: 'RouterOS DHCP 租约', ros_audit: 'RouterOS 操作动态',
   host_summary: '主机网络概况', recent_audit: '最近日志动态',
@@ -22,6 +23,7 @@ const widgetDetails: Record<Exclude<WidgetKind, 'service_card'>, string> = {
   pve_node: '节点 CPU、内存和根存储', pve_guests: 'VM 和 LXC 运行状态', pve_audit: '关联 PVE 服务的操作记录',
   fnos_host: 'CPU、温度、负载和内存', fnos_storage: '存储池容量与磁盘 SMART',
   fnos_docker: '容器运行状态与核心锁定', fnos_audit: '关联飞牛 NAS 的操作记录',
+  localdns_overview: '查询量、延迟、缓存、上游健康与日志捕获状态',
   linux_host: 'CPU、内存和根分区容量', linux_audit: '关联 Linux 服务器的操作记录',
   ros_host: 'CPU、内存和温度', ros_ifaces: '接口状态与上下行速率',
   ros_leases: '在线终端和地址', ros_audit: '关联 RouterOS 服务的操作记录',
@@ -55,6 +57,10 @@ const widgetCategories: {
     emptyBinding: '暂无 Linux 服务 · 添加服务后可绑定模块',
   },
   {
+    id: 'localdns', label: 'LocalDNS 模块', heading: 'LocalDNS 模块', kinds: ['localdns_overview'], adapterType: 'localdns',
+    emptyBinding: '暂无 LocalDNS 服务 · 添加服务后可绑定模块',
+  },
+  {
     id: 'general', label: '通用与主机', heading: '通用与主机模块', kinds: ['host_summary', 'recent_audit'],
   },
   {
@@ -64,7 +70,7 @@ const widgetCategories: {
 const isPVE = (kind: WidgetKind) => kind.startsWith('pve_');
 const isFNOS = (kind: WidgetKind) => kind.startsWith('fnos_');
 const isROS = (kind: WidgetKind) => kind.startsWith('ros_');
-const adapterFor = (kind: WidgetKind) => kind.startsWith('linux_') ? 'linux' : isROS(kind) ? 'ros' : isFNOS(kind) ? 'fnos' : isPVE(kind) ? 'pve' : undefined;
+const adapterFor = (kind: WidgetKind) => kind === 'localdns_overview' ? 'localdns' : kind.startsWith('linux_') ? 'linux' : isROS(kind) ? 'ros' : isFNOS(kind) ? 'fnos' : isPVE(kind) ? 'pve' : undefined;
 const isAudit = (kind: WidgetKind) => kind === 'pve_audit' || kind === 'fnos_audit' || kind === 'ros_audit' || kind === 'linux_audit' || kind === 'recent_audit';
 
 function makeWidget(kind: WidgetKind, service?: Service, id = 'widget-' + crypto.getRandomValues(new Uint32Array(4)).join('-')): OverviewWidget {
@@ -82,15 +88,17 @@ function resolveService(widget: OverviewWidget, services: Service[], defaultPVE?
 
 export type Feed = {
   clusterHost?: Pick<DashboardData['host'], 'cpu' | 'memory'>; guests?: DashboardData['guests'];
-  node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; linux?: LinuxDashboard; audit?: Audit[]; error?: string; updatedAt?: number;
+  node?: Node; dashboard?: DashboardData; nas?: FNOSDashboard; router?: ROSDashboard; linux?: LinuxDashboard; localdns?: LocalDNSDashboard; audit?: Audit[]; error?: string; updatedAt?: number;
 };
-type Source = [type: 'cluster' | 'node' | 'audit' | 'fnos' | 'ros' | 'linux', id: string, node?: string];
+type Source = [type: 'cluster' | 'node' | 'audit' | 'fnos' | 'ros' | 'linux' | 'localdns', id: string, node?: string];
 const sourceKey = (source: Source) => JSON.stringify(source);
 
 function widgetSources(widget: OverviewWidget, service?: Service): Source[] {
   const sources: Source[] = [];
   if (isPVE(widget.kind) && service?.has_credential) sources.push(['node', service.id, widget.node || '']);
-  if (widget.kind === 'service_card' && service?.has_credential && service.adapter_type !== 'none') {
+  if ((widget.kind === 'service_card' || widget.kind === 'localdns_overview') && service?.adapter_type === 'localdns') {
+    sources.push(['localdns', service.id]);
+  } else if (widget.kind === 'service_card' && service?.has_credential && service.adapter_type !== 'none') {
     sources.push([service.adapter_type === 'pve' ? 'cluster' : service.adapter_type, service.id]);
   }
   if (isFNOS(widget.kind) && !isAudit(widget.kind) && service?.has_credential) sources.push(['fnos', service.id]);
@@ -144,6 +152,11 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
             publish(key, { nas });
             return;
           }
+          if (type === 'localdns') {
+            const localdns = await api<LocalDNSDashboard>(localDNSPaths.dashboard(id), 'GET', undefined, signal);
+            publish(key, { localdns });
+            return;
+          }
           if (type === 'linux') {
             const linux = await api<LinuxDashboard>(linuxPath(id) + '/dashboard', 'GET', undefined, signal);
             publish(key, { linux });
@@ -189,7 +202,7 @@ export function useWidgetFeeds(widgets: OverviewWidget[], services: Service[], d
             publish(key, { node, dashboard });
           }
         } catch (e) {
-          publish(key, { error: (type === 'audit' ? '日志读取失败' : type === 'fnos' ? '无法连接飞牛 NAS' : type === 'linux' ? '无法连接 Linux' : type === 'ros' ? '无法连接 RouterOS' : '无法连接 PVE') + ' · ' + message(e) });
+          publish(key, { error: (type === 'audit' ? '日志读取失败' : type === 'fnos' ? '无法连接飞牛 NAS' : type === 'localdns' ? '无法连接 LocalDNS' : type === 'linux' ? '无法连接 Linux' : type === 'ros' ? '无法连接 RouterOS' : '无法连接 PVE') + ' · ' + message(e) });
         }
       }));
       pending = false;
@@ -251,27 +264,28 @@ function WidgetUsage({ label, usage, color }: { label: string; usage?: Usage; co
   </div>;
 }
 
-export function WidgetCard({ widget, mobile, service, feed, services, system, systemError, openPVE, openFNOS, openROS, openLinux, openAudit, tools, sortProps }: {
+export function WidgetCard({ widget, mobile, service, feed, services, system, systemError, openPVE, openFNOS, openROS, openLinux, openLocalDNS, openAudit, tools, sortProps }: {
   widget: OverviewWidget; mobile: boolean; service?: Service; feed?: Feed; services: Service[]; system?: SystemInfo; systemError: string;
-  openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void; openLinux: (id: string) => void; openAudit: () => void; tools?: ReactNode; sortProps?: React.ComponentProps<'article'>;
+  openPVE: (id: string) => void; openFNOS: (id: string) => void; openROS: (id: string) => void; openLinux: (id: string) => void; openLocalDNS: (id: string) => void; openAudit: () => void; tools?: ReactNode; sortProps?: React.ComponentProps<'article'>;
 }) {
   const { kind, title } = widget;
   const pve = isPVE(kind);
   const fnos = isFNOS(kind);
   const ros = isROS(kind);
   const linux = kind.startsWith('linux_');
+  const localdns = kind === 'localdns_overview';
   const custom = kind === 'custom_links' || kind === 'custom_notes';
-  const missing = !service && (pve || fnos || ros || linux || widget.service_id);
+  const missing = !service && (pve || fnos || ros || linux || localdns || widget.service_id);
   const node = feed?.node;
   const dashboard = feed?.dashboard;
   const host = dashboard?.host;
   const pveConsole = kind === 'pve_node' || kind === 'pve_guests';
-  let subline = fnos || ros || linux ? service?.name : undefined;
+  let subline = fnos || ros || linux || localdns ? service?.name : undefined;
   let sublineDetail: string | undefined;
   let footerSummary: string | undefined;
   let content: ReactNode;
   if (missing) {
-    content = <p className="widget-status">{widget.service_id ? '关联服务已删除或不可用' : fnos ? '请选择飞牛 NAS 服务' : ros ? '请选择 RouterOS 服务' : linux ? '请选择 Linux 服务' : '请选择 PVE 服务'}</p>;
+    content = <p className="widget-status">{widget.service_id ? '关联服务已删除或不可用' : fnos ? '请选择飞牛 NAS 服务' : ros ? '请选择 RouterOS 服务' : localdns ? '请选择 LocalDNS 服务' : linux ? '请选择 Linux 服务' : '请选择 PVE 服务'}</p>;
   } else if (kind === 'custom_links') {
     content = <ul className="widget-rows">{(widget.links ?? []).map(({ label, url }, i) => {
       const href = webURL(url);
@@ -295,7 +309,7 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
       </div>
       <p className="widget-status"><Freshness at={system.collected_at} error={systemError || undefined} /></p>
     </> : <>{systemError ? <p className="widget-status">本机信息读取失败 · {systemError}</p> : <WidgetLoading text="正在读取本机信息…" />}</>;
-  } else if (feed?.error && !feed.dashboard && !feed.nas && !feed.router && !feed.linux && !feed.audit) {
+  } else if (feed?.error && !feed.dashboard && !feed.nas && !feed.router && !feed.linux && !feed.localdns && !feed.audit) {
     content = <p className="widget-status" role="status">{feed.error}</p>;
   } else if (isAudit(kind)) {
     const nodeName = widget.node || node?.node;
@@ -306,6 +320,22 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
         <time dateTime={entry.time}>{formatTime(entry.time)}</time> · {entry.service_name} · {auditActionLabel(entry)} · {entry.result}
       </li>)}</ul> : entries ? <p className="widget-status">暂无操作记录</p> : <WidgetLoading text="正在读取日志…" />}
     </>;
+  } else if (localdns) {
+    const data = feed?.localdns;
+    if (!data) content = <WidgetLoading text="正在读取 LocalDNS…" />;
+    else {
+      const o = data.overview;
+      sublineDetail = data.status?.version;
+      footerSummary = o.capturing == null ? '捕获状态未知' : o.capturing ? '日志捕获中' : '捕获已停止';
+      content = <div className="widget-metrics">
+        <div className="widget-metric"><div><span>总查询 / 活跃客户端</span><strong>{o.total_queries?.toLocaleString('zh-CN') ?? '—'} / {o.client_count ?? '—'}</strong></div></div>
+        <div className="widget-metric"><div><span>平均延迟</span><strong>{o.average_duration_ms == null ? '—' : o.average_duration_ms.toFixed(2) + ' ms'}</strong></div></div>
+        <div className="widget-metric"><div><span>缓存条目 / 内存</span><strong>{o.cache_entries?.toLocaleString('zh-CN') ?? '—'} / {o.cache_bytes == null ? '—' : formatBytes(o.cache_bytes)}</strong></div>
+          {o.cache_bytes != null && !!o.budget_bytes && <Meter label="缓存内存" value={o.cache_bytes / o.budget_bytes} />}</div>
+        <div className="widget-metric"><div><span>上游健康 / 异常</span><strong className={o.unhealthy_upstreams ? 'dns-warn' : ''}>{o.healthy_upstreams ?? '—'} / {o.unhealthy_upstreams ?? '—'}</strong></div></div>
+        {!!data.warnings.length && <p className="widget-status dns-warn">部分数据不可用</p>}
+      </div>;
+    }
   } else if (linux) {
     const data = feed?.linux;
     if (!data) {
@@ -473,10 +503,11 @@ export function WidgetCard({ widget, mobile, service, feed, services, system, sy
       <span title={subline}>{subline}</span>{sublineDetail && <span>{sublineDetail}</span>}
     </p>}
     {content}
-    {((fnos || ros || linux) && service || pveConsole && service || isAudit(kind)) && <footer className="widget-footer">
+    {((fnos || ros || linux || localdns) && service || pveConsole && service || isAudit(kind)) && <footer className="widget-footer">
       {footerSummary && <span className="widget-status">{footerSummary}</span>}
       <Freshness at={feed?.nas?.collected_at ?? feed?.updatedAt} error={feed?.error} />
-      {linux && service && !isAudit(kind) ? <button className="op-btn link-tone" onClick={() => openLinux(service.id)}>Linux 控制 →</button> : ros && service ? <button className="op-btn link-tone" onClick={() => openROS(service.id)}>RouterOS 控制 →</button> : fnos && service ? <button className="op-btn link-tone" onClick={() => openFNOS(service.id)}>NAS 控制 →</button> : pveConsole && service
+      {localdns && service ? <button className="op-btn link-tone" onClick={() => openLocalDNS(service.id)}>LocalDNS 控制 →</button>
+        : linux && service && !isAudit(kind) ? <button className="op-btn link-tone" onClick={() => openLinux(service.id)}>Linux 控制 →</button> : ros && service ? <button className="op-btn link-tone" onClick={() => openROS(service.id)}>RouterOS 控制 →</button> : fnos && service ? <button className="op-btn link-tone" onClick={() => openFNOS(service.id)}>NAS 控制 →</button> : pveConsole && service
         ? <button className="op-btn link-tone" onClick={() => openPVE(service.id)}>进入控制台 →</button>
         : <button className="op-btn link-tone" aria-haspopup="dialog" onClick={openAudit}>查看全部 →</button>}
     </footer>}
@@ -548,7 +579,7 @@ export function WidgetPicker({ widgets, services, defaultPVE, saving, error, clo
               const custom = kind === 'custom_links' || kind === 'custom_notes';
               const label = (custom ? '＋ ' : '') + widgetNames[kind];
               return <button key={kind} type="button" className={custom ? 'custom-option' : undefined}
-                aria-label={label} disabled={saving || (group.adapterType === 'fnos' || group.adapterType === 'ros' || group.adapterType === 'linux') && !bound} onClick={() => pick(makeWidget(kind, bound), true)}>
+                aria-label={label} disabled={saving || !!group.adapterType && group.adapterType !== 'pve' && !bound} onClick={() => pick(makeWidget(kind, bound), true)}>
                 <strong>{label}</strong><span className="widget-option-add" aria-hidden="true">＋ 添加</span>
                 <span className="widget-option-detail">{widgetDetails[kind]}</span>
               </button>;
@@ -570,6 +601,7 @@ export function WidgetEditor({ mobile, initial, adding, widgets, services, defau
   const fnos = adapter === 'fnos';
   const ros = adapter === 'ros';
   const linux = adapter === 'linux';
+  const localdns = adapter === 'localdns';
   const card = draft.kind === 'service_card';
   const target = resolveService(draft, services, defaultPVE);
   const nodesPath = pve && target?.has_credential ? servicePath(target.id) + '/pve/nodes' : '';
@@ -606,9 +638,9 @@ export function WidgetEditor({ mobile, initial, adding, widgets, services, defau
           {!mobile && <label>桌面宽度<select value={draft.span} onChange={e => setDraft({ ...draft, span: e.target.value as OverviewWidget['span'] })}>
             <option value="1">1列</option><option value="full">通栏</option>
           </select></label>}
-          {(card || adapter || draft.kind === 'recent_audit') && <label>关联服务<select required={card || fnos || ros || linux} value={draft.service_id ?? ''}
+          {(card || adapter || draft.kind === 'recent_audit') && <label>关联服务<select required={card || fnos || ros || linux || localdns} value={draft.service_id ?? ''}
             onChange={e => setDraft({ ...draft, service_id: e.target.value || undefined, node: undefined })}>
-            <option value="">{card ? '请选择服务' : fnos ? '请选择飞牛 NAS 服务' : ros ? '请选择 RouterOS 服务' : linux ? '请选择 Linux 服务' : pve ? '自动选择 PVE 服务' : '全部服务'}</option>
+            <option value="">{card ? '请选择服务' : fnos ? '请选择飞牛 NAS 服务' : ros ? '请选择 RouterOS 服务' : localdns ? '请选择 LocalDNS 服务' : linux ? '请选择 Linux 服务' : pve ? '自动选择 PVE 服务' : '全部服务'}</option>
             {draft.service_id && !target && <option value={draft.service_id}>原服务已删除或不可用</option>}
             {services.filter(service => !adapter || service.adapter_type === adapter).map(service =>
               <option key={service.id} value={service.id} disabled={card && widgets.some(widget =>
@@ -640,7 +672,7 @@ export function WidgetEditor({ mobile, initial, adding, widgets, services, defau
       </div>
       <div className="modal-foot justify-end">
         <button type="button" className="btn" onClick={close} disabled={saving}>取消</button>
-        <button className="btn primary" disabled={saving || (card || fnos || ros || linux) && !target}>{saving ? '正在保存…' : '保存模块'}</button>
+        <button className="btn primary" disabled={saving || (card || fnos || ros || linux || localdns) && !target}>{saving ? '正在保存…' : '保存模块'}</button>
       </div>
     </form>
   </Modal>;

@@ -28,7 +28,10 @@ func prepareServiceConfig(s Service, id string, old record) (record, error) {
 	} else if s.HostFingerprint != "" {
 		return record{}, errors.New("仅 Linux 服务可配置 SSH 主机公钥指纹")
 	}
-	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve", "fnos", "ros", "linux"}, s.Adapter) {
+	if s.Adapter == "localdns" && s.ProbeType == "" {
+		s.ProbeType = "http"
+	}
+	if !slices.Contains([]string{"http", "tcp", "none"}, s.ProbeType) || !slices.Contains([]string{"none", "pve", "fnos", "ros", "linux", "localdns"}, s.Adapter) {
 		return record{}, errors.New("请选择有效的探活方式和适配器")
 	}
 	if s.Adapter != "linux" && !validURL(s.URL, s.ProbeType == "tcp" && s.Adapter == "none") ||
@@ -38,6 +41,14 @@ func prepareServiceConfig(s Service, id string, old record) (record, error) {
 	switch s.Adapter {
 	case "none":
 		s.AuthMode = ""
+	case "localdns":
+		if s.ProbeType == "tcp" {
+			return record{}, errors.New("LocalDNS 请使用 HTTP 探活或关闭探活")
+		}
+		if strings.ContainsAny(s.URL, "?#") {
+			return record{}, errors.New("LocalDNS 基础地址不可包含查询参数或片段")
+		}
+		s.URL, s.AuthMode = strings.TrimRight(s.URL, "/"), ""
 	case "pve":
 		s.URL = normalizePVEURL(s.URL)
 		if s.AuthMode != "token" && s.AuthMode != "ticket" {
@@ -63,7 +74,7 @@ func (a *app) prepare(in serviceInput, id string, old record) (record, error) {
 		return record{}, err
 	}
 	s := out.Service
-	if s.Adapter == "none" {
+	if !s.needsCredential() {
 		return out, nil
 	}
 	if s.Adapter == "linux" {
@@ -374,7 +385,7 @@ func (a *app) saveService(w http.ResponseWriter, r *http.Request) {
 		a.forgetFNOS(id)
 		a.forgetROSCounters(id)
 	}
-	probeChanged := old.ID == "" || old.URL != next.URL || old.ProbeType != next.ProbeType || old.Insecure != next.Insecure
+	probeChanged := old.ID == "" || !old.sameProbeTarget(next.Service)
 	if old.ID != "" && (probeChanged || next.ProbeType == "none") {
 		a.resetNotifyState(id)
 	}

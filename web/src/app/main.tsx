@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, fnosPath, message, overviewWidgetsPath, rosPath, servicePath, type DashboardData, type FNOSDashboard, type HealthInfo, type Node, type OverviewWidgets, type OverviewWidgetUpdate, type Audit, type ROSDashboard, type Service, type ServiceDraft, type SystemInfo } from '../shared/api';
 import { CommandPalette, Toasts, useToasts, type PaletteItem } from '../shared/ui';
@@ -14,10 +14,12 @@ import { Linux } from '../features/linux';
 import { ROS } from '../features/ros';
 import './styles.css';
 
+const LocalDNS = lazy(() => import('../features/localdns'));
 const refreshInterval = 15_000;
 
 function sameProbeTarget(a: ServiceDraft, b: ServiceDraft) {
-  return a.url === b.url && a.probe_type === b.probe_type && a.insecure_skip_verify === b.insecure_skip_verify;
+  return a.url === b.url && a.probe_type === b.probe_type && a.insecure_skip_verify === b.insecure_skip_verify &&
+    (a.adapter_type === 'localdns') === (b.adapter_type === 'localdns');
 }
 
 function pveHash(id?: string) {
@@ -28,9 +30,9 @@ function fnosHash(id: string) {
   return '#/fnos/' + encodeURIComponent(id);
 }
 
-function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros' | 'linux'; selectedID: string; canonical: string } {
+function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros' | 'linux' | 'localdns'; selectedID: string; canonical: string } {
   const [page, segment, ...rest] = hash.startsWith('#/') ? hash.slice(2).split('/') : [];
-  if (page !== 'pve' && page !== 'fnos' && page !== 'ros' && page !== 'linux') return { view: 'services', selectedID: '', canonical: '#/' };
+  if (page !== 'pve' && page !== 'fnos' && page !== 'ros' && page !== 'linux' && page !== 'localdns') return { view: 'services', selectedID: '', canonical: '#/' };
   let value = '';
   if (segment && !rest.length) {
     try { value = decodeURIComponent(segment); } catch { /* malformed fragment */ }
@@ -39,10 +41,10 @@ function readRoute(hash: string): { view: 'services' | 'pve' | 'fnos' | 'ros' | 
   return { view: page, selectedID: value, canonical: '#/' + page + (value ? '/' + encodeURIComponent(value) : '') };
 }
 
-const pageNames = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux', services: '服务总览' };
+const pageNames = { pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux', localdns: 'LocalDNS', services: '服务总览' };
 
 function DeviceEmpty({ view, loaded, error, configured, add }: {
-  view: 'pve' | 'fnos' | 'ros' | 'linux'; loaded: boolean; error: string; configured: boolean;
+  view: 'pve' | 'fnos' | 'ros' | 'linux' | 'localdns'; loaded: boolean; error: string; configured: boolean;
   add: (adapter: Service['adapter_type']) => void;
 }) {
   const name = pageNames[view];
@@ -52,7 +54,7 @@ function DeviceEmpty({ view, loaded, error, configured, add }: {
     <header className="topbar"><div className="page-heading"><h1 className="page-h">{title}</h1></div></header>
     {loaded && !error && !configured && view !== 'pve' ?
       <section className="empty"><h2>接入{label}</h2>
-        <p>{view === 'linux' ? '通过 SSH 连接 Linux 服务器，查看资源使用情况，管理服务与容器或打开终端。' : view === 'ros'
+        <p>{view === 'localdns' ? '连接 LocalDNS，查看解析记录、分流统计和上游健康状态，管理解析功能与缓存。' : view === 'linux' ? '通过 SSH 连接 Linux 服务器，查看资源使用情况，管理服务与容器或打开终端。' : view === 'ros'
           ? '添加服务并选择 RouterOS 适配器，即可监控实时流量、DHCP 终端、路由表与防火墙规则。'
           : '添加服务并选择飞牛 NAS 适配器，即可查看存储池、磁盘 SMART 并管理 Docker 容器与 Compose。'}</p>
         <button className="btn primary" onClick={() => add(view)}>添加{label}</button>
@@ -275,7 +277,7 @@ function App() {
     if (!paletteOpen || Date.now() - paletteLoadedAt.current < 30_000) return;
     let cancelled = false;
     setPaletteLoading(true);
-    const jobs = services.filter(s => s.adapter_type !== 'none' && s.adapter_type !== 'linux').map(async (service): Promise<PaletteItem[]> => {
+    const jobs = services.filter(s => ['pve', 'fnos', 'ros'].includes(s.adapter_type)).map(async (service): Promise<PaletteItem[]> => {
       try {
         if (service.adapter_type === 'fnos') {
           const data = await api<FNOSDashboard>(fnosPath(service.id) + '/dashboard');
@@ -333,7 +335,11 @@ function App() {
   function openLinux(id: string) {
     navigate('#/linux/' + encodeURIComponent(id));
   }
+  function openLocalDNS(id: string) {
+    navigate('#/localdns/' + encodeURIComponent(id));
+  }
   function openService(service: Service) {
+    if (service.adapter_type === 'localdns') return openLocalDNS(service.id);
     if (service.adapter_type === 'linux') return openLinux(service.id);
     if (service.adapter_type === 'pve') return openPVE(service.id);
     if (service.adapter_type === 'fnos') return openFNOS(service.id);
@@ -400,7 +406,7 @@ function App() {
         return { ...current, widgets: current.widgets.filter(keep), mobile_widgets: current.mobile_widgets.filter(keep) };
       });
       void loadWidgets();
-      if ((view === 'fnos' || view === 'ros' || view === 'linux') && deleting.id === selectedID) browse();
+      if ((view === 'fnos' || view === 'ros' || view === 'linux' || view === 'localdns') && deleting.id === selectedID) browse();
       setDeleting(undefined); setForm(current => current?.id === deleting.id ? undefined : current); toast('服务已删除');
     } catch (e) { setError(message(e)); }
     finally { setRemoving(false); }
@@ -414,7 +420,7 @@ function App() {
     ...services.filter(service => service.adapter_type !== 'none' || serviceLinks(service).primary ||
       !service.url.trim() || /^tcp:/i.test(service.url.trim())).map(service => ({ id: 'service-' + service.id, label: service.name,
       hint: service.adapter_type === 'pve' ? 'PVE 服务' : service.adapter_type === 'fnos' ? '飞牛 NAS'
-        : service.adapter_type === 'linux' ? 'Linux · SSH' : service.adapter_type === 'ros' ? 'RouterOS' : serviceLinks(service).primary ? '服务' : '编辑服务',
+        : service.adapter_type === 'localdns' ? 'LocalDNS' : service.adapter_type === 'linux' ? 'Linux · SSH' : service.adapter_type === 'ros' ? 'RouterOS' : serviceLinks(service).primary ? '服务' : '编辑服务',
       group: '服务', run: () => openService(service) })),
     ...paletteObjects,
     { id: 'cmd-overview', label: '回到服务总览', hint: '命令', group: '命令', run: browse },
@@ -441,10 +447,14 @@ function App() {
           widgetLayout={overviewLayout} overviewRefresh={overviewRefresh}
           saveWidgets={saveWidgets} savingWidgets={savingWidgets} widgetError={widgetError}
           openAudit={openAudit} system={system} systemError={systemError}
-          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} />
+          edit={setForm} openPVE={openPVE} openFNOS={openFNOS} openROS={openROS} openLinux={openLinux} openLocalDNS={openLocalDNS} />
           : !error && !widgetLoadError && <p role="status" className="status-note">正在读取总览…</p>}
         {(!overviewReady || !overviewLayout) && <SystemOverview system={system} error={systemError} />}
-      </> : view === 'linux' && current ?
+      </> : view === 'localdns' && current ?
+        <Suspense fallback={<p role="status" className="empty compact">正在加载 LocalDNS…</p>}>
+          <LocalDNS key={current.id + '/' + panelVersion} mobile={mobile} service={current} edit={() => setForm(current)} />
+        </Suspense>
+      : view === 'linux' && current ?
         <Linux key={current.id + '/' + panelVersion} mobile={mobile} service={current} edit={() => setForm(current)} />
       : view === 'ros' && current ?
         <ROS key={current.id + '/' + panelVersion} service={current} edit={() => setForm(current)} />
@@ -480,7 +490,7 @@ function App() {
         openPVE(service.id); setPanelVersion(version => version + 1);
       }
       if (!form.id && !devices.length && view !== 'pve' && service.adapter_type === view) openService(service);
-      if (form.id && (view === 'fnos' || view === 'ros' || view === 'linux')) {
+      if (form.id && (view === 'fnos' || view === 'ros' || view === 'linux' || view === 'localdns')) {
         if (service.adapter_type === view) {
           setPanelVersion(version => version + 1);
         } else browse();

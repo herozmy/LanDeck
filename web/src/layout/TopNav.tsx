@@ -3,10 +3,10 @@ import { serviceStatus, type Service } from '../shared/api';
 import { Icon } from '../shared/Icon';
 import { ActionSheet } from '../shared/ui';
 
-const tabs = ['pve', 'fnos', 'ros', 'linux'] as const;
+const tabs = ['pve', 'fnos', 'ros', 'linux', 'localdns'] as const;
 const tabSet = new Set<string>(tabs);
 type Adapter = typeof tabs[number];
-const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux' };
+const names = { services: '总览', pve: 'PVE', fnos: '飞牛 NAS', ros: 'RouterOS', linux: 'Linux', localdns: 'LocalDNS' };
 
 function statusHint(service: Service, label: string) {
   return label !== '在线' && <small>{service.probe_type === 'none' ? '未探活' : label}</small>;

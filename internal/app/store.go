@@ -38,6 +38,15 @@ type Service struct {
 	ProbeHistory []ProbeResult `json:"probe_history,omitempty"`
 }
 
+func (s Service) needsCredential() bool {
+	return s.Adapter != "none" && s.Adapter != "localdns"
+}
+
+func (s Service) sameProbeTarget(other Service) bool {
+	return s.URL == other.URL && s.ProbeType == other.ProbeType && s.Insecure == other.Insecure &&
+		(s.Adapter == "localdns") == (other.Adapter == "localdns")
+}
+
 type serviceInput struct {
 	Service
 	TokenID     string `json:"token_id"`
@@ -316,7 +325,7 @@ func (s *store) update(change func(*state) error) error {
 	s.probeMu.Lock()
 	for id, previous := range s.state.Services {
 		current, ok := next.Services[id]
-		if !ok || previous.URL != current.URL || previous.ProbeType != current.ProbeType || previous.Insecure != current.Insecure {
+		if !ok || !previous.sameProbeTarget(current.Service) {
 			delete(s.probes, id)
 			delete(s.probeHistory, id)
 		}
